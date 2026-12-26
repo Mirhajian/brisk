@@ -142,8 +142,72 @@ class MessageBubble extends StatefulWidget {
 
 class _MessageBubbleState extends State<MessageBubble> {
   static final DateFormat _timeFmt = DateFormat('HH:mm');
+  static final DateFormat _monthDayFmt = DateFormat('MMM d');
   static final RegExp _urlRegex = RegExp(r'https?://[^\s<>()]+');
   static const _quickReactions = ['❤️', '👍', '🤯', '🤣', '😢', '🔥', '👎'];
+  static const List<Color> _senderPalette = [
+    Color(0xFF6AB2F2),
+    Color(0xFF7BC862),
+    Color(0xFFE5A93C),
+    Color(0xFFEE7AAE),
+    Color(0xFF9F84F7),
+    Color(0xFF65C6C4),
+  ];
+
+  String? _cachedBody;
+  String? _cachedSenderId;
+  String? _cachedMediaKind;
+  String? _cachedMediaFilename;
+  String? _cachedMediaSourceJson;
+  int? _cachedTimestampMs;
+  TextDirection _cachedDir = TextDirection.ltr;
+  List<MessageBlock> _cachedBlocks = const [];
+  bool _cachedHasCodeBlock = false;
+  List<String> _cachedUrls = const [];
+  bool _cachedIsSticker = false;
+  bool _cachedSuppressCaption = false;
+  bool _cachedIsAnimatedHint = false;
+  Color _cachedSenderColor = const Color(0xFF6AB2F2);
+  String _cachedFormattedTime = '';
+
+  void _syncMessageCache(ChatMessage msg) {
+    final bodyChanged = msg.body != _cachedBody;
+    if (bodyChanged) {
+      _cachedBody = msg.body;
+      _cachedDir = BidiDetector.detect(msg.body);
+      final blocks = msg.body.contains('```')
+          ? MarkdownBlocks.parse(msg.body)
+          : <MessageBlock>[
+              MessageBlock(type: MessageBlockType.text, content: msg.body),
+            ];
+      _cachedBlocks = blocks;
+      _cachedHasCodeBlock =
+          blocks.any((b) => b.type == MessageBlockType.codeBlock);
+      _cachedUrls = (_cachedHasCodeBlock ||
+              (!msg.body.contains('http://') && !msg.body.contains('https://')))
+          ? const <String>[]
+          : _extractUrls(msg.body);
+    }
+    if (msg.senderId != _cachedSenderId) {
+      _cachedSenderId = msg.senderId;
+      _cachedSenderColor = _computeSenderColor(msg.senderId);
+    }
+    if (msg.timestampMs != _cachedTimestampMs) {
+      _cachedTimestampMs = msg.timestampMs;
+      _cachedFormattedTime = _timeFmt.format(msg.timestamp);
+    }
+    if (bodyChanged ||
+        msg.mediaKind != _cachedMediaKind ||
+        msg.mediaFilename != _cachedMediaFilename ||
+        msg.mediaSourceJson != _cachedMediaSourceJson) {
+      _cachedMediaKind = msg.mediaKind;
+      _cachedMediaFilename = msg.mediaFilename;
+      _cachedMediaSourceJson = msg.mediaSourceJson;
+      _cachedIsSticker = _isStickerMessage(msg);
+      _cachedSuppressCaption = _shouldSuppressCaption(msg);
+      _cachedIsAnimatedHint = _isAnimatedHint(msg);
+    }
+  }
 
   static bool _isStickerMessage(ChatMessage msg) => MessageBubble.isStickerMessage(msg);
 
@@ -163,17 +227,13 @@ class _MessageBubbleState extends State<MessageBubble> {
             (source.endsWith('.webp') || source.endsWith('.gif')));
   }
 
-  Color _senderColor(String senderId) {
-    const colors = [
-      Color(0xFF6AB2F2),
-      Color(0xFF7BC862),
-      Color(0xFFE5A93C),
-      Color(0xFFEE7AAE),
-      Color(0xFF9F84F7),
-      Color(0xFF65C6C4),
-    ];
-    final hash = senderId.codeUnits.fold<int>(0, (acc, c) => (acc * 31 + c) & 0x7fffffff);
-    return colors[hash % colors.length];
+  static Color _computeSenderColor(String senderId) {
+    final len = senderId.length;
+    var hash = 0;
+    for (var i = 0; i < len; i++) {
+      hash = (hash * 31 + senderId.codeUnitAt(i)) & 0x7fffffff;
+    }
+    return _senderPalette[hash % _senderPalette.length];
   }
 
   void _showContextMenu(BuildContext context, Offset position) {
@@ -197,7 +257,7 @@ class _MessageBubbleState extends State<MessageBubble> {
         now.day == msg.timestamp.day;
     final timeStr = isToday
         ? 'today at ${_timeFmt.format(msg.timestamp)}'
-        : '${DateFormat('MMM d').format(msg.timestamp)} at ${_timeFmt.format(msg.timestamp)}';
+        : '${_monthDayFmt.format(msg.timestamp)} at ${_timeFmt.format(msg.timestamp)}';
 
     final isLocalUnsent = msg.id.startsWith('local-');
     showGeneralDialog<String>(
@@ -492,11 +552,14 @@ class _MessageBubbleState extends State<MessageBubble> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final msg = widget.message;
+    _syncMessageCache(msg);
     final isOwn = msg.isOwn;
-    final dir = BidiDetector.detect(msg.body);
-    final blocks = MarkdownBlocks.parse(msg.body);
-    final hasCodeBlock = blocks.any((b) => b.type == MessageBlockType.codeBlock);
-    final urls = hasCodeBlock ? const <String>[] : _extractUrls(msg.body);
+    final dir = _cachedDir;
+    final blocks = _cachedBlocks;
+    final hasCodeBlock = _cachedHasCodeBlock;
+    final urls = _cachedUrls;
+    final formattedTime = _cachedFormattedTime;
+    final senderColor = _cachedSenderColor;
     final isSinglePlainBlock = blocks.length == 1 &&
         blocks.first.type == MessageBlockType.text &&
         urls.isEmpty &&
@@ -534,7 +597,7 @@ class _MessageBubbleState extends State<MessageBubble> {
           const SizedBox(width: 4),
         ],
         Text(
-          _timeFmt.format(msg.timestamp),
+          formattedTime,
           style: TextStyle(fontSize: 10, color: metaColor),
         ),
         if (isOwn) ...[
@@ -550,10 +613,11 @@ class _MessageBubbleState extends State<MessageBubble> {
       ],
     );
 
-    final isSticker = _isStickerMessage(msg) &&
+    final isSticker = _cachedIsSticker &&
         ((msg.mediaSourceJson?.startsWith('file://') ?? false) ||
             widget.mediaLoader != null);
-    final suppressCaption = _shouldSuppressCaption(msg);
+    final suppressCaption = _cachedSuppressCaption;
+    final isAnimatedHint = _cachedIsAnimatedHint;
     final hasRenderableImage = msg.mediaKind == 'image' &&
         msg.mediaSourceJson != null &&
         (msg.mediaSourceJson!.startsWith('file://') || widget.mediaLoader != null);
@@ -594,7 +658,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                     const SizedBox(width: 3),
                   ],
                   Text(
-                    _timeFmt.format(msg.timestamp),
+                    formattedTime,
                     style: const TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w500,
@@ -640,7 +704,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                   style: TextStyle(
                     fontSize: (widget.fontSize - 1.5).clamp(10.5, 13.0),
                     fontWeight: FontWeight.w600,
-                    color: _senderColor(msg.senderId),
+                    color: senderColor,
                   ),
                 ),
               ),
@@ -684,9 +748,9 @@ class _MessageBubbleState extends State<MessageBubble> {
                 mediaSourceJson: msg.mediaSourceJson!,
                 mediaLoader: widget.mediaLoader,
                 title: msg.senderName,
-                subtitle: _timeFmt.format(msg.timestamp),
+                subtitle: formattedTime,
                 isSticker: true,
-                isAnimatedHint: _isAnimatedHint(msg),
+                isAnimatedHint: isAnimatedHint,
                 isUploading: isUploading,
                 uploadProgress: widget.uploadProgress,
                 onCancelUpload: widget.onCancelUpload,
@@ -805,7 +869,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                       style: TextStyle(
                         fontSize: (widget.fontSize - 1.5).clamp(10.5, 14.0),
                         fontWeight: FontWeight.w600,
-                        color: _senderColor(msg.senderId),
+                        color: senderColor,
                       ),
                     ),
                   ),
@@ -851,8 +915,8 @@ class _MessageBubbleState extends State<MessageBubble> {
                       mediaSourceJson: msg.mediaSourceJson!,
                       mediaLoader: widget.mediaLoader,
                       title: msg.senderName,
-                      subtitle: _timeFmt.format(msg.timestamp),
-                      isAnimatedHint: _isAnimatedHint(msg),
+                      subtitle: formattedTime,
+                      isAnimatedHint: isAnimatedHint,
                       isUploading: isUploading,
                       uploadProgress: widget.uploadProgress,
                       onCancelUpload: widget.onCancelUpload,
@@ -1126,7 +1190,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                                 initials: msg.senderName.trim().isEmpty
                                     ? '?'
                                     : String.fromCharCodes(msg.senderName.trim().runes.take(2)).toUpperCase(),
-                                color: _senderColor(msg.senderId),
+                                color: senderColor,
                                 size: 28,
                                 fontSize: 10.5,
                                 imageBytes: widget.senderAvatarBytes,
@@ -1416,6 +1480,43 @@ class _ImageAttachmentState extends State<_ImageAttachment> {
   File? _localFile;
   File? _previousLocalFile;
   Future<Uint8List?>? _future;
+  Object? _cachedProviderSource;
+  int? _cachedProviderWidth;
+  ImageProvider? _cachedProvider;
+
+  ImageProvider _resolveFileProvider(File file, int? cacheWidth) {
+    if (_cachedProvider != null &&
+        _cachedProviderSource == file.path &&
+        _cachedProviderWidth == cacheWidth) {
+      return _cachedProvider!;
+    }
+    final provider = ResizeImage.resizeIfNeeded(
+      cacheWidth,
+      null,
+      FileImage(file),
+    );
+    _cachedProviderSource = file.path;
+    _cachedProviderWidth = cacheWidth;
+    _cachedProvider = provider;
+    return provider;
+  }
+
+  ImageProvider _resolveMemoryProvider(Uint8List bytes, int? cacheWidth) {
+    if (_cachedProvider != null &&
+        identical(_cachedProviderSource, bytes) &&
+        _cachedProviderWidth == cacheWidth) {
+      return _cachedProvider!;
+    }
+    final provider = ResizeImage.resizeIfNeeded(
+      cacheWidth,
+      null,
+      MemoryImage(bytes),
+    );
+    _cachedProviderSource = bytes;
+    _cachedProviderWidth = cacheWidth;
+    _cachedProvider = provider;
+    return provider;
+  }
 
   static File? _resolveLocalFile(String mediaSourceJson) {
     if (!mediaSourceJson.startsWith('file://')) return null;
@@ -1511,15 +1612,24 @@ class _ImageAttachmentState extends State<_ImageAttachment> {
 
   Widget _buildLocalImage(File file) {
     final skipCacheWidth = widget.isAnimatedHint;
-    final img = widget.isSticker
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cacheWidth = skipCacheWidth
+        ? null
+        : widget.isSticker
+            ? (200 * dpr).round().clamp(200, 480)
+            : (340 * dpr).round().clamp(340, 680);
+    final provider = _resolveFileProvider(file, cacheWidth);
+    final needsBoundary = skipCacheWidth || widget.isUploading;
+
+    Widget core = widget.isSticker
         ? ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 200, maxHeight: 200),
             child: _wrapWithUploadOverlay(
-              Image.file(
-                file,
+              Image(
+                image: provider,
                 fit: BoxFit.contain,
                 gaplessPlayback: true,
-                cacheWidth: skipCacheWidth ? null : 400,
+                filterQuality: FilterQuality.medium,
                 errorBuilder: (_, _, _) => const SizedBox(
                   width: 120,
                   height: 120,
@@ -1535,11 +1645,11 @@ class _ImageAttachmentState extends State<_ImageAttachment> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 340, maxHeight: 290),
                 child: _wrapWithUploadOverlay(
-                  Image.file(
-                    file,
+                  Image(
+                    image: provider,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
-                    cacheWidth: skipCacheWidth ? null : 680,
+                    filterQuality: FilterQuality.medium,
                     errorBuilder: (_, _, _) => const SizedBox(
                       width: 180,
                       height: 120,
@@ -1550,6 +1660,9 @@ class _ImageAttachmentState extends State<_ImageAttachment> {
               ),
             ),
           );
+    if (needsBoundary) {
+      core = RepaintBoundary(child: core);
+    }
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1571,22 +1684,31 @@ class _ImageAttachmentState extends State<_ImageAttachment> {
             );
           } catch (_) {}
         },
-        child: img,
+        child: core,
       ),
     );
   }
 
   Widget _buildMemoryImage(Uint8List bytes) {
     final isAnimated = widget.isAnimatedHint || _hasAnimatedHeader(bytes);
-    final img = widget.isSticker
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cacheWidth = isAnimated
+        ? null
+        : widget.isSticker
+            ? (200 * dpr).round().clamp(200, 480)
+            : (340 * dpr).round().clamp(340, 680);
+    final provider = _resolveMemoryProvider(bytes, cacheWidth);
+    final needsBoundary = isAnimated || widget.isUploading;
+
+    Widget core = widget.isSticker
         ? ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 200, maxHeight: 200),
             child: _wrapWithUploadOverlay(
-              Image.memory(
-                bytes,
+              Image(
+                image: provider,
                 fit: BoxFit.contain,
                 gaplessPlayback: true,
-                cacheWidth: isAnimated ? null : 400,
+                filterQuality: FilterQuality.medium,
               ),
             ),
           )
@@ -1597,16 +1719,19 @@ class _ImageAttachmentState extends State<_ImageAttachment> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 340, maxHeight: 290),
                 child: _wrapWithUploadOverlay(
-                  Image.memory(
-                    bytes,
+                  Image(
+                    image: provider,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
-                    cacheWidth: isAnimated ? null : 680,
+                    filterQuality: FilterQuality.medium,
                   ),
                 ),
               ),
             ),
           );
+    if (needsBoundary) {
+      core = RepaintBoundary(child: core);
+    }
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1623,7 +1748,7 @@ class _ImageAttachmentState extends State<_ImageAttachment> {
             subtitle: widget.subtitle,
           );
         },
-        child: img,
+        child: core,
       ),
     );
   }
@@ -1738,7 +1863,9 @@ class _TextBlockView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final spans = MarkdownBlocks.splitInlineCode(content);
+    final spans = content.contains('`')
+        ? MarkdownBlocks.splitInlineCode(content)
+        : <({bool isCode, String text})>[(isCode: false, text: content)];
     final baseStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
           height: 1.38,
           fontSize: fontSize,
@@ -1746,7 +1873,9 @@ class _TextBlockView extends StatelessWidget {
           color: textColor,
         );
     final linkColor = accentColor ?? p.accent;
-    final hasMentions = spans.any((s) => !s.isCode && _mentionRegex.hasMatch(s.text));
+    final hasMentions = spans.any(
+      (s) => !s.isCode && s.text.contains('@') && _mentionRegex.hasMatch(s.text),
+    );
 
     return Directionality(
       textDirection: direction,

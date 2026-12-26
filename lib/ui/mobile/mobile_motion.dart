@@ -11,29 +11,29 @@ abstract final class MobileSprings {
   /// Crisp response for small controls, badges, and press feedback.
   static const SpringDescription snappy = SpringDescription(
     mass: 1.0,
-    stiffness: 520.0,
-    damping: 32.0,
+    stiffness: 560.0,
+    damping: 34.0,
   );
 
   /// Balanced spring for gesture-driven surfaces such as edge-swipe navigation.
   static const SpringDescription interactive = SpringDescription(
     mass: 1.0,
-    stiffness: 380.0,
-    damping: 34.0,
+    stiffness: 420.0,
+    damping: 35.0,
   );
 
   /// Soft settling spring for larger sheets and floating overlays.
   static const SpringDescription gentle = SpringDescription(
     mass: 1.0,
-    stiffness: 260.0,
-    damping: 28.0,
+    stiffness: 300.0,
+    damping: 30.0,
   );
 
   /// Focused spring tuning for the sliding bottom tab indicator pill.
   static const SpringDescription tabPill = SpringDescription(
     mass: 1.0,
-    stiffness: 460.0,
-    damping: 33.0,
+    stiffness: 500.0,
+    damping: 35.0,
   );
 }
 
@@ -50,10 +50,10 @@ abstract final class MobileCurves {
 
 /// Standard duration tokens for Brisk mobile motion.
 abstract final class MobileDurations {
-  static const Duration micro = Duration(milliseconds: 120);
-  static const Duration fast = Duration(milliseconds: 200);
-  static const Duration normal = Duration(milliseconds: 300);
-  static const Duration sheet = Duration(milliseconds: 340);
+  static const Duration micro = Duration(milliseconds: 100);
+  static const Duration fast = Duration(milliseconds: 160);
+  static const Duration normal = Duration(milliseconds: 230);
+  static const Duration sheet = Duration(milliseconds: 260);
 }
 
 /// Safe wrappers around [HapticFeedback] that degrade quietly on platforms
@@ -143,6 +143,16 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
   static const double _kEdgeHitWidth = 32.0;
   static const double _kCommitProgress = 0.34;
   static const double _kFlingVelocityThreshold = 520.0;
+  static const BoxShadow _kLtrEdgeShadow = BoxShadow(
+    color: Color(0x30000000),
+    blurRadius: 20,
+    offset: Offset(-6, 0),
+  );
+  static const BoxShadow _kRtlEdgeShadow = BoxShadow(
+    color: Color(0x30000000),
+    blurRadius: 20,
+    offset: Offset(6, 0),
+  );
 
   late final AnimationController _controller;
   double _containerWidth = 1.0;
@@ -164,7 +174,7 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
   void _onDragStart(DragStartDetails details) {
     if (!widget.enabled || _completing) return;
     _controller.stop();
-    setState(() => _dragging = true);
+    _dragging = true;
   }
 
   void _onDragUpdate(DragUpdateDetails details) {
@@ -183,7 +193,7 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
     final directionalVelocity = widget.isRtl ? -velocityPx : velocityPx;
     final progress = _controller.value;
 
-    setState(() => _dragging = false);
+    _dragging = false;
 
     if (progress >= _kCommitProgress ||
         directionalVelocity > _kFlingVelocityThreshold) {
@@ -191,7 +201,7 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
       MobileHaptics.tap();
       await _controller.animateTo(
         1.0,
-        duration: const Duration(milliseconds: 190),
+        duration: const Duration(milliseconds: 180),
         curve: MobileCurves.edgeBack,
       );
       if (!mounted) return;
@@ -214,7 +224,7 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
 
   void _onDragCancel() {
     if (!_dragging || _completing) return;
-    setState(() => _dragging = false);
+    _dragging = false;
     final simulation = SpringSimulation(
       MobileSprings.interactive,
       _controller.value,
@@ -238,6 +248,8 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
                 : MediaQuery.sizeOf(context).width;
         _containerWidth = math.max(1.0, width);
 
+        final edgeShadow = widget.isRtl ? _kRtlEdgeShadow : _kLtrEdgeShadow;
+
         return Directionality(
           textDirection: widget.isRtl ? TextDirection.rtl : TextDirection.ltr,
           child: Stack(
@@ -248,43 +260,31 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
                 animation: _controller,
                 builder: (context, child) {
                   final progress = _controller.value.clamp(0.0, 1.0);
-                  final isMoving = progress > 0.001 || _dragging;
-                  final dx = (widget.isRtl ? -1.0 : 1.0) * progress * _containerWidth;
+                  final isMoving = progress > 0.001;
+                  if (!isMoving) {
+                    return child!;
+                  }
+                  final fracX = (widget.isRtl ? -1.0 : 1.0) * progress;
                   final dimAlpha = (1.0 - progress) * 0.28;
-                  final shadowAlpha = (1.0 - progress) * 0.24;
 
                   return Stack(
                     fit: StackFit.passthrough,
                     children: [
-                      if (isMoving)
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: ColoredBox(
-                              color: Colors.black.withValues(alpha: dimAlpha),
-                            ),
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: ColoredBox(
+                            color: Colors.black.withValues(alpha: dimAlpha),
                           ),
                         ),
-                      Transform.translate(
-                        offset: Offset(dx, 0),
-                        child: isMoving
-                            ? DecoratedBox(
-                                decoration: BoxDecoration(
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: shadowAlpha,
-                                      ),
-                                      blurRadius: 24,
-                                      offset: Offset(
-                                        widget.isRtl ? 6 : -6,
-                                        0,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                child: child,
-                              )
-                            : child,
+                      ),
+                      FractionalTranslation(
+                        translation: Offset(fracX, 0),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            boxShadow: [edgeShadow],
+                          ),
+                          child: child,
+                        ),
                       ),
                     ],
                   );
@@ -346,12 +346,12 @@ class _MobileSwipeToReplyState extends State<MobileSwipeToReply>
   static const double _kLinearZone = 56.0;
   static const double _kCommitThreshold = 58.0;
   static const double _kMaxTravel = 88.0;
-  static const Duration _kSnapBackDuration = Duration(milliseconds: 260);
+  static const Duration _kSnapBackDuration = Duration(milliseconds: 220);
   static const Curve _kSnapBackCurve = _DampedReplySnapCurve();
 
   late final AnimationController _snapController;
+  final ValueNotifier<double> _travel = ValueNotifier<double>(0.0);
   double _rawDrag = 0.0;
-  double _travel = 0.0;
   double _snapStartTravel = 0.0;
   bool _thresholdReached = false;
   bool _isDragging = false;
@@ -364,18 +364,14 @@ class _MobileSwipeToReplyState extends State<MobileSwipeToReply>
       duration: _kSnapBackDuration,
     )..addListener(() {
         final t = _kSnapBackCurve.transform(_snapController.value);
-        final next = _snapStartTravel * (1.0 - t);
-        if (mounted) {
-          setState(() {
-            _travel = next;
-          });
-        }
+        _travel.value = _snapStartTravel * (1.0 - t);
       });
   }
 
   @override
   void dispose() {
     _snapController.dispose();
+    _travel.dispose();
     super.dispose();
   }
 
@@ -409,14 +405,12 @@ class _MobileSwipeToReplyState extends State<MobileSwipeToReply>
       _thresholdReached = false;
     }
 
-    setState(() {
-      _travel = nextTravel;
-    });
+    _travel.value = nextTravel;
   }
 
   void _finishDrag() {
     if (!_isDragging) return;
-    final shouldReply = _thresholdReached || _travel >= _kCommitThreshold;
+    final shouldReply = _thresholdReached || _travel.value >= _kCommitThreshold;
     _isDragging = false;
     _rawDrag = 0.0;
     _thresholdReached = false;
@@ -425,9 +419,9 @@ class _MobileSwipeToReplyState extends State<MobileSwipeToReply>
       widget.onReply();
     }
 
-    _snapStartTravel = _travel;
+    _snapStartTravel = _travel.value;
     if (_snapStartTravel.abs() < 0.5) {
-      setState(() => _travel = 0.0);
+      _travel.value = 0.0;
       return;
     }
     _snapController.forward(from: 0.0);
@@ -444,31 +438,12 @@ class _MobileSwipeToReplyState extends State<MobileSwipeToReply>
     final paletteAccent = theme.extension<BriskPalette>()?.accent;
     final resolvedAccent =
         widget.accentColor ?? paletteAccent ?? theme.colorScheme.primary;
-
-    final clampedTravel = _travel.clamp(0.0, _kMaxTravel);
-    final progress = (clampedTravel / _kCommitThreshold).clamp(0.0, 1.0);
-    final badgeOpacity = ((clampedTravel - 4.0) / 22.0).clamp(0.0, 1.0);
-    final badgeScale =
-        0.4 + 0.6 * MobileCurves.springOut.transform(progress);
-    final isCommitted = progress >= 1.0;
-
-    final badgeBg = Color.lerp(
-      isDark
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.10),
-      resolvedAccent,
-      progress,
-    )!;
-    final iconColor = Color.lerp(
-      isDark
-          ? Colors.white.withValues(alpha: 0.85)
-          : Colors.black.withValues(alpha: 0.72),
-      Colors.white,
-      progress,
-    )!;
-
-    // Leading direction is left (negative dx) in LTR and right (positive dx) in RTL.
-    final visualOffset = widget.isRtl ? _travel : -_travel;
+    final baseBadgeBg = isDark
+        ? Colors.white.withValues(alpha: 0.14)
+        : Colors.black.withValues(alpha: 0.10);
+    final baseIconColor = isDark
+        ? Colors.white.withValues(alpha: 0.85)
+        : Colors.black.withValues(alpha: 0.72);
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -478,46 +453,67 @@ class _MobileSwipeToReplyState extends State<MobileSwipeToReply>
       onHorizontalDragCancel: _finishDrag,
       child: Directionality(
         textDirection: widget.isRtl ? TextDirection.rtl : TextDirection.ltr,
-        child: Stack(
-          alignment: Alignment.center,
-          clipBehavior: Clip.none,
-          children: [
-            if (clampedTravel > 0.5)
-              PositionedDirectional(
-                end: 12,
-                child: Opacity(
-                  opacity: badgeOpacity,
-                  child: Transform.scale(
-                    scale: isCommitted ? badgeScale * 1.06 : badgeScale,
-                    child: Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: badgeBg,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: isCommitted
-                              ? Colors.white.withValues(alpha: 0.28)
-                              : Colors.white.withValues(
-                                  alpha: isDark ? 0.14 : 0.45,
-                                ),
-                          width: 0.75,
+        child: ValueListenableBuilder<double>(
+          valueListenable: _travel,
+          builder: (context, travel, child) {
+            final clampedTravel = travel.clamp(0.0, _kMaxTravel);
+            if (clampedTravel <= 0.5) {
+              return child!;
+            }
+
+            final progress = (clampedTravel / _kCommitThreshold).clamp(0.0, 1.0);
+            final badgeAlpha = ((clampedTravel - 4.0) / 22.0).clamp(0.0, 1.0);
+            final badgeScale =
+                0.4 + 0.6 * MobileCurves.springOut.transform(progress);
+            final isCommitted = progress >= 1.0;
+
+            final rawBadgeBg = Color.lerp(baseBadgeBg, resolvedAccent, progress)!;
+            final badgeBg = rawBadgeBg.withValues(alpha: rawBadgeBg.a * badgeAlpha);
+            final rawIconColor = Color.lerp(baseIconColor, Colors.white, progress)!;
+            final iconColor =
+                rawIconColor.withValues(alpha: rawIconColor.a * badgeAlpha);
+            final borderColor = (isCommitted
+                    ? Colors.white.withValues(alpha: 0.28)
+                    : Colors.white.withValues(alpha: isDark ? 0.14 : 0.45));
+            final fadedBorder =
+                borderColor.withValues(alpha: borderColor.a * badgeAlpha);
+
+            // Leading direction is left (negative dx) in LTR and right (positive dx) in RTL.
+            final visualOffset = widget.isRtl ? travel : -travel;
+
+            return Stack(
+              alignment: Alignment.center,
+              clipBehavior: Clip.none,
+              children: [
+                if (badgeAlpha > 0.01)
+                  PositionedDirectional(
+                    end: 12,
+                    child: Transform.scale(
+                      scale: isCommitted ? badgeScale * 1.06 : badgeScale,
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: fadedBorder, width: 0.75),
                         ),
-                      ),
-                      child: Icon(
-                        Icons.reply_rounded,
-                        size: 18,
-                        color: iconColor,
+                        child: Icon(
+                          Icons.reply_rounded,
+                          size: 18,
+                          color: iconColor,
+                        ),
                       ),
                     ),
                   ),
+                Transform.translate(
+                  offset: Offset(visualOffset, 0),
+                  child: child,
                 ),
-              ),
-            Transform.translate(
-              offset: Offset(visualOffset, 0),
-              child: widget.child,
-            ),
-          ],
+              ],
+            );
+          },
+          child: widget.child,
         ),
       ),
     );
@@ -548,14 +544,29 @@ class MobileScaleTap extends StatefulWidget {
   State<MobileScaleTap> createState() => _MobileScaleTapState();
 }
 
+class _ClampedScaleAnimation extends Animation<double>
+    with AnimationWithParentMixin<double> {
+  _ClampedScaleAnimation(this.parent, this.min, this.max);
+
+  @override
+  final Animation<double> parent;
+  final double min;
+  final double max;
+
+  @override
+  double get value => parent.value.clamp(min, max);
+}
+
 class _MobileScaleTapState extends State<MobileScaleTap>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  late final Animation<double> _scaleAnim;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController.unbounded(vsync: this, value: 1.0);
+    _scaleAnim = _ClampedScaleAnimation(_controller, 0.88, 1.04);
   }
 
   @override
@@ -613,14 +624,8 @@ class _MobileScaleTapState extends State<MobileScaleTap>
       onTapCancel: _interactive ? _handleTapCancel : null,
       onTap: widget.onTap != null ? _handleTap : null,
       onLongPress: widget.onLongPress != null ? _handleLongPress : null,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) {
-          return Transform.scale(
-            scale: _controller.value.clamp(0.88, 1.04),
-            child: child,
-          );
-        },
+      child: ScaleTransition(
+        scale: _scaleAnim,
         child: widget.child,
       ),
     );

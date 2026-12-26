@@ -81,10 +81,45 @@ class _TimelinePaneState extends State<TimelinePane> {
   bool _isActivelyDragging = false;
   Timer? _stickyHideTimer;
   double? _lastScrollOffset;
+  double? _lastStickyMeasuredOffset;
+  int _lastTopEntryIdx = 0;
   bool? _lastReportedScrolledUp;
   String? _lastReportedRoomId;
   String? _loadedRoomId;
   String? _lastEditingId;
+
+  // Memoized timeline caches to avoid re-grouping/re-sorting/re-filtering on
+  // scrolling, typing indicators, presence ticks, or selection changes.
+  String? _cachedEntryRoomId;
+  bool _cachedEntryBotThread = false;
+  List<ChatMessage>? _cachedEntryMsgsRef;
+  List<CallHistoryEntry>? _cachedEntryCallsRef;
+  int _cachedEntryMsgsLen = -1;
+  String? _cachedEntryFirstMsgId;
+  String? _cachedEntryLastMsgId;
+  int _cachedEntryCallsLen = -1;
+  String? _cachedEntryFirstCallId;
+  String? _cachedEntryLastCallId;
+  List<_TimelineEntry> _cachedEntries = const [];
+
+  List<ChatMessage>? _derivedSourceMsgsRef;
+  int _derivedSourceLen = -1;
+  String? _derivedLastMsgId;
+  String? _derivedRoomId;
+  bool _derivedIsAdminRoom = false;
+  String? _derivedServerName;
+  List<ChatMessage> _cachedBotMessages = const [];
+  List<ChatMessage> _cachedHumanAdminMessages = const [];
+  bool _cachedHasUnavailableKeys = false;
+
+  List<ChatMessage>? _gallerySourceMsgsRef;
+  int _gallerySourceLen = -1;
+  String? _galleryLastMsgId;
+  List<ChatMessage> _cachedGalleryMessages = const [];
+
+  List<RoomMember>? _cachedMembersRef;
+  int _cachedMembersLen = -1;
+  Map<String, String?> _cachedMemberAvatars = const {};
 
   final GlobalKey _timelineViewportKey = GlobalKey();
   final Map<String, GlobalKey> _dateSepKeys = {};
@@ -111,6 +146,7 @@ class _TimelinePaneState extends State<TimelinePane> {
   static const MethodChannel _nativeChannel = MethodChannel('io.github.mirhajian.brisk/native');
   static final DateFormat _monthDayFmt = DateFormat('MMMM d');
   static final DateFormat _monthDayYearFmt = DateFormat('MMMM d, y');
+  static final DateFormat _lightboxDateFmt = DateFormat('MMM d, HH:mm');
   static const List<String> _quickEmojis = [
     '😀', '😂', '🥹', '😍', '🤩', '😎', '🤔', '😅',
     '👍', '👎', '👏', '🙏', '🔥', '✨', '🎉', '💯',
@@ -196,7 +232,8 @@ class _TimelinePaneState extends State<TimelinePane> {
     int? topEntryIdx;
     double? topInlineSepTop;
 
-    for (var i = 0; i < entries.length; i++) {
+    final startHint = (_lastTopEntryIdx - 24).clamp(0, entries.length - 1);
+    for (var i = startHint; i < entries.length; i++) {
       final entry = entries[i];
       double? entryBottom;
       double? sepTop;
@@ -229,7 +266,43 @@ class _TimelinePaneState extends State<TimelinePane> {
       }
     }
 
+    if (topEntryIdx == null && startHint > 0) {
+      for (var i = 0; i < startHint; i++) {
+        final entry = entries[i];
+        double? entryBottom;
+        double? sepTop;
+
+        final sepCtx = _dateSepKeys[entry.key]?.currentContext;
+        if (sepCtx != null) {
+          final sepObj = sepCtx.findRenderObject();
+          if (sepObj is RenderBox && sepObj.hasSize && sepObj.attached) {
+            sepTop = sepObj.localToGlobal(Offset.zero).dy - viewportTop;
+            entryBottom = sepTop + sepObj.size.height;
+          }
+        }
+
+        final rowCtx = _entryRowKeys[entry.key]?.currentContext;
+        if (rowCtx != null) {
+          final rowObj = rowCtx.findRenderObject();
+          if (rowObj is RenderBox && rowObj.hasSize && rowObj.attached) {
+            final rowBottom =
+                (rowObj.localToGlobal(Offset.zero).dy - viewportTop) + rowObj.size.height;
+            if (entryBottom == null || rowBottom > entryBottom) {
+              entryBottom = rowBottom;
+            }
+          }
+        }
+
+        if (entryBottom != null && entryBottom > 0.0) {
+          topEntryIdx = i;
+          topInlineSepTop = sepTop;
+          break;
+        }
+      }
+    }
+
     if (topEntryIdx == null) return;
+    _lastTopEntryIdx = topEntryIdx;
 
     final topEntry = entries[topEntryIdx];
     final nextLabel = _formatDateHeader(
@@ -268,7 +341,7 @@ class _TimelinePaneState extends State<TimelinePane> {
 
     if (nextLabel != _stickyDateLabel ||
         nextVisible != _stickyDateVisible ||
-        (nextPushOffset - _stickyPushOffset).abs() > 0.5) {
+        (nextPushOffset - _stickyPushOffset).abs() > 1.0) {
       setState(() {
         _stickyDateLabel = nextLabel;
         _stickyDateVisible = nextVisible;
@@ -305,12 +378,18 @@ class _TimelinePaneState extends State<TimelinePane> {
       });
     }
 
-    final offsetChanged = _lastScrollOffset == null || (offset - _lastScrollOffset!).abs() > 0.2;
-    _lastScrollOffset = offset;
-    if (hasClients && offsetChanged) {
-      _updateStickyDate(fromScrollActivity: true);
-      if (!_isActivelyDragging) {
-        _scheduleStickyHide();
+    final offsetChanged =
+        _lastScrollOffset == null || (offset - _lastScrollOffset!).abs() > 1.0;
+    if (offsetChanged) {
+      _lastScrollOffset = offset;
+      if (hasClients &&
+          (_lastStickyMeasuredOffset == null ||
+              (offset - _lastStickyMeasuredOffset!).abs() > 1.0)) {
+        _lastStickyMeasuredOffset = offset;
+        _updateStickyDate(fromScrollActivity: true);
+        if (!_isActivelyDragging) {
+          _scheduleStickyHide();
+        }
       }
     }
   }
@@ -338,11 +417,22 @@ class _TimelinePaneState extends State<TimelinePane> {
     _stickyPushOffset = 0.0;
     _isActivelyDragging = false;
     _lastScrollOffset = null;
+    _lastStickyMeasuredOffset = null;
+    _lastTopEntryIdx = 0;
     _showScrollToBottom = false;
     _selectedMsgIds.clear();
     _entryRowKeys.clear();
     _dateSepKeys.clear();
     _latestEntries = const [];
+    _cachedEntryRoomId = null;
+    _cachedEntryMsgsRef = null;
+    _cachedEntryCallsRef = null;
+    _cachedEntries = const [];
+    _derivedSourceMsgsRef = null;
+    _gallerySourceMsgsRef = null;
+    _cachedGalleryMessages = const [];
+    _cachedMembersRef = null;
+    _cachedMemberAvatars = const {};
     _isDragSelecting = false;
     _dragVisitedEntryKeys.clear();
     _pointerDownPos = null;
@@ -578,10 +668,143 @@ class _TimelinePaneState extends State<TimelinePane> {
     return src != null && src.isNotEmpty;
   }
 
+  String? _avatarUrlForMember(List<RoomMember> members, String senderId) {
+    if (!identical(members, _cachedMembersRef) || members.length != _cachedMembersLen) {
+      _cachedMembersRef = members;
+      _cachedMembersLen = members.length;
+      final map = <String, String?>{};
+      for (final m in members) {
+        map[m.userId] = m.avatarUrl;
+      }
+      _cachedMemberAvatars = map;
+    }
+    return _cachedMemberAvatars[senderId];
+  }
+
+  void _syncDerivedRoomMessages({
+    required String roomId,
+    required bool isAdminRoom,
+    required String serverName,
+    required List<ChatMessage> allRoomMessages,
+  }) {
+    final lastId = allRoomMessages.isNotEmpty ? allRoomMessages.last.id : null;
+    if (identical(allRoomMessages, _derivedSourceMsgsRef) &&
+        allRoomMessages.length == _derivedSourceLen &&
+        lastId == _derivedLastMsgId &&
+        roomId == _derivedRoomId &&
+        isAdminRoom == _derivedIsAdminRoom &&
+        serverName == _derivedServerName) {
+      return;
+    }
+    _derivedSourceMsgsRef = allRoomMessages;
+    _derivedSourceLen = allRoomMessages.length;
+    _derivedLastMsgId = lastId;
+    _derivedRoomId = roomId;
+    _derivedIsAdminRoom = isAdminRoom;
+    _derivedServerName = serverName;
+    if (isAdminRoom) {
+      _cachedBotMessages = allRoomMessages
+          .where((m) => AdminResponseParser.isBotThreadMessage(m, serverName: serverName))
+          .toList(growable: false);
+      _cachedHumanAdminMessages = allRoomMessages
+          .where((m) =>
+              !AdminResponseParser.isBotThreadMessage(m, serverName: serverName) ||
+              AdminResponseParser.isImportantBotAlert(m, serverName: serverName))
+          .toList(growable: false);
+    } else {
+      _cachedBotMessages = const <ChatMessage>[];
+      _cachedHumanAdminMessages = allRoomMessages;
+    }
+    _cachedHasUnavailableKeys =
+        allRoomMessages.any((m) => m.body.contains(_unavailableKeyMarker));
+  }
+
+  List<ChatMessage> _galleryMessagesFor(List<ChatMessage> messages) {
+    final lastId = messages.isNotEmpty ? messages.last.id : null;
+    if (identical(messages, _gallerySourceMsgsRef) &&
+        messages.length == _gallerySourceLen &&
+        lastId == _galleryLastMsgId) {
+      return _cachedGalleryMessages;
+    }
+    _gallerySourceMsgsRef = messages;
+    _gallerySourceLen = messages.length;
+    _galleryLastMsgId = lastId;
+    _cachedGalleryMessages = messages
+        .where((m) =>
+            m.mediaKind == 'image' &&
+            !MessageBubble.isStickerMessage(m) &&
+            m.mediaSourceJson != null &&
+            m.mediaSourceJson!.isNotEmpty)
+        .toList(growable: false);
+    return _cachedGalleryMessages;
+  }
+
   List<_TimelineEntry> _buildTimelineEntries(
     List<ChatMessage> messages, [
     List<CallHistoryEntry> callEntries = const [],
+    String? roomId,
+    bool isBotThread = false,
   ]) {
+    final firstMsgId = messages.isNotEmpty ? messages.first.id : null;
+    final lastMsgId = messages.isNotEmpty ? messages.last.id : null;
+    final firstCallId = callEntries.isNotEmpty ? callEntries.first.id : null;
+    final lastCallId = callEntries.isNotEmpty ? callEntries.last.id : null;
+
+    if (identical(messages, _cachedEntryMsgsRef) &&
+        identical(callEntries, _cachedEntryCallsRef) &&
+        roomId == _cachedEntryRoomId &&
+        isBotThread == _cachedEntryBotThread &&
+        messages.length == _cachedEntryMsgsLen &&
+        firstMsgId == _cachedEntryFirstMsgId &&
+        lastMsgId == _cachedEntryLastMsgId &&
+        callEntries.length == _cachedEntryCallsLen &&
+        firstCallId == _cachedEntryFirstCallId &&
+        lastCallId == _cachedEntryLastCallId) {
+      return _cachedEntries;
+    }
+
+    final structureUnchanged = roomId == _cachedEntryRoomId &&
+        isBotThread == _cachedEntryBotThread &&
+        messages.length == _cachedEntryMsgsLen &&
+        firstMsgId == _cachedEntryFirstMsgId &&
+        lastMsgId == _cachedEntryLastMsgId &&
+        callEntries.length == _cachedEntryCallsLen &&
+        firstCallId == _cachedEntryFirstCallId &&
+        lastCallId == _cachedEntryLastCallId;
+
+    if (structureUnchanged) {
+      _cachedEntryMsgsRef = messages;
+      _cachedEntryCallsRef = callEntries;
+      Map<String, ChatMessage>? byId;
+      for (var i = 0; i < _cachedEntries.length; i++) {
+        final entry = _cachedEntries[i];
+        if (entry.isCall) continue;
+        byId ??= {for (final m in messages) m.id: m};
+        if (entry.isAlbum) {
+          var changed = false;
+          for (final item in entry.items) {
+            final updated = byId[item.id];
+            if (updated != null && !identical(item, updated)) {
+              changed = true;
+              break;
+            }
+          }
+          if (changed) {
+            _cachedEntries[i] = _TimelineEntry.album(
+              [for (final item in entry.items) byId[item.id] ?? item],
+            );
+          }
+        } else {
+          final single = entry.singleMessage!;
+          final updated = byId[single.id];
+          if (updated != null && !identical(single, updated)) {
+            _cachedEntries[i] = _TimelineEntry.single(updated);
+          }
+        }
+      }
+      return _cachedEntries;
+    }
+
     final entries = <_TimelineEntry>[];
     var i = 0;
     while (i < messages.length) {
@@ -618,6 +841,18 @@ class _TimelinePaneState extends State<TimelinePane> {
         return a.key.compareTo(b.key);
       });
     }
+
+    _cachedEntryRoomId = roomId;
+    _cachedEntryBotThread = isBotThread;
+    _cachedEntryMsgsRef = messages;
+    _cachedEntryCallsRef = callEntries;
+    _cachedEntryMsgsLen = messages.length;
+    _cachedEntryFirstMsgId = firstMsgId;
+    _cachedEntryLastMsgId = lastMsgId;
+    _cachedEntryCallsLen = callEntries.length;
+    _cachedEntryFirstCallId = firstCallId;
+    _cachedEntryLastCallId = lastCallId;
+    _cachedEntries = entries;
     return entries;
   }
 
@@ -639,7 +874,7 @@ class _TimelinePaneState extends State<TimelinePane> {
         return c.getMediaBytes(src);
       },
       title: m.senderName,
-      subtitle: DateFormat('MMM d, HH:mm').format(m.timestamp),
+      subtitle: _lightboxDateFmt.format(m.timestamp),
       caption: (caption != null && caption.isNotEmpty) ? caption : null,
     );
   }
@@ -936,18 +1171,14 @@ class _TimelinePaneState extends State<TimelinePane> {
     final isBotThread = room.isAdminRoom && c.adminBotThread;
     final serverName = c.session?.serverName ?? 'example.com';
     final allRoomMessages = c.currentMessages;
-    final botMessages = room.isAdminRoom
-        ? allRoomMessages
-            .where((m) => AdminResponseParser.isBotThreadMessage(m, serverName: serverName))
-            .toList()
-        : const <ChatMessage>[];
-    final humanAdminMessages = room.isAdminRoom
-        ? allRoomMessages
-            .where((m) =>
-                !AdminResponseParser.isBotThreadMessage(m, serverName: serverName) ||
-                AdminResponseParser.isImportantBotAlert(m, serverName: serverName))
-            .toList()
-        : allRoomMessages;
+    _syncDerivedRoomMessages(
+      roomId: room.id,
+      isAdminRoom: room.isAdminRoom,
+      serverName: serverName,
+      allRoomMessages: allRoomMessages,
+    );
+    final botMessages = _cachedBotMessages;
+    final humanAdminMessages = _cachedHumanAdminMessages;
 
     if (room.isAdminRoom && !isConsoleOpen && isBotThread && botMessages.isNotEmpty) {
       c.markBotThreadSeen(room.id, botMessages.last.timestampMs);
@@ -962,14 +1193,9 @@ class _TimelinePaneState extends State<TimelinePane> {
         : allRoomMessages;
     final hasUnavailableKeyMessages = !room.isInvite &&
         !isConsoleOpen &&
-        allRoomMessages.any((m) => m.body.contains(_unavailableKeyMarker));
-    final galleryMessages = messages
-        .where((m) =>
-            m.mediaKind == 'image' &&
-            !MessageBubble.isStickerMessage(m) &&
-            m.mediaSourceJson != null &&
-            m.mediaSourceJson!.isNotEmpty)
-        .toList(growable: false);
+        _cachedHasUnavailableKeys;
+    final galleryMessages = _galleryMessagesFor(messages);
+    final members = c.currentMembers;
     final selectedMessages = _selectedMsgIds.isEmpty
         ? const <ChatMessage>[]
         : messages
@@ -1470,7 +1696,12 @@ class _TimelinePaneState extends State<TimelinePane> {
                 final callEntries = (room.isAdminRoom || room.isInvite)
                     ? const <CallHistoryEntry>[]
                     : c.callHistoryStore.entriesForRoom(room.id);
-                final entries = _buildTimelineEntries(messages, callEntries);
+                final entries = _buildTimelineEntries(
+                  messages,
+                  callEntries,
+                  room.id,
+                  isBotThread,
+                );
                 _latestEntries = entries;
                 return Stack(
               key: _timelineViewportKey,
@@ -1578,11 +1809,17 @@ class _TimelinePaneState extends State<TimelinePane> {
                         if (notification is ScrollStartNotification) {
                           _isActivelyDragging = notification.dragDetails != null;
                           _stickyHideTimer?.cancel();
+                          _lastStickyMeasuredOffset = notification.metrics.pixels;
                           _updateStickyDate(fromScrollActivity: true);
                         } else if (notification is ScrollUpdateNotification) {
                           _isActivelyDragging = notification.dragDetails != null;
                           _stickyHideTimer?.cancel();
-                          _updateStickyDate(fromScrollActivity: true);
+                          final px = notification.metrics.pixels;
+                          if (_lastStickyMeasuredOffset == null ||
+                              (px - _lastStickyMeasuredOffset!).abs() > 1.0) {
+                            _lastStickyMeasuredOffset = px;
+                            _updateStickyDate(fromScrollActivity: true);
+                          }
                         } else if (notification is ScrollEndNotification) {
                           _isActivelyDragging = false;
                           _scheduleStickyHide();
@@ -1593,7 +1830,6 @@ class _TimelinePaneState extends State<TimelinePane> {
                           } else {
                             _isActivelyDragging = true;
                             _stickyHideTimer?.cancel();
-                            _updateStickyDate(fromScrollActivity: true);
                           }
                         }
                         return false;
@@ -1725,10 +1961,7 @@ class _TimelinePaneState extends State<TimelinePane> {
                           final isDeleting =
                               entry.messageIds.every(_deletingIds.contains);
                           final memberAvatar = !room.isDirect && !entry.isOwn
-                              ? c.currentMembers
-                                  .where((m) => m.userId == entry.senderId)
-                                  .map((m) => m.avatarUrl)
-                                  .firstOrNull
+                              ? _avatarUrlForMember(members, entry.senderId)
                               : null;
 
                           return Column(
@@ -1915,59 +2148,61 @@ class _TimelinePaneState extends State<TimelinePane> {
                     top: _stickyRestTop,
                     left: 0,
                     right: 0,
-                    child: IgnorePointer(
-                      child: Transform.translate(
-                        offset: Offset(0, _stickyPushOffset),
-                        child: AnimatedSlide(
-                          offset: Offset(0, _stickyDateVisible ? 0.0 : -0.25),
-                          duration: animate ? _stickyFadeDuration : Duration.zero,
-                          curve: Curves.easeOutCubic,
-                          child: AnimatedOpacity(
-                            opacity: _stickyDateVisible ? 1.0 : 0.0,
+                    child: RepaintBoundary(
+                      child: IgnorePointer(
+                        child: Transform.translate(
+                          offset: Offset(0, _stickyPushOffset),
+                          child: AnimatedSlide(
+                            offset: Offset(0, _stickyDateVisible ? 0.0 : -0.25),
                             duration: animate ? _stickyFadeDuration : Duration.zero,
                             curve: Curves.easeOutCubic,
-                            child: Center(
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(12),
-                                child: BackdropFilter(
-                                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                                  child: Container(
-                                    height: _stickyPillHeight,
-                                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                                    decoration: BoxDecoration(
-                                      color: p.datePillBg,
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: Theme.of(context).brightness == Brightness.dark
-                                            ? Colors.white.withValues(alpha: 0.10)
-                                            : Colors.black.withValues(alpha: 0.06),
+                            child: AnimatedOpacity(
+                              opacity: _stickyDateVisible ? 1.0 : 0.0,
+                              duration: animate ? _stickyFadeDuration : Duration.zero,
+                              curve: Curves.easeOutCubic,
+                              child: Center(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: BackdropFilter(
+                                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                                    child: Container(
+                                      height: _stickyPillHeight,
+                                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                                      decoration: BoxDecoration(
+                                        color: p.datePillBg,
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: Theme.of(context).brightness == Brightness.dark
+                                              ? Colors.white.withValues(alpha: 0.10)
+                                              : Colors.black.withValues(alpha: 0.06),
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha: Theme.of(context).brightness == Brightness.dark
+                                                  ? 0.26
+                                                  : 0.10,
+                                            ),
+                                            blurRadius: 10,
+                                            offset: const Offset(0, 3),
+                                          ),
+                                        ],
                                       ),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(
-                                            alpha: Theme.of(context).brightness == Brightness.dark
-                                                ? 0.26
-                                                : 0.10,
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            _stickyDateLabel!,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              height: 1.0,
+                                              color: p.datePillText,
+                                            ),
                                           ),
-                                          blurRadius: 10,
-                                          offset: const Offset(0, 3),
-                                        ),
-                                      ],
-                                    ),
-                                    child: Column(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          _stickyDateLabel!,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            height: 1.0,
-                                            color: p.datePillText,
-                                          ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1982,15 +2217,17 @@ class _TimelinePaneState extends State<TimelinePane> {
                   bottom: 14,
                   right: s.isRtl ? null : 16,
                   left: s.isRtl ? 16 : null,
-                  child: ScrollToBottomFab(
-                    visible: _showScrollToBottom,
-                    unreadCount: room.unreadCount,
-                    enabled: animate,
-                    backgroundColor: p.surfaceElevated,
-                    iconColor: p.mutedText,
-                    borderColor: p.divider,
-                    badgeColor: p.accent,
-                    onTap: _scrollToBottom,
+                  child: RepaintBoundary(
+                    child: ScrollToBottomFab(
+                      visible: _showScrollToBottom,
+                      unreadCount: room.unreadCount,
+                      enabled: animate,
+                      backgroundColor: p.surfaceElevated,
+                      iconColor: p.mutedText,
+                      borderColor: p.divider,
+                      badgeColor: p.accent,
+                      onTap: _scrollToBottom,
+                    ),
                   ),
                 ),
               ],
@@ -3856,6 +4093,8 @@ class _DesktopTimelineCallLogCard extends StatelessWidget {
   final bool animate;
   final VoidCallback? onCallBack;
 
+  static final DateFormat _timeFmt = DateFormat('HH:mm');
+
   static String _formatDuration(int totalSeconds) {
     final m = totalSeconds ~/ 60;
     final s = totalSeconds % 60;
@@ -3866,7 +4105,7 @@ class _DesktopTimelineCallLogCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final timeStr = DateFormat('HH:mm').format(
+    final timeStr = _timeFmt.format(
       DateTime.fromMillisecondsSinceEpoch(entry.timestampMs),
     );
 

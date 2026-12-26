@@ -45,17 +45,42 @@ class _MobileChatListViewState extends State<MobileChatListView> {
   static const double _topBarContentHeight = 56.0;
   static const double _bottomTabBarClearance = 104.0;
   static const double _rowHeight = 72.0;
+  static const double _globalUserRowHeight = 64.0;
   static const double _collapseDistance = 42.0;
+  static const double _maxScrollEffectOffset = _collapseDistance + 30.0;
+  static const double _collapsedSearchHeight = 48.0 * 0.55;
 
   static final DateFormat _timeFmt = DateFormat('HH:mm');
   static final DateFormat _weekdayFmt = DateFormat('EEE');
   static final DateFormat _monthDayFmt = DateFormat('MMM d');
   static final DateFormat _fullDateFmt = DateFormat('y/M/d');
 
+  static const List<Color> _avatarPalette = [
+    Color(0xFF4F8FF7),
+    Color(0xFF39A87B),
+    Color(0xFFE08B3E),
+    Color(0xFFD9647A),
+    Color(0xFF816EE8),
+    Color(0xFF3FA6B8),
+    Color(0xFF2EA66B),
+    Color(0xFFE06D53),
+    Color(0xFF5B86E5),
+    Color(0xFFC471ED),
+  ];
+
   final ScrollController _scrollCtrl = ScrollController();
   final TextEditingController _searchCtrl = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
   final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0.0);
+  late final _SearchFadeAnimation _searchFadeAnim =
+      _SearchFadeAnimation(_scrollOffset);
+
+  final Map<int, String> _timeCache = <int, String>{};
+  int _cachedDayKey = -1;
+  bool _cachedIsRtl = false;
+  DateTime _cachedToday = DateTime(2000);
+  int _cachedYear = 2000;
+  final Map<String, Color> _avatarColorCache = <String, Color>{};
 
   Timer? _userSearchDebounce;
   bool _isSearchFocused = false;
@@ -96,7 +121,21 @@ class _MobileChatListViewState extends State<MobileChatListView> {
 
   void _handleScroll() {
     if (!_scrollCtrl.hasClients) return;
-    _scrollOffset.value = _scrollCtrl.offset;
+    final offset = _scrollCtrl.offset;
+    final prev = _scrollOffset.value;
+    if (offset > _maxScrollEffectOffset && prev >= _maxScrollEffectOffset) {
+      return;
+    }
+    if (offset <= 0.0 && prev <= 0.0) {
+      return;
+    }
+    final clamped = offset.clamp(0.0, _maxScrollEffectOffset);
+    if ((clamped - prev).abs() < 0.25 &&
+        clamped > 0.0 &&
+        clamped < _maxScrollEffectOffset) {
+      return;
+    }
+    _scrollOffset.value = clamped;
   }
 
   void _handleSearchFocus() {
@@ -152,36 +191,50 @@ class _MobileChatListViewState extends State<MobileChatListView> {
     }
   }
 
+  void _syncTimeCacheDay({required bool isRtl}) {
+    final now = DateTime.now();
+    final dayKey = now.year * 10000 + now.month * 100 + now.day;
+    if (dayKey != _cachedDayKey || isRtl != _cachedIsRtl) {
+      _cachedDayKey = dayKey;
+      _cachedIsRtl = isRtl;
+      _cachedYear = now.year;
+      _cachedToday = DateTime(now.year, now.month, now.day);
+      _timeCache.clear();
+    } else if (_timeCache.length > 512) {
+      _timeCache.clear();
+    }
+  }
+
   String? _formatTimestamp(int? timestampMs, {required bool isRtl}) {
     if (timestampMs == null) return null;
-    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(dt.year, dt.month, dt.day);
-    final diffDays = today.difference(day).inDays;
+    final cached = _timeCache[timestampMs];
+    if (cached != null) return cached;
 
-    if (diffDays <= 0) return _timeFmt.format(dt);
-    if (diffDays == 1) return isRtl ? 'دیروز' : 'Yesterday';
-    if (diffDays < 7) return _weekdayFmt.format(dt);
-    if (dt.year == now.year) return _monthDayFmt.format(dt);
-    return _fullDateFmt.format(dt);
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    final day = DateTime(dt.year, dt.month, dt.day);
+    final diffDays = _cachedToday.difference(day).inDays;
+
+    final formatted = diffDays <= 0
+        ? _timeFmt.format(dt)
+        : diffDays == 1
+            ? (isRtl ? 'دیروز' : 'Yesterday')
+            : diffDays < 7
+                ? _weekdayFmt.format(dt)
+                : dt.year == _cachedYear
+                    ? _monthDayFmt.format(dt)
+                    : _fullDateFmt.format(dt);
+    _timeCache[timestampMs] = formatted;
+    return formatted;
   }
 
   Color _avatarBaseColor(String id) {
-    const palette = [
-      Color(0xFF4F8FF7),
-      Color(0xFF39A87B),
-      Color(0xFFE08B3E),
-      Color(0xFFD9647A),
-      Color(0xFF816EE8),
-      Color(0xFF3FA6B8),
-      Color(0xFF2EA66B),
-      Color(0xFFE06D53),
-      Color(0xFF5B86E5),
-      Color(0xFFC471ED),
-    ];
+    final cached = _avatarColorCache[id];
+    if (cached != null) return cached;
+    if (_avatarColorCache.length > 512) _avatarColorCache.clear();
     final hash = id.codeUnits.fold<int>(0, (acc, ch) => (acc * 37 + ch) & 0x7fffffff);
-    return palette[hash % palette.length];
+    final color = _avatarPalette[hash % _avatarPalette.length];
+    _avatarColorCache[id] = color;
+    return color;
   }
 
   Future<bool> _confirmAndLeaveOrDecline(RoomSummary room) async {
@@ -384,6 +437,9 @@ class _MobileChatListViewState extends State<MobileChatListView> {
     final folders = _foldersFor(c);
     final isUpdating = c.isUpdating || c.syncState == SyncConnectionState.connecting;
     final titleText = s.isRtl ? 'گفتگوها' : 'Chats';
+    final onSurfaceColor = Theme.of(context).colorScheme.onSurface;
+    final holdSearchVisible = _isSearchFocused || query.isNotEmpty;
+    _syncTimeCacheDay(isRtl: s.isRtl);
 
     return Directionality(
       textDirection: s.direction,
@@ -403,23 +459,23 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                 SliverToBoxAdapter(
                   child: SizedBox(height: topPad + _topBarContentHeight + 6),
                 ),
-                // Smoothly collapsing search pill.
+                // Smoothly collapsing search pill using composited FadeTransition.
                 SliverToBoxAdapter(
                   child: ValueListenableBuilder<double>(
                     valueListenable: _scrollOffset,
                     builder: (context, offset, child) {
-                      final holdVisible = _isSearchFocused || query.isNotEmpty;
-                      final t = holdVisible
-                          ? 0.0
-                          : ((offset - 8.0) / 48.0).clamp(0.0, 1.0);
+                      if (holdSearchVisible) return child!;
+                      final t = ((offset - 8.0) / 48.0).clamp(0.0, 1.0);
                       if (t <= 0.001) return child!;
-                      final opacity = (1.0 - t * 1.25).clamp(0.0, 1.0);
+                      if (t >= 0.999) {
+                        return const SizedBox(height: _collapsedSearchHeight);
+                      }
                       return ClipRect(
                         child: Align(
                           alignment: Alignment.topCenter,
                           heightFactor: 1.0 - t * 0.45,
-                          child: Opacity(
-                            opacity: opacity,
+                          child: FadeTransition(
+                            opacity: _searchFadeAnim,
                             child: child,
                           ),
                         ),
@@ -435,6 +491,7 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                         hasQuery: query.isNotEmpty,
                         isDark: isDark,
                         palette: p,
+                        onSurfaceColor: onSurfaceColor,
                         onChanged: _onSearchChanged,
                         onClear: () => _clearSearch(unfocus: false),
                         onCancel: () => _clearSearch(unfocus: true),
@@ -504,6 +561,7 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                                 : null,
                             showDivider: rooms.isNotEmpty || showGlobalSearch,
                             palette: p,
+                            onSurfaceColor: onSurfaceColor,
                             isDark: isDark,
                             onTap: () {
                               MobileHaptics.tap();
@@ -531,9 +589,10 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                       ),
                     ),
                   ),
-                // Local chat rows.
+                // Local chat rows with O(1) fixed extent geometry.
                 if (rooms.isNotEmpty)
-                  SliverList.builder(
+                  SliverFixedExtentList.builder(
+                    itemExtent: _rowHeight,
                     addRepaintBoundaries: false,
                     itemCount: rooms.length,
                     itemBuilder: (context, index) {
@@ -563,6 +622,7 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                           isRtl: s.isRtl,
                           animate: c.animationsEnabled,
                           palette: p,
+                          onSurfaceColor: onSurfaceColor,
                           avatarColor: room.isAdminRoom
                               ? const Color(0xFFE88D38)
                               : _avatarBaseColor(room.id),
@@ -630,7 +690,8 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                       ),
                     )
                   else
-                    SliverList.builder(
+                    SliverFixedExtentList.builder(
+                      itemExtent: _globalUserRowHeight,
                       addRepaintBoundaries: false,
                       itemCount: c.userSearchResults.length,
                       itemBuilder: (context, index) {
@@ -646,6 +707,7 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                             isOnline: c.presenceStore.isUserOnline(user.userId),
                             showDivider: index < c.userSearchResults.length - 1,
                             palette: p,
+                            onSurfaceColor: onSurfaceColor,
                             onTap: () => _openGlobalUserDm(user),
                           ),
                         );
@@ -679,6 +741,7 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                       updatingLabel: s.isRtl ? 'در حال به‌روزرسانی…' : 'Updating…',
                       controller: c,
                       palette: p,
+                      onSurfaceColor: onSurfaceColor,
                       isDark: isDark,
                       onTapCompose: widget.onOpenNewChat,
                     );
@@ -724,6 +787,33 @@ class _MobileChatListViewState extends State<MobileChatListView> {
   }
 }
 
+class _SearchFadeAnimation extends Animation<double>
+    with
+        AnimationLazyListenerMixin,
+        AnimationLocalListenersMixin,
+        AnimationLocalStatusListenersMixin {
+  _SearchFadeAnimation(this._scrollOffset);
+
+  final ValueNotifier<double> _scrollOffset;
+
+  @override
+  AnimationStatus get status => AnimationStatus.forward;
+
+  @override
+  double get value {
+    final t = ((_scrollOffset.value - 8.0) / 48.0).clamp(0.0, 1.0);
+    return (1.0 - t * 1.25).clamp(0.0, 1.0);
+  }
+
+  void _onChanged() => notifyListeners();
+
+  @override
+  void didStartListening() => _scrollOffset.addListener(_onChanged);
+
+  @override
+  void didStopListening() => _scrollOffset.removeListener(_onChanged);
+}
+
 class _MobileTopBar extends StatelessWidget {
   const _MobileTopBar({
     required this.topPadding,
@@ -735,6 +825,7 @@ class _MobileTopBar extends StatelessWidget {
     required this.updatingLabel,
     required this.controller,
     required this.palette,
+    required this.onSurfaceColor,
     required this.isDark,
     required this.onTapCompose,
   });
@@ -748,6 +839,7 @@ class _MobileTopBar extends StatelessWidget {
   final String updatingLabel;
   final AppController controller;
   final BriskPalette palette;
+  final Color onSurfaceColor;
   final bool isDark;
   final VoidCallback onTapCompose;
 
@@ -755,7 +847,6 @@ class _MobileTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final useBlur = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     final bgAlpha = (useBlur ? (isDark ? 0.80 : 0.86) : 0.94) * collapseProgress;
-    final blurSigma = 14.0 * collapseProgress;
     final dividerAlpha = (isDark ? 0.75 : 0.90) * collapseProgress;
     final largeTitleOpacity = (1.0 - collapseProgress * 1.45).clamp(0.0, 1.0);
     final compactUpdating = compactTitleOpacity > 0.25;
@@ -781,7 +872,9 @@ class _MobileTopBar extends StatelessWidget {
         fontWeight: FontWeight.w700,
         letterSpacing: isRtl ? 0.0 : -0.7,
         height: 1.05,
-        color: Theme.of(context).colorScheme.onSurface,
+        color: largeTitleOpacity >= 0.999
+            ? onSurfaceColor
+            : onSurfaceColor.withValues(alpha: largeTitleOpacity),
       ),
     );
 
@@ -802,23 +895,23 @@ class _MobileTopBar extends StatelessWidget {
         child: Stack(
           alignment: Alignment.center,
           children: [
-            // Compact centered title that smoothly fades & glides in on scroll.
+            // Compact centered title that smoothly fades & glides in on scroll
+            // using text alpha instead of an offscreen Opacity saveLayer.
             if (compactTitleOpacity > 0.01)
               IgnorePointer(
-                child: Opacity(
-                  opacity: compactTitleOpacity,
-                  child: Transform.translate(
-                    offset: Offset(0, (1.0 - compactTitleOpacity) * 5.0),
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.3,
-                        color: Theme.of(context).colorScheme.onSurface,
-                      ),
+                child: Transform.translate(
+                  offset: Offset(0, (1.0 - compactTitleOpacity) * 5.0),
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3,
+                      color: compactTitleOpacity >= 0.999
+                          ? onSurfaceColor
+                          : onSurfaceColor.withValues(alpha: compactTitleOpacity),
                     ),
                   ),
                 ),
@@ -841,12 +934,7 @@ class _MobileTopBar extends StatelessWidget {
                               child: Transform.scale(
                                 scale: 1.0 - 0.08 * collapseProgress,
                                 alignment: AlignmentDirectional.centerStart,
-                                child: largeTitleOpacity >= 0.999
-                                    ? largeTitleWidget
-                                    : Opacity(
-                                        opacity: largeTitleOpacity,
-                                        child: largeTitleWidget,
-                                      ),
+                                child: largeTitleWidget,
                               ),
                             ),
                           ),
@@ -948,12 +1036,14 @@ class _MobileTopBar extends StatelessWidget {
       ),
     );
 
-    if (useBlur && blurSigma > 0.2) {
+    // Fixed blur sigma avoids recompiling blur kernels every scroll pixel.
+    if (useBlur && collapseProgress > 0.02) {
       return ClipRect(
         child: BackdropFilter(
           filter: ImageFilter.blur(
-            sigmaX: blurSigma,
-            sigmaY: blurSigma,
+            sigmaX: 14.0,
+            sigmaY: 14.0,
+            tileMode: TileMode.clamp,
           ),
           child: barContent,
         ),
@@ -1055,6 +1145,7 @@ class _SearchPill extends StatelessWidget {
     required this.hasQuery,
     required this.isDark,
     required this.palette,
+    required this.onSurfaceColor,
     required this.onChanged,
     required this.onClear,
     required this.onCancel,
@@ -1068,6 +1159,7 @@ class _SearchPill extends StatelessWidget {
   final bool hasQuery;
   final bool isDark;
   final BriskPalette palette;
+  final Color onSurfaceColor;
   final ValueChanged<String> onChanged;
   final VoidCallback onClear;
   final VoidCallback onCancel;
@@ -1115,7 +1207,7 @@ class _SearchPill extends StatelessWidget {
                       textInputAction: TextInputAction.search,
                       style: TextStyle(
                         fontSize: 15,
-                        color: Theme.of(context).colorScheme.onSurface,
+                        color: onSurfaceColor,
                       ),
                       decoration: InputDecoration(
                         hintText: hintText,
@@ -1368,6 +1460,7 @@ class _SavedMessagesRow extends StatelessWidget {
     required this.timeText,
     required this.showDivider,
     required this.palette,
+    required this.onSurfaceColor,
     required this.isDark,
     required this.onTap,
   });
@@ -1379,6 +1472,7 @@ class _SavedMessagesRow extends StatelessWidget {
   final String? timeText;
   final bool showDivider;
   final BriskPalette palette;
+  final Color onSurfaceColor;
   final bool isDark;
   final VoidCallback onTap;
 
@@ -1445,7 +1539,7 @@ class _SavedMessagesRow extends StatelessWidget {
                                     fontSize: 15.5,
                                     fontWeight: FontWeight.w600,
                                     letterSpacing: -0.25,
-                                    color: Theme.of(context).colorScheme.onSurface,
+                                    color: onSurfaceColor,
                                   ),
                                 ),
                               ),
@@ -1539,6 +1633,7 @@ class _SwipeableChatRow extends StatelessWidget {
     required this.isRtl,
     required this.animate,
     required this.palette,
+    required this.onSurfaceColor,
     required this.avatarColor,
     required this.avatarBytes,
     required this.avatarLoader,
@@ -1563,6 +1658,7 @@ class _SwipeableChatRow extends StatelessWidget {
   final bool isRtl;
   final bool animate;
   final BriskPalette palette;
+  final Color onSurfaceColor;
   final Color avatarColor;
   final Uint8List? avatarBytes;
   final Future<Uint8List?> Function()? avatarLoader;
@@ -1701,9 +1797,7 @@ class _SwipeableChatRow extends StatelessWidget {
                                       fontSize: 15.5,
                                       fontWeight: FontWeight.w600,
                                       letterSpacing: -0.25,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurface,
+                                      color: onSurfaceColor,
                                     ),
                                   ),
                                 ),
@@ -2002,6 +2096,7 @@ class _GlobalUserRow extends StatelessWidget {
     required this.isOnline,
     required this.showDivider,
     required this.palette,
+    required this.onSurfaceColor,
     required this.onTap,
   });
 
@@ -2012,6 +2107,7 @@ class _GlobalUserRow extends StatelessWidget {
   final bool isOnline;
   final bool showDivider;
   final BriskPalette palette;
+  final Color onSurfaceColor;
   final VoidCallback onTap;
 
   @override
@@ -2060,7 +2156,7 @@ class _GlobalUserRow extends StatelessWidget {
                               fontSize: 15,
                               fontWeight: FontWeight.w600,
                               letterSpacing: -0.2,
-                              color: Theme.of(context).colorScheme.onSurface,
+                              color: onSurfaceColor,
                             ),
                           ),
                           const SizedBox(height: 2),

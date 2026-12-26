@@ -47,11 +47,25 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   bool _showPeerProfile = false;
   String? _lastProfileRoomId;
 
+  static const BoxShadow _kLtrRouteShadow = BoxShadow(
+    color: Color(0x30000000),
+    blurRadius: 20,
+    offset: Offset(-6, 0),
+  );
+  static const BoxShadow _kRtlRouteShadow = BoxShadow(
+    color: Color(0x30000000),
+    blurRadius: 20,
+    offset: Offset(6, 0),
+  );
+
   late final AnimationController _timelineAnim;
   late final AnimationController _savedAnim;
   late final AnimationController _profileAnim;
+  late final Listenable _baseShiftListenable;
+  late final Listenable _timelineShiftListenable;
 
   bool _lastShowingSaved = false;
+  bool _baseTickersEnabled = true;
 
   @override
   void initState() {
@@ -68,18 +82,35 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
       vsync: this,
       duration: MobileDurations.normal,
     );
+    _baseShiftListenable = Listenable.merge([_timelineAnim, _savedAnim]);
+    _timelineShiftListenable = Listenable.merge([_timelineAnim, _profileAnim]);
+    _timelineAnim.addStatusListener(_onRouteAnimStatus);
+    _savedAnim.addStatusListener(_onRouteAnimStatus);
     _lastShowingSaved = widget.controller.showingSavedMessages;
     if (_lastShowingSaved) {
       _savedAnim.value = 1.0;
+      _baseTickersEnabled = false;
     }
     widget.controller.addListener(_onControllerChanged);
+  }
+
+  void _onRouteAnimStatus(AnimationStatus _) {
+    final covered = _timelineAnim.isCompleted || _savedAnim.isCompleted;
+    final nextEnabled = !covered;
+    if (nextEnabled != _baseTickersEnabled && mounted) {
+      setState(() => _baseTickersEnabled = nextEnabled);
+    }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
-    _timelineAnim.dispose();
-    _savedAnim.dispose();
+    _timelineAnim
+      ..removeStatusListener(_onRouteAnimStatus)
+      ..dispose();
+    _savedAnim
+      ..removeStatusListener(_onRouteAnimStatus)
+      ..dispose();
     _profileAnim.dispose();
     super.dispose();
   }
@@ -507,39 +538,55 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
               builder: (context) {
                 final room = c.selectedRoom;
                 final myAvatarUrl = c.myProfile?.avatarUrl;
+                final routeShadow =
+                    isRtl ? _kRtlRouteShadow : _kLtrRouteShadow;
 
+                // Each tab gets its own TickerMode + RepaintBoundary so inactive
+                // or occluded tabs burn 0% CPU on spinners, cursors, and typing dots.
                 final baseTabs = RepaintBoundary(
                   child: IndexedStack(
                     index: _activeTab.index,
                     children: [
-                      RepaintBoundary(
-                        child: MobileChatListView(
-                          controller: c,
-                          onOpenNewChat: () => showNewChatDialog(context, c),
-                          onSelectRoom: _openRoomById,
-                          onOpenSavedMessages: _openSavedMessages,
-                          onOpenAccountSwitcher: _showAccountSwitcherSheet,
-                        ),
-                      ),
-                      RepaintBoundary(
-                        child: MobileCallsView(
-                          controller: c,
-                          callController: widget.callController,
-                        ),
-                      ),
-                      RepaintBoundary(
-                        child: MediaQuery(
-                          data: media.copyWith(
-                            padding: media.padding.copyWith(
-                              bottom: media.padding.bottom + 92,
-                            ),
-                          ),
-                          child: InlineSettingsWorkspace(
+                      TickerMode(
+                        enabled: _baseTickersEnabled &&
+                            _activeTab == MobileTab.chats,
+                        child: RepaintBoundary(
+                          child: MobileChatListView(
                             controller: c,
-                            initialCategory: _settingsInitialCategory,
-                            onRegisterBackHandler: (fn) =>
-                                _settingsBackHandler = fn,
-                            onClose: () => _selectTab(MobileTab.chats),
+                            onOpenNewChat: () => showNewChatDialog(context, c),
+                            onSelectRoom: _openRoomById,
+                            onOpenSavedMessages: _openSavedMessages,
+                            onOpenAccountSwitcher: _showAccountSwitcherSheet,
+                          ),
+                        ),
+                      ),
+                      TickerMode(
+                        enabled: _baseTickersEnabled &&
+                            _activeTab == MobileTab.calls,
+                        child: RepaintBoundary(
+                          child: MobileCallsView(
+                            controller: c,
+                            callController: widget.callController,
+                          ),
+                        ),
+                      ),
+                      TickerMode(
+                        enabled: _baseTickersEnabled &&
+                            _activeTab == MobileTab.settings,
+                        child: RepaintBoundary(
+                          child: MediaQuery(
+                            data: media.copyWith(
+                              padding: media.padding.copyWith(
+                                bottom: media.padding.bottom + 92,
+                              ),
+                            ),
+                            child: InlineSettingsWorkspace(
+                              controller: c,
+                              initialCategory: _settingsInitialCategory,
+                              onRegisterBackHandler: (fn) =>
+                                  _settingsBackHandler = fn,
+                              onClose: () => _selectTab(MobileTab.chats),
+                            ),
                           ),
                         ),
                       ),
@@ -551,37 +598,40 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                   fit: StackFit.expand,
                   children: [
                     // Base tab stack with fractional parallax shift when a route pushes over it.
-                    AnimatedBuilder(
-                      animation: Listenable.merge([_timelineAnim, _savedAnim]),
-                      builder: (context, child) {
-                        final t = (_timelineAnim.value > _savedAnim.value
-                                ? _timelineAnim.value
-                                : _savedAnim.value)
-                            .clamp(0.0, 1.0);
-                        final curved = MobileCurves.springOut.transform(t);
-                        final shiftFrac = (isRtl ? 1.0 : -1.0) * 0.22 * curved;
-                        return Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            FractionalTranslation(
-                              translation: Offset(shiftFrac, 0),
-                              child: child,
-                            ),
-                            if (t > 0.001)
+                    IgnorePointer(
+                      ignoring: _hasPushedRoute,
+                      child: AnimatedBuilder(
+                        animation: _baseShiftListenable,
+                        builder: (context, child) {
+                          final t = (_timelineAnim.value > _savedAnim.value
+                                  ? _timelineAnim.value
+                                  : _savedAnim.value)
+                              .clamp(0.0, 1.0);
+                          if (t <= 0.001) return child!;
+                          final curved = MobileCurves.springOut.transform(t);
+                          final shiftFrac = (isRtl ? 1.0 : -1.0) * 0.22 * curved;
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              FractionalTranslation(
+                                translation: Offset(shiftFrac, 0),
+                                child: child,
+                              ),
                               IgnorePointer(
                                 child: ColoredBox(
                                   color: Colors.black.withValues(alpha: 0.20 * curved),
                                 ),
                               ),
-                          ],
-                        );
-                      },
-                      child: baseTabs,
+                            ],
+                          );
+                        },
+                        child: baseTabs,
+                      ),
                     ),
 
-                    // Pushed Timeline route (fractional slide so rotation never stretches/jumps).
+                    // Pushed Timeline route (fractional slide; cached shadow only while animating).
                     AnimatedBuilder(
-                      animation: Listenable.merge([_timelineAnim, _profileAnim]),
+                      animation: _timelineShiftListenable,
                       builder: (context, child) {
                         final t = _timelineAnim.value;
                         if (t <= 0.001 || room == null) {
@@ -589,24 +639,26 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                         }
                         final curved = MobileCurves.springOut.transform(t);
                         final pushFrac = (isRtl ? -1.0 : 1.0) * (1.0 - curved);
+                        final profileT = _profileAnim.value;
                         final profileCurved =
-                            MobileCurves.springOut.transform(_profileAnim.value);
+                            MobileCurves.springOut.transform(profileT);
                         final profileShiftFrac =
                             (isRtl ? 1.0 : -1.0) * 0.22 * profileCurved;
-                        return FractionalTranslation(
+                        final translated = FractionalTranslation(
                           translation: Offset(pushFrac + profileShiftFrac, 0),
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.22 * curved),
-                                  blurRadius: 24,
-                                  offset: Offset(isRtl ? 6 : -6, 0),
-                                ),
-                              ],
-                            ),
-                            child: child,
-                          ),
+                          child: t < 0.999
+                              ? DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    boxShadow: [routeShadow],
+                                  ),
+                                  child: child,
+                                )
+                              : child,
+                        );
+                        if (profileT <= 0.001) return translated;
+                        return TickerMode(
+                          enabled: profileT < 0.999,
+                          child: translated,
                         );
                       },
                       child: room != null
@@ -634,18 +686,14 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                           final pushFrac = (isRtl ? -1.0 : 1.0) * (1.0 - curved);
                           return FractionalTranslation(
                             translation: Offset(pushFrac, 0),
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.22 * curved),
-                                    blurRadius: 24,
-                                    offset: Offset(isRtl ? 6 : -6, 0),
-                                  ),
-                                ],
-                              ),
-                              child: child,
-                            ),
+                            child: t < 0.999
+                                ? DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      boxShadow: [routeShadow],
+                                    ),
+                                    child: child,
+                                  )
+                                : child,
                           );
                         },
                         child: RepaintBoundary(
@@ -680,18 +728,14 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                           final pushFrac = (isRtl ? -1.0 : 1.0) * (1.0 - curved);
                           return FractionalTranslation(
                             translation: Offset(pushFrac, 0),
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.22 * curved),
-                                    blurRadius: 24,
-                                    offset: Offset(isRtl ? 6 : -6, 0),
-                                  ),
-                                ],
-                              ),
-                              child: child,
-                            ),
+                            child: t < 0.999
+                                ? DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      boxShadow: [routeShadow],
+                                    ),
+                                    child: child,
+                                  )
+                                : child,
                           );
                         },
                         child: RepaintBoundary(
@@ -748,20 +792,20 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                         ),
                       ),
 
-                    // Floating frosted glass bottom tab bar.
+                    // Floating frosted glass bottom tab bar (slides cleanly without
+                    // an Opacity saveLayer over BackdropFilter).
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
                       child: IgnorePointer(
                         ignoring: !showTabBar,
-                        child: AnimatedSlide(
-                          duration: animate ? MobileDurations.normal : Duration.zero,
-                          curve: MobileCurves.springOut,
-                          offset: showTabBar ? Offset.zero : const Offset(0, 1.35),
-                          child: AnimatedOpacity(
-                            duration: animate ? MobileDurations.fast : Duration.zero,
-                            opacity: showTabBar ? 1.0 : 0.0,
+                        child: TickerMode(
+                          enabled: showTabBar,
+                          child: AnimatedSlide(
+                            duration: animate ? MobileDurations.normal : Duration.zero,
+                            curve: MobileCurves.springOut,
+                            offset: showTabBar ? Offset.zero : const Offset(0, 1.5),
                             child: MobileGlassTabBar(
                               activeTab: _activeTab,
                               onSelect: _selectTab,

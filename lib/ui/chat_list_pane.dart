@@ -272,14 +272,18 @@ class _ChatListPaneState extends State<ChatListPane> {
     final s = c.strings;
     final p = context.palette;
     final rooms = c.filteredRooms;
+    final trimmedQuery = c.searchQuery.trim();
+    final lowerQuery = trimmedQuery.toLowerCase();
     final showSavedChatRow = widget.onOpenSavedMessages != null &&
         c.activeFolder == ChatFolder.all &&
-        (c.searchQuery.trim().isEmpty ||
-            'saved messages پیام‌های ذخیره‌شده'.contains(c.searchQuery.trim().toLowerCase()));
+        (trimmedQuery.isEmpty ||
+            'saved messages پیام‌های ذخیره‌شده'.contains(lowerQuery));
     final totalRows = rooms.length + (showSavedChatRow ? 1 : 0);
     final animate = c.animationsEnabled;
     final compact = c.compactRows;
     final rowHeight = compact ? 60.0 : 70.0;
+    final showGlobalSearch = trimmedQuery.length >= 2 &&
+        (c.isSearchingUsers || c.userSearchResults.isNotEmpty);
 
     final headerTitle = switch (c.activeFolder) {
       ChatFolder.all => s.isRtl ? 'گفتگوها' : 'Chats',
@@ -296,7 +300,11 @@ class _ChatListPaneState extends State<ChatListPane> {
         children: [
           Column(
             children: [
-              GestureDetector(
+              RepaintBoundary(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onPanStart: (_) => _startWindowDrag(),
                 child: SizedBox(
@@ -464,12 +472,13 @@ class _ChatListPaneState extends State<ChatListPane> {
                 ),
               ),
               Divider(height: 1, color: p.divider),
+                  ],
+                ),
+              ),
               Expanded(
-                child: Builder(
+                child: RepaintBoundary(
+                  child: Builder(
                   builder: (_) {
-                    final query = c.searchQuery.trim();
-                    final showGlobalSearch = query.length >= 2 &&
-                        (c.isSearchingUsers || c.userSearchResults.isNotEmpty);
                     if (totalRows == 0 && !showGlobalSearch) {
                       return Center(
                         child: Padding(
@@ -486,6 +495,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                         ? 1 + (c.isSearchingUsers && c.userSearchResults.isEmpty ? 1 : c.userSearchResults.length)
                         : 0;
                     return ListView.builder(
+                        itemExtent: showGlobalSearch ? null : rowHeight,
                         padding: EdgeInsets.fromLTRB(
                           0,
                           4,
@@ -589,9 +599,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                                   memberCount: 1,
                                   lastTimestampMs: latest?.createdAt.millisecondsSinceEpoch,
                                 );
-                                return SizedBox(
-                                  height: rowHeight,
-                                  child: _ChatRowTile(
+                                final rowTile = _ChatRowTile(
                                     room: savedRoom,
                                     selected: widget.savedMessagesSelected,
                                     muted: false,
@@ -627,8 +635,10 @@ class _ChatListPaneState extends State<ChatListPane> {
                                         : null,
                                     onTap: () => widget.onOpenSavedMessages?.call(),
                                     onSecondaryTap: (_) {},
-                                  ),
-                                );
+                                  );
+                                return showGlobalSearch
+                                    ? SizedBox(height: rowHeight, child: rowTile)
+                                    : rowTile;
                               },
                             );
                           }
@@ -641,11 +651,10 @@ class _ChatListPaneState extends State<ChatListPane> {
                           final peerOnline =
                               peerUid != null && c.presenceStore.isUserOnline(peerUid);
                           final typingText = c.typingLabelForRoom(r.id, shortForm: true);
-                          return SizedBox(
-                            height: rowHeight,
-                            child: BriskSpringAppear(
+                          final rowWidget = BriskSpringAppear(
                               key: ValueKey('chat-row-${c.session?.userId ?? ''}-${r.id}'),
                               enabled: animate && i < 10,
+                              animateOpacity: false,
                               offset: const Offset(0, 14),
                               initialScale: 0.985,
                               duration: const Duration(milliseconds: 240),
@@ -679,11 +688,14 @@ class _ChatListPaneState extends State<ChatListPane> {
                                 },
                                 onSecondaryTap: (pos) => _showRoomContextMenu(context, pos, r),
                               ),
-                            ),
-                          );
+                            );
+                          return showGlobalSearch
+                              ? SizedBox(height: rowHeight, child: rowWidget)
+                              : rowWidget;
                         },
                       );
                   },
+                ),
                 ),
               ),
             ],
@@ -693,19 +705,23 @@ class _ChatListPaneState extends State<ChatListPane> {
               bottom: 14,
               left: 0,
               right: 0,
-              child: Center(child: widget.bottomOverlay!),
+              child: Center(
+                child: RepaintBoundary(child: widget.bottomOverlay!),
+              ),
             ),
           if (c.isUpdating || c.syncState == SyncConnectionState.connecting)
             Positioned(
               bottom: widget.bottomOverlay != null ? 72 : 16,
               left: s.isRtl ? null : 14,
               right: s.isRtl ? 14 : null,
-              child: BriskSpringAppear(
-                enabled: animate,
-                offset: const Offset(0, 14),
-                initialScale: 0.88,
-                duration: const Duration(milliseconds: 260),
-                child: Container(
+              child: RepaintBoundary(
+                child: BriskSpringAppear(
+                  enabled: animate,
+                  animateOpacity: false,
+                  offset: const Offset(0, 14),
+                  initialScale: 0.88,
+                  duration: const Duration(milliseconds: 260),
+                  child: Container(
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(24),
                     boxShadow: [
@@ -747,6 +763,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                     ),
                   ),
                 ),
+              ),
               ),
             ),
         ],

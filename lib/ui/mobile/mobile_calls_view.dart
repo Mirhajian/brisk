@@ -16,7 +16,7 @@ import '../widgets/brisk_icons.dart';
 import 'mobile_motion.dart';
 
 /// Clean mobile Calls tab matching Brisk's frosted aesthetic.
-class MobileCallsView extends StatelessWidget {
+class MobileCallsView extends StatefulWidget {
   const MobileCallsView({
     super.key,
     required this.controller,
@@ -27,11 +27,60 @@ class MobileCallsView extends StatelessWidget {
   final CallController? callController;
 
   @override
+  State<MobileCallsView> createState() => _MobileCallsViewState();
+}
+
+class _MobileCallsViewState extends State<MobileCallsView> {
+  static const double _kRowHeight = 64.0;
+  static const double _kCollapseDistance = 36.0;
+  static const double _kMaxScrollEffectOffset = _kCollapseDistance + 24.0;
+
+  final ScrollController _scrollCtrl = ScrollController();
+  final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0.0);
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_handleScroll);
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl
+      ..removeListener(_handleScroll)
+      ..dispose();
+    _scrollOffset.dispose();
+    super.dispose();
+  }
+
+  void _handleScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    final offset = _scrollCtrl.offset;
+    final prev = _scrollOffset.value;
+    if (offset > _kMaxScrollEffectOffset && prev >= _kMaxScrollEffectOffset) {
+      return;
+    }
+    if (offset <= 0.0 && prev <= 0.0) {
+      return;
+    }
+    final clamped = offset.clamp(0.0, _kMaxScrollEffectOffset);
+    if ((clamped - prev).abs() < 0.25 &&
+        clamped > 0.0 &&
+        clamped < _kMaxScrollEffectOffset) {
+      return;
+    }
+    _scrollOffset.value = clamped;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final callController = widget.callController;
     final p = context.palette;
     final s = controller.strings;
     final isRtl = s.isRtl;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fg = isDark ? Colors.white : const Color(0xFF141B22);
     final mediaPadding = MediaQuery.paddingOf(context);
     final contacts = controller.allRooms
         .where((r) => r.isDirect && !r.isInvite && !r.isAdminRoom)
@@ -39,28 +88,16 @@ class MobileCallsView extends StatelessWidget {
 
     final useBlur = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     final headerHeight = 60.0 + mediaPadding.top;
-    final headerTint = useBlur
-        ? (isDark
-            ? p.sidebarBg.withValues(alpha: 0.78)
-            : Colors.white.withValues(alpha: 0.84))
-        : p.headerBg.withValues(alpha: 0.94);
     final dividerColor = isDark
         ? Colors.white.withValues(alpha: 0.08)
         : Colors.black.withValues(alpha: 0.07);
 
-    final headerBar = Container(
-      height: headerHeight,
+    final headerRow = Padding(
       padding: EdgeInsets.fromLTRB(
         20,
         mediaPadding.top,
         12,
         0,
-      ),
-      decoration: BoxDecoration(
-        color: headerTint,
-        border: Border(
-          bottom: BorderSide(color: dividerColor, width: 0.7),
-        ),
       ),
       child: Row(
         children: [
@@ -71,7 +108,7 @@ class MobileCallsView extends StatelessWidget {
                 fontSize: 28,
                 fontWeight: FontWeight.w700,
                 letterSpacing: isRtl ? 0 : -0.6,
-                color: isDark ? Colors.white : const Color(0xFF141B22),
+                color: fg,
               ),
             ),
           ),
@@ -112,8 +149,10 @@ class MobileCallsView extends StatelessWidget {
                 builder: (context, _) {
                   final recentCalls = controller.callHistoryStore.entries;
                   final hasNothing = recentCalls.isEmpty && contacts.isEmpty;
+                  _RecentCallRow._syncDayCache(isRtl: isRtl);
 
                   return CustomScrollView(
+                    controller: _scrollCtrl,
                     cacheExtent: 600,
                     physics: const AlwaysScrollableScrollPhysics(
                       parent: BouncingScrollPhysics(),
@@ -124,21 +163,20 @@ class MobileCallsView extends StatelessWidget {
                         sliver: callController != null
                             ? SliverToBoxAdapter(
                                 child: ListenableBuilder(
-                                  listenable: callController!,
+                                  listenable: callController,
                                   builder: (context, _) {
-                                    final call = callController!;
-                                    if (!call.isInCall) {
+                                    if (!callController.isInCall) {
                                       return const SizedBox.shrink();
                                     }
                                     return Padding(
                                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                                       child: _ActiveCallBanner(
-                                        call: call,
+                                        call: callController,
                                         isRtl: isRtl,
                                         onReturn: () {
                                           MobileHaptics.tap();
-                                          if (!call.stageExpanded) {
-                                            call.toggleStageExpanded();
+                                          if (!callController.stageExpanded) {
+                                            callController.toggleStageExpanded();
                                           }
                                         },
                                       ),
@@ -190,33 +228,27 @@ class MobileCallsView extends StatelessWidget {
                               12,
                               contacts.isEmpty ? 104 + mediaPadding.bottom : 14,
                             ),
-                            sliver: SliverList.separated(
+                            sliver: SliverFixedExtentList.builder(
+                              itemExtent: _kRowHeight,
                               addRepaintBoundaries: false,
                               itemCount: recentCalls.length,
-                              separatorBuilder: (_, _) => Padding(
-                                padding: const EdgeInsetsDirectional.only(
-                                  start: 66,
-                                  end: 12,
-                                ),
-                                child: Divider(
-                                  height: 1,
-                                  thickness: 0.6,
-                                  color: dividerColor,
-                                ),
-                              ),
                               itemBuilder: (context, index) {
                                 final entry = recentCalls[index];
                                 return RepaintBoundary(
                                   key: ValueKey('recent-call-${entry.id}'),
                                   child: _RecentCallRow(
                                     entry: entry,
+                                    palette: p,
+                                    fgColor: fg,
+                                    dividerColor: dividerColor,
+                                    showDivider: index < recentCalls.length - 1,
                                     isRtl: isRtl,
                                     isDark: isDark,
                                     onRedial: callController == null
                                         ? null
                                         : () {
                                             MobileHaptics.tap();
-                                            callController!.startCall(
+                                            callController.startCall(
                                               targetRoomId: entry.roomId,
                                               targetPeerName: entry.peerName,
                                               video: entry.isVideo,
@@ -226,7 +258,7 @@ class MobileCallsView extends StatelessWidget {
                                         ? null
                                         : () {
                                             MobileHaptics.tap();
-                                            callController!.startCall(
+                                            callController.startCall(
                                               targetRoomId: entry.roomId,
                                               targetPeerName: entry.peerName,
                                               video: false,
@@ -236,7 +268,7 @@ class MobileCallsView extends StatelessWidget {
                                         ? null
                                         : () {
                                             MobileHaptics.tap();
-                                            callController!.startCall(
+                                            callController.startCall(
                                               targetRoomId: entry.roomId,
                                               targetPeerName: entry.peerName,
                                               video: true,
@@ -270,20 +302,10 @@ class MobileCallsView extends StatelessWidget {
                               12,
                               104 + mediaPadding.bottom,
                             ),
-                            sliver: SliverList.separated(
+                            sliver: SliverFixedExtentList.builder(
+                              itemExtent: _kRowHeight,
                               addRepaintBoundaries: false,
                               itemCount: contacts.length,
-                              separatorBuilder: (_, _) => Padding(
-                                padding: const EdgeInsetsDirectional.only(
-                                  start: 70,
-                                  end: 12,
-                                ),
-                                child: Divider(
-                                  height: 1,
-                                  thickness: 0.6,
-                                  color: dividerColor,
-                                ),
-                              ),
                               itemBuilder: (context, index) {
                                 final room = contacts[index];
                                 final peerId = controller.directPeerUserId(room);
@@ -295,6 +317,10 @@ class MobileCallsView extends StatelessWidget {
                                   child: _CallContactRow(
                                     room: room,
                                     controller: controller,
+                                    palette: p,
+                                    fgColor: fg,
+                                    dividerColor: dividerColor,
+                                    showDivider: index < contacts.length - 1,
                                     presence: presence,
                                     isRtl: isRtl,
                                     isDark: isDark,
@@ -302,7 +328,7 @@ class MobileCallsView extends StatelessWidget {
                                         ? null
                                         : () {
                                             MobileHaptics.tap();
-                                            callController!.startCall(
+                                            callController.startCall(
                                               targetRoomId: room.id,
                                               targetPeerName: room.displayName,
                                               video: false,
@@ -312,7 +338,7 @@ class MobileCallsView extends StatelessWidget {
                                         ? null
                                         : () {
                                             MobileHaptics.tap();
-                                            callController!.startCall(
+                                            callController.startCall(
                                               targetRoomId: room.id,
                                               targetPeerName: room.displayName,
                                               video: true,
@@ -331,20 +357,54 @@ class MobileCallsView extends StatelessWidget {
               ),
             ),
 
-            // Large translucent header.
+            // Large translucent header isolated in its own RepaintBoundary.
             Positioned(
               top: 0,
               left: 0,
               right: 0,
               child: RepaintBoundary(
-                child: useBlur
-                    ? ClipRect(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                          child: headerBar,
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _scrollOffset,
+                  builder: (context, offset, child) {
+                    final progress = (offset / _kCollapseDistance).clamp(0.0, 1.0);
+                    final baseAlpha = useBlur ? (isDark ? 0.72 : 0.78) : 0.92;
+                    final boost = (useBlur ? 0.12 : 0.04) * progress;
+                    final headerTint = useBlur
+                        ? (isDark
+                            ? p.sidebarBg.withValues(alpha: baseAlpha + boost)
+                            : Colors.white.withValues(alpha: baseAlpha + boost))
+                        : p.headerBg.withValues(alpha: baseAlpha + boost);
+                    final bar = Container(
+                      height: headerHeight,
+                      decoration: BoxDecoration(
+                        color: headerTint,
+                        border: Border(
+                          bottom: BorderSide(
+                            color: dividerColor.withValues(
+                              alpha: dividerColor.a * (0.45 + 0.55 * progress),
+                            ),
+                            width: 0.7,
+                          ),
                         ),
-                      )
-                    : headerBar,
+                      ),
+                      child: child,
+                    );
+                    if (useBlur) {
+                      return ClipRect(
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(
+                            sigmaX: 14,
+                            sigmaY: 14,
+                            tileMode: TileMode.clamp,
+                          ),
+                          child: bar,
+                        ),
+                      );
+                    }
+                    return bar;
+                  },
+                  child: headerRow,
+                ),
               ),
             ),
           ],
@@ -460,6 +520,10 @@ class _ActiveCallBanner extends StatelessWidget {
 class _RecentCallRow extends StatelessWidget {
   const _RecentCallRow({
     required this.entry,
+    required this.palette,
+    required this.fgColor,
+    required this.dividerColor,
+    required this.showDivider,
     required this.isRtl,
     required this.isDark,
     this.onRedial,
@@ -468,6 +532,10 @@ class _RecentCallRow extends StatelessWidget {
   });
 
   final CallHistoryEntry entry;
+  final BriskPalette palette;
+  final Color fgColor;
+  final Color dividerColor;
+  final bool showDivider;
   final bool isRtl;
   final bool isDark;
   final VoidCallback? onRedial;
@@ -479,6 +547,26 @@ class _RecentCallRow extends StatelessWidget {
   static final DateFormat _monthDayFmt = DateFormat('MMM d');
   static final DateFormat _fullDateFmt = DateFormat('y/M/d');
 
+  static final Map<int, String> _timeCache = <int, String>{};
+  static int _cachedDayKey = -1;
+  static bool _cachedIsRtl = false;
+  static DateTime _cachedToday = DateTime(2000);
+  static int _cachedYear = 2000;
+
+  static void _syncDayCache({required bool isRtl}) {
+    final now = DateTime.now();
+    final dayKey = now.year * 10000 + now.month * 100 + now.day;
+    if (dayKey != _cachedDayKey || isRtl != _cachedIsRtl) {
+      _cachedDayKey = dayKey;
+      _cachedIsRtl = isRtl;
+      _cachedYear = now.year;
+      _cachedToday = DateTime(now.year, now.month, now.day);
+      _timeCache.clear();
+    } else if (_timeCache.length > 256) {
+      _timeCache.clear();
+    }
+  }
+
   static String _formatDuration(int totalSeconds) {
     final m = totalSeconds ~/ 60;
     final s = totalSeconds % 60;
@@ -486,23 +574,30 @@ class _RecentCallRow extends StatelessWidget {
   }
 
   static String _formatTimestamp(int timestampMs, {required bool isRtl}) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(dt.year, dt.month, dt.day);
-    final diffDays = today.difference(day).inDays;
+    final cached = _timeCache[timestampMs];
+    if (cached != null) return cached;
 
-    if (diffDays <= 0) return _timeFmt.format(dt);
-    if (diffDays == 1) return isRtl ? 'دیروز' : 'Yesterday';
-    if (diffDays < 7) return _weekdayFmt.format(dt);
-    if (dt.year == now.year) return _monthDayFmt.format(dt);
-    return _fullDateFmt.format(dt);
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    final day = DateTime(dt.year, dt.month, dt.day);
+    final diffDays = _cachedToday.difference(day).inDays;
+
+    final formatted = diffDays <= 0
+        ? _timeFmt.format(dt)
+        : diffDays == 1
+            ? (isRtl ? 'دیروز' : 'Yesterday')
+            : diffDays < 7
+                ? _weekdayFmt.format(dt)
+                : dt.year == _cachedYear
+                    ? _monthDayFmt.format(dt)
+                    : _fullDateFmt.format(dt);
+    _timeCache[timestampMs] = formatted;
+    return formatted;
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final fg = isDark ? Colors.white : const Color(0xFF141B22);
+    final p = palette;
+    final fg = fgColor;
     final isMissed = entry.outcome == CallOutcome.missed;
     final isDeclined = entry.outcome == CallOutcome.declined;
 
@@ -545,119 +640,140 @@ class _RecentCallRow extends StatelessWidget {
         ? entry.peerName.trim()
         : entry.peerUserId;
 
-    return InkWell(
-      onTap: onRedial,
-      borderRadius: BorderRadius.circular(14),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
-        child: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: arrowColor.withValues(alpha: isDark ? 0.16 : 0.12),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(arrowIcon, size: 21, color: arrowColor),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: InkWell(
+            onTap: onRedial,
+            borderRadius: BorderRadius.circular(14),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Row(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          peerLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w600,
-                            color: isMissed ? arrowColor : fg,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        _formatTimestamp(entry.timestampMs, isRtl: isRtl),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: p.mutedText,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: arrowColor.withValues(alpha: isDark ? 0.16 : 0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(arrowIcon, size: 21, color: arrowColor),
                   ),
-                  const SizedBox(height: 2.5),
-                  Row(
-                    children: [
-                      Icon(
-                        entry.isVideo
-                            ? Icons.videocam_rounded
-                            : Icons.call_rounded,
-                        size: 13.5,
-                        color: p.mutedText,
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          '$typeLabel · $outcomeLabel$durationLabel',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: isMissed ? arrowColor.withValues(alpha: 0.9) : p.mutedText,
-                            fontWeight: isMissed ? FontWeight.w500 : FontWeight.w400,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                peerLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isMissed ? arrowColor : fg,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _formatTimestamp(entry.timestampMs, isRtl: isRtl),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.mutedText,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
                         ),
+                        const SizedBox(height: 2.5),
+                        Row(
+                          children: [
+                            Icon(
+                              entry.isVideo
+                                  ? Icons.videocam_rounded
+                                  : Icons.call_rounded,
+                              size: 13.5,
+                              color: p.mutedText,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                '$typeLabel · $outcomeLabel$durationLabel',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: isMissed
+                                      ? arrowColor.withValues(alpha: 0.9)
+                                      : p.mutedText,
+                                  fontWeight: isMissed
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  MobileScaleTap(
+                    onTap: onRedialVoice,
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                        shape: BoxShape.circle,
                       ),
-                    ],
+                      child: Icon(
+                        Icons.call_outlined,
+                        size: 18,
+                        color: onRedialVoice != null ? p.accent : p.mutedText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  MobileScaleTap(
+                    onTap: onRedialVideo,
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.videocam_outlined,
+                        size: 19,
+                        color: onRedialVideo != null ? p.accent : p.mutedText,
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            MobileScaleTap(
-              onTap: onRedialVoice,
-              child: Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.call_outlined,
-                  size: 18,
-                  color: onRedialVoice != null ? p.accent : p.mutedText,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            MobileScaleTap(
-              onTap: onRedialVideo,
-              child: Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.videocam_outlined,
-                  size: 19,
-                  color: onRedialVideo != null ? p.accent : p.mutedText,
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
+        if (showDivider)
+          PositionedDirectional(
+            bottom: 0,
+            start: 66,
+            end: 12,
+            child: Divider(
+              height: 1,
+              thickness: 0.6,
+              color: dividerColor,
+            ),
+          ),
+      ],
     );
   }
 }
@@ -666,6 +782,10 @@ class _CallContactRow extends StatelessWidget {
   const _CallContactRow({
     required this.room,
     required this.controller,
+    required this.palette,
+    required this.fgColor,
+    required this.dividerColor,
+    required this.showDivider,
     required this.presence,
     required this.isRtl,
     required this.isDark,
@@ -675,6 +795,10 @@ class _CallContactRow extends StatelessWidget {
 
   final RoomSummary room;
   final AppController controller;
+  final BriskPalette palette;
+  final Color fgColor;
+  final Color dividerColor;
+  final bool showDivider;
   final UserPresenceInfo? presence;
   final bool isRtl;
   final bool isDark;
@@ -683,8 +807,8 @@ class _CallContactRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final fg = isDark ? Colors.white : const Color(0xFF141B22);
+    final p = palette;
+    final fg = fgColor;
     final isOnline = presence?.isOnline ?? false;
     final subtitle = presence != null
         ? formatLastSeen(
@@ -694,89 +818,106 @@ class _CallContactRow extends StatelessWidget {
           )
         : (isRtl ? 'تماس مستقیم' : 'Direct call');
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-      child: Row(
-        children: [
-          BriskAvatar(
-            initials: room.initials,
-            color: p.accent,
-            size: 46,
-            showStatusDot: isOnline,
-            statusDotColor: const Color(0xFF2ECC71),
-            statusRingColor: p.chatBg,
-            imageBytes: controller.cachedAvatarBytes(room.avatarUrl),
-            imageKey: room.avatarUrl,
-            imageLoader: room.avatarUrl != null
-                ? () => controller.getAvatarBytes(room.avatarUrl!)
-                : null,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+    return Stack(
+      children: [
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
               children: [
-                Text(
-                  room.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w600,
-                    color: fg,
+                BriskAvatar(
+                  initials: room.initials,
+                  color: p.accent,
+                  size: 46,
+                  showStatusDot: isOnline,
+                  statusDotColor: const Color(0xFF2ECC71),
+                  statusRingColor: p.chatBg,
+                  imageBytes: controller.cachedAvatarBytes(room.avatarUrl),
+                  imageKey: room.avatarUrl,
+                  imageLoader: room.avatarUrl != null
+                      ? () => controller.getAvatarBytes(room.avatarUrl!)
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        room.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                          color: fg,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: isOnline ? const Color(0xFF2EA67D) : p.mutedText,
+                          fontWeight: isOnline ? FontWeight.w500 : FontWeight.w400,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: isOnline ? const Color(0xFF2EA67D) : p.mutedText,
-                    fontWeight: isOnline ? FontWeight.w500 : FontWeight.w400,
+                const SizedBox(width: 6),
+                MobileScaleTap(
+                  onTap: onVoiceCall,
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.call_outlined,
+                      size: 19,
+                      color: onVoiceCall != null ? p.accent : p.mutedText,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                MobileScaleTap(
+                  onTap: onVideoCall,
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.videocam_outlined,
+                      size: 20,
+                      color: onVideoCall != null ? p.accent : p.mutedText,
+                    ),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 6),
-          MobileScaleTap(
-            onTap: onVoiceCall,
-            child: Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.call_outlined,
-                size: 19,
-                color: onVoiceCall != null ? p.accent : p.mutedText,
-              ),
+        ),
+        if (showDivider)
+          PositionedDirectional(
+            bottom: 0,
+            start: 70,
+            end: 12,
+            child: Divider(
+              height: 1,
+              thickness: 0.6,
+              color: dividerColor,
             ),
           ),
-          const SizedBox(width: 8),
-          MobileScaleTap(
-            onTap: onVideoCall,
-            child: Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.videocam_outlined,
-                size: 20,
-                color: onVideoCall != null ? p.accent : p.mutedText,
-              ),
-            ),
-          ),
-        ],
-      ),
+      ],
     );
   }
 }

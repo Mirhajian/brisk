@@ -405,32 +405,34 @@ class _ShellScreenState extends State<ShellScreen> {
                             .join()
                             .toUpperCase());
 
-                    final navPill = Builder(
-                      builder: (pillCtx) => FloatingSidebarNavPill(
-                        activeSection: c.sidebarSection,
-                        animate: animate,
-                        accountInitials: myInitials.isEmpty ? 'ME' : myInitials,
-                        accountAvatarBytes: c.cachedAvatarBytes(myAvatarUrl),
-                        accountAvatarKey: myAvatarUrl,
-                        accountAvatarLoader: myAvatarUrl != null
-                            ? () => c.getAvatarBytes(myAvatarUrl)
-                            : null,
-                        accountTooltip: c.session != null
-                            ? (isRtl
-                                ? '${c.session!.userId} · کلیک: تنظیمات · راست‌کلیک: تغییر حساب'
-                                : '${c.session!.userId} · Click: Settings · Right-click: Switch account')
-                            : 'Account & Settings',
-                        onSelect: (section) {
-                          if (section == AppSidebarSection.settings) {
-                            _openSettings(category: SettingsCategory.account);
-                          } else {
-                            c.setSidebarSection(section);
-                          }
-                        },
-                        onAccountSecondaryTap: (pos) => showAccountSwitcherPopover(
-                          context: pillCtx,
-                          anchor: pos,
-                          controller: c,
+                    final navPill = RepaintBoundary(
+                      child: Builder(
+                        builder: (pillCtx) => FloatingSidebarNavPill(
+                          activeSection: c.sidebarSection,
+                          animate: animate,
+                          accountInitials: myInitials.isEmpty ? 'ME' : myInitials,
+                          accountAvatarBytes: c.cachedAvatarBytes(myAvatarUrl),
+                          accountAvatarKey: myAvatarUrl,
+                          accountAvatarLoader: myAvatarUrl != null
+                              ? () => c.getAvatarBytes(myAvatarUrl)
+                              : null,
+                          accountTooltip: c.session != null
+                              ? (isRtl
+                                  ? '${c.session!.userId} · کلیک: تنظیمات · راست‌کلیک: تغییر حساب'
+                                  : '${c.session!.userId} · Click: Settings · Right-click: Switch account')
+                              : 'Account & Settings',
+                          onSelect: (section) {
+                            if (section == AppSidebarSection.settings) {
+                              _openSettings(category: SettingsCategory.account);
+                            } else {
+                              c.setSidebarSection(section);
+                            }
+                          },
+                          onAccountSecondaryTap: (pos) => showAccountSwitcherPopover(
+                            context: pillCtx,
+                            anchor: pos,
+                            controller: c,
+                          ),
                         ),
                       ),
                     );
@@ -500,31 +502,35 @@ class _ShellScreenState extends State<ShellScreen> {
                     final centerChatOrProfile = c.showingSavedMessages
                         ? KeyedSubtree(
                             key: const ValueKey('saved-messages-view'),
-                            child: SavedMessagesView(
-                              store: c.savedMessagesStore,
-                              isRtl: isRtl,
-                              wallpaper: c.wallpaper,
-                              fontSize: c.messageFontSize,
-                              bubbleRadius: c.bubbleRadius,
-                              animationsEnabled: animate,
-                              showBackButton: tier == _LayoutTier.compact,
-                              reserveTrafficLightSpace: tier == _LayoutTier.compact ||
-                                  (isRtl && (tier != _LayoutTier.wide || !_showExpressionPanel)),
-                              onMentionTap: _openUserProfileById,
-                              mentionResolver: c.resolveMentionPreview,
-                              onClose: tier == _LayoutTier.compact
-                                  ? () {
-                                      setState(() => _compactShowTimeline = false);
-                                      c.setShowingSavedMessages(false);
-                                    }
-                                  : null,
+                            child: RepaintBoundary(
+                              child: SavedMessagesView(
+                                store: c.savedMessagesStore,
+                                isRtl: isRtl,
+                                wallpaper: c.wallpaper,
+                                fontSize: c.messageFontSize,
+                                bubbleRadius: c.bubbleRadius,
+                                animationsEnabled: animate,
+                                showBackButton: tier == _LayoutTier.compact,
+                                reserveTrafficLightSpace: tier == _LayoutTier.compact ||
+                                    (isRtl && (tier != _LayoutTier.wide || !_showExpressionPanel)),
+                                onMentionTap: _openUserProfileById,
+                                mentionResolver: c.resolveMentionPreview,
+                                onClose: tier == _LayoutTier.compact
+                                    ? () {
+                                        setState(() => _compactShowTimeline = false);
+                                        c.setShowingSavedMessages(false);
+                                      }
+                                    : null,
+                              ),
                             ),
                           )
                         : room == null
-                        ? EmptyChatTipsPanel(
-                            controller: c,
-                            onOpenAppearanceSettings: () =>
-                                _openSettings(category: SettingsCategory.appearance),
+                        ? RepaintBoundary(
+                            child: EmptyChatTipsPanel(
+                              controller: c,
+                              onOpenAppearanceSettings: () =>
+                                  _openSettings(category: SettingsCategory.appearance),
+                            ),
                           )
                         : AnimatedSwitcher(
                             duration: animate ? BriskDurations.normal : Duration.zero,
@@ -535,94 +541,100 @@ class _ShellScreenState extends State<ShellScreen> {
                             child: _showPeerProfile
                                 ? KeyedSubtree(
                                     key: ValueKey('profile-${room.id}'),
-                                    child: PeerProfileView(
-                                      room: room,
-                                      members: c.currentMembers,
-                                      messages: c.currentMessages,
-                                      isMuted: c.isMuted(room.id),
-                                      strings: s,
-                                      onBack: _closeProfile,
-                                      onToggleMute: () => c.toggleMute(room.id),
-                                      onSearchTap: () {
-                                        _closeProfile();
-                                        if (!c.showInChatSearch) c.toggleInChatSearch();
-                                      },
-                                      onVoiceCall: widget.callController != null &&
-                                              !room.isAdminRoom &&
-                                              !room.isInvite
-                                          ? () => widget.callController!.startCall(
-                                                targetRoomId: room.id,
-                                                targetPeerName: room.displayName,
-                                                video: false,
-                                              )
-                                          : null,
-                                      onVideoCall: widget.callController != null &&
-                                              !room.isAdminRoom &&
-                                              !room.isInvite
-                                          ? () => widget.callController!.startCall(
-                                                targetRoomId: room.id,
-                                                targetPeerName: room.displayName,
-                                                video: true,
-                                              )
-                                          : null,
-                                      mediaLoader: c.getMediaBytes,
-                                      avatarLoader: c.getAvatarBytes,
-                                      encryptionStatus: c.encryptionStatus,
-                                      peerPresence: room.isDirect
-                                          ? (() {
-                                              final peerId = c.directPeerUserId(room);
-                                              return peerId != null
-                                                  ? c.presenceStore.profileFor(peerId)
-                                                  : null;
-                                            })()
-                                          : null,
-                                      memberPresences: c.presenceStore.profiles,
-                                      lastSeenPrivacy: c.presenceStore.lastSeenPrivacy,
-                                      reserveTrafficLightSpace: tier == _LayoutTier.compact ||
-                                          (isRtl &&
-                                              (tier != _LayoutTier.wide ||
-                                                  !_showExpressionPanel ||
-                                                  isAdminConsoleVisible)),
-                                      onMemberTap: _openUserProfileById,
+                                    child: RepaintBoundary(
+                                      child: PeerProfileView(
+                                        room: room,
+                                        members: c.currentMembers,
+                                        messages: c.currentMessages,
+                                        isMuted: c.isMuted(room.id),
+                                        strings: s,
+                                        onBack: _closeProfile,
+                                        onToggleMute: () => c.toggleMute(room.id),
+                                        onSearchTap: () {
+                                          _closeProfile();
+                                          if (!c.showInChatSearch) c.toggleInChatSearch();
+                                        },
+                                        onVoiceCall: widget.callController != null &&
+                                                !room.isAdminRoom &&
+                                                !room.isInvite
+                                            ? () => widget.callController!.startCall(
+                                                  targetRoomId: room.id,
+                                                  targetPeerName: room.displayName,
+                                                  video: false,
+                                                )
+                                            : null,
+                                        onVideoCall: widget.callController != null &&
+                                                !room.isAdminRoom &&
+                                                !room.isInvite
+                                            ? () => widget.callController!.startCall(
+                                                  targetRoomId: room.id,
+                                                  targetPeerName: room.displayName,
+                                                  video: true,
+                                                )
+                                            : null,
+                                        mediaLoader: c.getMediaBytes,
+                                        avatarLoader: c.getAvatarBytes,
+                                        encryptionStatus: c.encryptionStatus,
+                                        peerPresence: room.isDirect
+                                            ? (() {
+                                                final peerId = c.directPeerUserId(room);
+                                                return peerId != null
+                                                    ? c.presenceStore.profileFor(peerId)
+                                                    : null;
+                                              })()
+                                            : null,
+                                        memberPresences: c.presenceStore.profiles,
+                                        lastSeenPrivacy: c.presenceStore.lastSeenPrivacy,
+                                        reserveTrafficLightSpace: tier == _LayoutTier.compact ||
+                                            (isRtl &&
+                                                (tier != _LayoutTier.wide ||
+                                                    !_showExpressionPanel ||
+                                                    isAdminConsoleVisible)),
+                                        onMemberTap: _openUserProfileById,
+                                      ),
                                     ),
                                   )
                                 : KeyedSubtree(
                                     key: const ValueKey('timeline-active'),
-                                    child: TimelinePane(
-                                      controller: c,
-                                      callController: widget.callController,
-                                      showBackButton: tier == _LayoutTier.compact,
-                                      reserveTrafficLightSpace: isRtl &&
-                                          (tier != _LayoutTier.wide ||
-                                              !_showExpressionPanel ||
-                                              isAdminConsoleVisible),
-                                      onBack: () => setState(() => _compactShowTimeline = false),
-                                      onToggleInfo: _openProfile,
-                                      onOpenUserProfile: _openUserProfileById,
-                                      onToggleExpressions: () => _toggleExpressionsForTier(tier),
-                                      onRegisterEmojiInserter: (fn) => _emojiInserter = fn,
-                                      onOpenPrivacySettings: () =>
-                                          _openSettings(category: SettingsCategory.privacy),
-                                      onStartVoiceCall: widget.callController != null
-                                          ? startVoiceCall
-                                          : null,
-                                      onStartVideoCall: widget.callController != null
-                                          ? startVideoCall
-                                          : null,
+                                    child: RepaintBoundary(
+                                      child: TimelinePane(
+                                        controller: c,
+                                        callController: widget.callController,
+                                        showBackButton: tier == _LayoutTier.compact,
+                                        reserveTrafficLightSpace: isRtl &&
+                                            (tier != _LayoutTier.wide ||
+                                                !_showExpressionPanel ||
+                                                isAdminConsoleVisible),
+                                        onBack: () => setState(() => _compactShowTimeline = false),
+                                        onToggleInfo: _openProfile,
+                                        onOpenUserProfile: _openUserProfileById,
+                                        onToggleExpressions: () => _toggleExpressionsForTier(tier),
+                                        onRegisterEmojiInserter: (fn) => _emojiInserter = fn,
+                                        onOpenPrivacySettings: () =>
+                                            _openSettings(category: SettingsCategory.privacy),
+                                        onStartVoiceCall: widget.callController != null
+                                            ? startVoiceCall
+                                            : null,
+                                        onStartVideoCall: widget.callController != null
+                                            ? startVideoCall
+                                            : null,
+                                      ),
                                     ),
                                   ),
                           );
 
-                    final dropOverlay = ValueListenableBuilder<
-                        ({bool visible, int count, bool hasMedia, double? dropYFraction})>(
-                      valueListenable: c.dragOverlayState,
-                      builder: (_, drag, _) => MediaDropOverlay(
-                        visible: drag.visible,
-                        fileCount: drag.count,
-                        hasMedia: drag.hasMedia,
-                        dropYFraction: drag.dropYFraction,
-                        isRtl: isRtl,
-                        animationsEnabled: animate,
+                    final dropOverlay = RepaintBoundary(
+                      child: ValueListenableBuilder<
+                          ({bool visible, int count, bool hasMedia, double? dropYFraction})>(
+                        valueListenable: c.dragOverlayState,
+                        builder: (_, drag, _) => MediaDropOverlay(
+                          visible: drag.visible,
+                          fileCount: drag.count,
+                          hasMedia: drag.hasMedia,
+                          dropYFraction: drag.dropYFraction,
+                          isRtl: isRtl,
+                          animationsEnabled: animate,
+                        ),
                       ),
                     );
 
@@ -643,11 +655,13 @@ class _ShellScreenState extends State<ShellScreen> {
                             child: c.sidebarSection == AppSidebarSection.settings
                                 ? KeyedSubtree(
                                     key: const ValueKey('sec-settings-c'),
-                                    child: InlineSettingsWorkspace(
-                                      controller: c,
-                                      initialCategory: _settingsCategory,
-                                      onClose: () => c.setSidebarSection(AppSidebarSection.chats),
-                                      bottomOverlay: navPill,
+                                    child: RepaintBoundary(
+                                      child: InlineSettingsWorkspace(
+                                        controller: c,
+                                        initialCategory: _settingsCategory,
+                                        onClose: () => c.setSidebarSection(AppSidebarSection.chats),
+                                        bottomOverlay: navPill,
+                                      ),
                                     ),
                                   )
                                 : KeyedSubtree(
@@ -657,34 +671,38 @@ class _ShellScreenState extends State<ShellScreen> {
                                           (room != null || c.showingSavedMessages),
                                       animate: animate,
                                       chatList: c.sidebarSection == AppSidebarSection.calls
-                                          ? _CallsListPane(
-                                              controller: c,
-                                              callController: widget.callController,
-                                              width: width,
-                                              bottomOverlay: navPill,
+                                          ? RepaintBoundary(
+                                              child: _CallsListPane(
+                                                controller: c,
+                                                callController: widget.callController,
+                                                width: width,
+                                                bottomOverlay: navPill,
+                                              ),
                                             )
-                                          : ChatListPane(
-                                              controller: c,
-                                              widthOverride: width,
-                                              showTopSafeArea: true,
-                                              bottomOverlay: navPill,
-                                              onOpenSecuritySettings: () =>
-                                                  _openSettings(category: SettingsCategory.privacy),
-                                              onStartVoiceCall: widget.callController != null
-                                                  ? startVoiceCall
-                                                  : null,
-                                              onStartVideoCall: widget.callController != null
-                                                  ? startVideoCall
-                                                  : null,
-                                              onRoomTapped: () {
-                                                c.setShowingSavedMessages(false);
-                                                setState(() {
-                                                  _showPeerProfile = false;
-                                                  _compactShowTimeline = true;
-                                                });
-                                              },
-                                              onOpenSavedMessages: _openSavedMessages,
-                                              savedMessagesSelected: c.showingSavedMessages,
+                                          : RepaintBoundary(
+                                              child: ChatListPane(
+                                                controller: c,
+                                                widthOverride: width,
+                                                showTopSafeArea: true,
+                                                bottomOverlay: navPill,
+                                                onOpenSecuritySettings: () =>
+                                                    _openSettings(category: SettingsCategory.privacy),
+                                                onStartVoiceCall: widget.callController != null
+                                                    ? startVoiceCall
+                                                    : null,
+                                                onStartVideoCall: widget.callController != null
+                                                    ? startVideoCall
+                                                    : null,
+                                                onRoomTapped: () {
+                                                  c.setShowingSavedMessages(false);
+                                                  setState(() {
+                                                    _showPeerProfile = false;
+                                                    _compactShowTimeline = true;
+                                                  });
+                                                },
+                                                onOpenSavedMessages: _openSavedMessages,
+                                                savedMessagesSelected: c.showingSavedMessages,
+                                              ),
                                             ),
                                       timeline: centerChatWithDropOverlay,
                                     ),
@@ -693,12 +711,14 @@ class _ShellScreenState extends State<ShellScreen> {
                         else
                           Row(
                             children: [
-                              FolderRail(
-                                controller: c,
-                                hasAdminRoom: c.hasAdminRoom,
-                                onSelectFolder: _selectFolder,
-                                onOpenSettings: () =>
-                                    _openSettings(category: SettingsCategory.folders),
+                              RepaintBoundary(
+                                child: FolderRail(
+                                  controller: c,
+                                  hasAdminRoom: c.hasAdminRoom,
+                                  onSelectFolder: _selectFolder,
+                                  onOpenSettings: () =>
+                                      _openSettings(category: SettingsCategory.folders),
+                                ),
                               ),
                               Expanded(
                                 child: AnimatedSwitcher(
@@ -710,13 +730,15 @@ class _ShellScreenState extends State<ShellScreen> {
                                   child: c.sidebarSection == AppSidebarSection.settings
                                       ? KeyedSubtree(
                                           key: const ValueKey('ws-settings'),
-                                          child: InlineSettingsWorkspace(
-                                            controller: c,
-                                            initialCategory: _settingsCategory,
-                                            sidebarWidth: effectiveSidebarWidth,
-                                            onClose: () =>
-                                                c.setSidebarSection(AppSidebarSection.chats),
-                                            bottomOverlay: navPill,
+                                          child: RepaintBoundary(
+                                            child: InlineSettingsWorkspace(
+                                              controller: c,
+                                              initialCategory: _settingsCategory,
+                                              sidebarWidth: effectiveSidebarWidth,
+                                              onClose: () =>
+                                                  c.setSidebarSection(AppSidebarSection.chats),
+                                              bottomOverlay: navPill,
+                                            ),
                                           ),
                                         )
                                       : KeyedSubtree(
@@ -726,47 +748,53 @@ class _ShellScreenState extends State<ShellScreen> {
                                               Row(
                                                 children: [
                                                   c.sidebarSection == AppSidebarSection.calls
-                                                      ? _CallsListPane(
-                                                          controller: c,
-                                                          callController: widget.callController,
-                                                          width: effectiveSidebarWidth,
-                                                          bottomOverlay: navPill,
-                                                        )
-                                                      : ChatListPane(
-                                                          controller: c,
-                                                          widthOverride: effectiveSidebarWidth,
-                                                          bottomOverlay: navPill,
-                                                          onOpenSecuritySettings: () =>
-                                                              _openSettings(
-                                                            category: SettingsCategory.privacy,
+                                                      ? RepaintBoundary(
+                                                          child: _CallsListPane(
+                                                            controller: c,
+                                                            callController: widget.callController,
+                                                            width: effectiveSidebarWidth,
+                                                            bottomOverlay: navPill,
                                                           ),
-                                                          onStartVoiceCall:
-                                                              widget.callController != null
-                                                                  ? startVoiceCall
-                                                                  : null,
-                                                          onStartVideoCall:
-                                                              widget.callController != null
-                                                                  ? startVideoCall
-                                                                  : null,
-                                                          onRoomTapped: () {
-                                                            c.setShowingSavedMessages(false);
-                                                            _closeProfile();
-                                                          },
-                                                          onOpenSavedMessages: _openSavedMessages,
-                                                          savedMessagesSelected: c.showingSavedMessages,
+                                                        )
+                                                      : RepaintBoundary(
+                                                          child: ChatListPane(
+                                                            controller: c,
+                                                            widthOverride: effectiveSidebarWidth,
+                                                            bottomOverlay: navPill,
+                                                            onOpenSecuritySettings: () =>
+                                                                _openSettings(
+                                                              category: SettingsCategory.privacy,
+                                                            ),
+                                                            onStartVoiceCall:
+                                                                widget.callController != null
+                                                                    ? startVoiceCall
+                                                                    : null,
+                                                            onStartVideoCall:
+                                                                widget.callController != null
+                                                                    ? startVideoCall
+                                                                    : null,
+                                                            onRoomTapped: () {
+                                                              c.setShowingSavedMessages(false);
+                                                              _closeProfile();
+                                                            },
+                                                            onOpenSavedMessages: _openSavedMessages,
+                                                            savedMessagesSelected: c.showingSavedMessages,
+                                                          ),
                                                         ),
                                                   Container(width: 1, color: p.divider),
                                                   Expanded(
                                                     child: c.sidebarSection ==
                                                             AppSidebarSection.calls
-                                                        ? EmptyChatTipsPanel(
-                                                            controller: c,
-                                                            onOpenAppearanceSettings: () =>
-                                                                _openSettings(
-                                                              category: SettingsCategory.calls,
-                                                            ),
-                                                            onClose: () => c.setSidebarSection(
-                                                              AppSidebarSection.chats,
+                                                        ? RepaintBoundary(
+                                                            child: EmptyChatTipsPanel(
+                                                              controller: c,
+                                                              onOpenAppearanceSettings: () =>
+                                                                  _openSettings(
+                                                                category: SettingsCategory.calls,
+                                                              ),
+                                                              onClose: () => c.setSidebarSection(
+                                                                AppSidebarSection.chats,
+                                                              ),
                                                             ),
                                                           )
                                                         : centerChatWithDropOverlay,
@@ -781,7 +809,12 @@ class _ShellScreenState extends State<ShellScreen> {
                                                       isOpen: _showExpressionPanel,
                                                       targetWidth: 288,
                                                       enabled: animate,
-                                                      child: expressionWidget,
+                                                      child: RepaintBoundary(
+                                                        child: TickerMode(
+                                                          enabled: _showExpressionPanel,
+                                                          child: expressionWidget,
+                                                        ),
+                                                      ),
                                                     ),
                                                 ],
                                               ),
@@ -855,16 +888,14 @@ class _CallsListPane extends StatelessWidget {
   final double width;
   final Widget? bottomOverlay;
 
-  bool _isGroupRoom(String roomId) {
-    final room = controller.allRooms.where((r) => r.id == roomId).firstOrNull;
-    return room != null && !room.isDirect;
-  }
-
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final isRtl = controller.strings.isRtl;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final roomIsGroup = <String, bool>{
+      for (final r in controller.allRooms) r.id: !r.isDirect,
+    };
     final dmRooms = controller.allRooms.where((r) => !r.isAdminRoom && !r.isInvite).toList();
 
     return Container(
@@ -885,7 +916,8 @@ class _CallsListPane extends StatelessWidget {
               ),
               Divider(height: 1, color: p.divider),
               Expanded(
-                child: ListenableBuilder(
+                child: RepaintBoundary(
+                  child: ListenableBuilder(
                   listenable: controller.callHistoryStore,
                   builder: (context, _) {
                     final recentCalls = controller.callHistoryStore.entries;
@@ -924,6 +956,7 @@ class _CallsListPane extends StatelessWidget {
                               dmRooms.isEmpty ? 86 : 10,
                             ),
                             sliver: SliverList.separated(
+                              addRepaintBoundaries: false,
                               itemCount: recentCalls.length,
                               separatorBuilder: (_, _) => Divider(
                                 height: 1,
@@ -933,36 +966,38 @@ class _CallsListPane extends StatelessWidget {
                               ),
                               itemBuilder: (_, i) {
                                 final entry = recentCalls[i];
-                                final isGroup = _isGroupRoom(entry.roomId);
-                                return _DesktopRecentCallRow(
-                                  key: ValueKey('desktop-recent-call-${entry.id}'),
-                                  entry: entry,
-                                  isRtl: isRtl,
-                                  isDark: isDark,
-                                  onRedial: callController == null
-                                      ? null
-                                      : () => callController!.startCall(
-                                            targetRoomId: entry.roomId,
-                                            targetPeerName: entry.peerName,
-                                            video: entry.isVideo,
-                                            isGroupCall: isGroup,
-                                          ),
-                                  onRedialVoice: callController == null
-                                      ? null
-                                      : () => callController!.startCall(
-                                            targetRoomId: entry.roomId,
-                                            targetPeerName: entry.peerName,
-                                            video: false,
-                                            isGroupCall: isGroup,
-                                          ),
-                                  onRedialVideo: callController == null
-                                      ? null
-                                      : () => callController!.startCall(
-                                            targetRoomId: entry.roomId,
-                                            targetPeerName: entry.peerName,
-                                            video: true,
-                                            isGroupCall: isGroup,
-                                          ),
+                                final isGroup = roomIsGroup[entry.roomId] ?? false;
+                                return RepaintBoundary(
+                                  child: _DesktopRecentCallRow(
+                                    key: ValueKey('desktop-recent-call-${entry.id}'),
+                                    entry: entry,
+                                    isRtl: isRtl,
+                                    isDark: isDark,
+                                    onRedial: callController == null
+                                        ? null
+                                        : () => callController!.startCall(
+                                              targetRoomId: entry.roomId,
+                                              targetPeerName: entry.peerName,
+                                              video: entry.isVideo,
+                                              isGroupCall: isGroup,
+                                            ),
+                                    onRedialVoice: callController == null
+                                        ? null
+                                        : () => callController!.startCall(
+                                              targetRoomId: entry.roomId,
+                                              targetPeerName: entry.peerName,
+                                              video: false,
+                                              isGroupCall: isGroup,
+                                            ),
+                                    onRedialVideo: callController == null
+                                        ? null
+                                        : () => callController!.startCall(
+                                              targetRoomId: entry.roomId,
+                                              targetPeerName: entry.peerName,
+                                              video: true,
+                                              isGroupCall: isGroup,
+                                            ),
+                                  ),
                                 );
                               },
                             ),
@@ -986,64 +1021,67 @@ class _CallsListPane extends StatelessWidget {
                           SliverPadding(
                             padding: const EdgeInsets.fromLTRB(8, 0, 8, 86),
                             sliver: SliverList.builder(
+                              addRepaintBoundaries: false,
                               itemCount: dmRooms.length,
                               itemBuilder: (_, i) {
                                 final r = dmRooms[i];
-                                return ListTile(
-                                  dense: true,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                  leading: BriskAvatar(
-                                    initials: r.initials,
-                                    color: p.accent,
-                                    size: 38,
-                                    imageBytes: controller.cachedAvatarBytes(r.avatarUrl),
-                                    imageKey: r.avatarUrl,
-                                    imageLoader: r.avatarUrl != null
-                                        ? () => controller.getAvatarBytes(r.avatarUrl!)
-                                        : null,
-                                  ),
-                                  title: Text(
-                                    r.displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                                  ),
-                                  subtitle: Text(
-                                    r.isDirect
-                                        ? (isRtl ? 'تماس مستقیم' : 'Direct call')
-                                        : (isRtl ? 'تماس گروهی' : 'Group room'),
-                                    style: TextStyle(fontSize: 11, color: p.mutedText),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        tooltip: isRtl ? 'تماس صوتی' : 'Voice call',
-                                        icon: Icon(Icons.call_outlined, size: 18, color: p.accent),
-                                        onPressed: callController == null
-                                            ? null
-                                            : () => callController!.startCall(
-                                                  targetRoomId: r.id,
-                                                  targetPeerName: r.displayName,
-                                                  video: false,
-                                                  isGroupCall: !r.isDirect,
-                                                ),
-                                      ),
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        tooltip: isRtl ? 'تماس تصویری' : 'Video call',
-                                        icon: Icon(Icons.videocam_outlined, size: 19, color: p.accent),
-                                        onPressed: callController == null
-                                            ? null
-                                            : () => callController!.startCall(
-                                                  targetRoomId: r.id,
-                                                  targetPeerName: r.displayName,
-                                                  video: true,
-                                                  isGroupCall: !r.isDirect,
-                                                ),
-                                      ),
-                                    ],
+                                return RepaintBoundary(
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                    leading: BriskAvatar(
+                                      initials: r.initials,
+                                      color: p.accent,
+                                      size: 38,
+                                      imageBytes: controller.cachedAvatarBytes(r.avatarUrl),
+                                      imageKey: r.avatarUrl,
+                                      imageLoader: r.avatarUrl != null
+                                          ? () => controller.getAvatarBytes(r.avatarUrl!)
+                                          : null,
+                                    ),
+                                    title: Text(
+                                      r.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                    ),
+                                    subtitle: Text(
+                                      r.isDirect
+                                          ? (isRtl ? 'تماس مستقیم' : 'Direct call')
+                                          : (isRtl ? 'تماس گروهی' : 'Group room'),
+                                      style: TextStyle(fontSize: 11, color: p.mutedText),
+                                    ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: isRtl ? 'تماس صوتی' : 'Voice call',
+                                          icon: Icon(Icons.call_outlined, size: 18, color: p.accent),
+                                          onPressed: callController == null
+                                              ? null
+                                              : () => callController!.startCall(
+                                                    targetRoomId: r.id,
+                                                    targetPeerName: r.displayName,
+                                                    video: false,
+                                                    isGroupCall: !r.isDirect,
+                                                  ),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: isRtl ? 'تماس تصویری' : 'Video call',
+                                          icon: Icon(Icons.videocam_outlined, size: 19, color: p.accent),
+                                          onPressed: callController == null
+                                              ? null
+                                              : () => callController!.startCall(
+                                                    targetRoomId: r.id,
+                                                    targetPeerName: r.displayName,
+                                                    video: true,
+                                                    isGroupCall: !r.isDirect,
+                                                  ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 );
                               },
@@ -1054,6 +1092,7 @@ class _CallsListPane extends StatelessWidget {
                     );
                   },
                 ),
+                ),
               ),
             ],
           ),
@@ -1062,7 +1101,9 @@ class _CallsListPane extends StatelessWidget {
               bottom: 14,
               left: 0,
               right: 0,
-              child: Center(child: bottomOverlay!),
+              child: Center(
+                child: RepaintBoundary(child: bottomOverlay!),
+              ),
             ),
         ],
       ),
@@ -1266,7 +1307,7 @@ class _DesktopRecentCallRow extends StatelessWidget {
   }
 }
 
-class _CompactShellStack extends StatelessWidget {
+class _CompactShellStack extends StatefulWidget {
   const _CompactShellStack({
     required this.showTimeline,
     required this.animate,
@@ -1280,26 +1321,130 @@ class _CompactShellStack extends StatelessWidget {
   final Widget timeline;
 
   @override
+  State<_CompactShellStack> createState() => _CompactShellStackState();
+}
+
+class _CompactShellStackState extends State<_CompactShellStack>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    value: widget.showTimeline ? 1.0 : 0.0,
+    duration: widget.animate ? BriskDurations.panel : Duration.zero,
+  );
+  late final CurvedAnimation _curved = CurvedAnimation(
+    parent: _controller,
+    curve: BriskCurves.snappy,
+    reverseCurve: BriskCurves.easeOut,
+  );
+  late final Animation<Offset> _listOffset = Tween<Offset>(
+    begin: Offset.zero,
+    end: const Offset(-0.10, 0),
+  ).animate(_curved);
+  late final Animation<Offset> _timelineOffset = Tween<Offset>(
+    begin: const Offset(0.14, 0),
+    end: Offset.zero,
+  ).animate(_curved);
+  late final Animation<double> _listOpacity = Tween<double>(
+    begin: 1.0,
+    end: 0.0,
+  ).animate(_curved);
+
+  AnimationStatus _lastStatus = AnimationStatus.dismissed;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastStatus = _controller.status;
+    _controller.addStatusListener(_handleStatus);
+  }
+
+  void _handleStatus(AnimationStatus status) {
+    final prevSettled = _lastStatus == AnimationStatus.dismissed ||
+        _lastStatus == AnimationStatus.completed;
+    final nextSettled = status == AnimationStatus.dismissed ||
+        status == AnimationStatus.completed;
+    _lastStatus = status;
+    if (prevSettled != nextSettled && mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _CompactShellStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _controller.duration = widget.animate ? BriskDurations.panel : Duration.zero;
+    if (oldWidget.showTimeline != widget.showTimeline) {
+      if (!widget.animate) {
+        _controller.value = widget.showTimeline ? 1.0 : 0.0;
+      } else if (widget.showTimeline) {
+        _controller.forward();
+      } else {
+        _controller.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleStatus);
+    _curved.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final duration = animate ? BriskDurations.panel : Duration.zero;
-    return AnimatedSwitcher(
-      duration: duration,
-      switchInCurve: BriskCurves.snappy,
-      switchOutCurve: BriskCurves.easeOut,
-      transitionBuilder: (child, anim) {
-        final isIncomingTimeline = child.key == const ValueKey('timeline');
-        final offset = Tween<Offset>(
-          begin: Offset(isIncomingTimeline ? 0.14 : -0.10, 0),
-          end: Offset.zero,
-        ).animate(anim);
-        return FadeTransition(
-          opacity: anim,
-          child: SlideTransition(position: offset, child: child),
-        );
-      },
-      child: showTimeline
-          ? KeyedSubtree(key: const ValueKey('timeline'), child: timeline)
-          : KeyedSubtree(key: const ValueKey('list'), child: chatList),
+    final listHidden = _controller.status == AnimationStatus.completed;
+    final timelineHidden = _controller.status == AnimationStatus.dismissed;
+
+    final listChild = RepaintBoundary(
+      child: TickerMode(
+        enabled: !listHidden,
+        child: widget.chatList,
+      ),
+    );
+    final timelineChild = RepaintBoundary(
+      child: TickerMode(
+        enabled: !timelineHidden,
+        child: widget.timeline,
+      ),
+    );
+
+    return Stack(
+      children: [
+        Offstage(
+          offstage: listHidden,
+          child: IgnorePointer(
+            ignoring: widget.showTimeline,
+            child: ExcludeFocus(
+              excluding: widget.showTimeline,
+              child: FadeTransition(
+                opacity: _listOpacity,
+                child: SlideTransition(
+                  position: _listOffset,
+                  child: listChild,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Offstage(
+          offstage: timelineHidden,
+          child: IgnorePointer(
+            ignoring: !widget.showTimeline,
+            child: ExcludeFocus(
+              excluding: !widget.showTimeline,
+              child: FadeTransition(
+                opacity: _curved,
+                child: SlideTransition(
+                  position: _timelineOffset,
+                  child: timelineChild,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1343,17 +1488,19 @@ class _RightOverlayDrawer extends StatelessWidget {
                 offset: Offset((isRtl ? -1 : 1) * v * 288, 0),
                 child: child,
               ),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 24,
-                      offset: Offset(isRtl ? 6 : -6, 0),
-                    ),
-                  ],
+              child: RepaintBoundary(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.28),
+                        blurRadius: 24,
+                        offset: Offset(isRtl ? 6 : -6, 0),
+                      ),
+                    ],
+                  ),
+                  child: child,
                 ),
-                child: child,
               ),
             ),
           ),

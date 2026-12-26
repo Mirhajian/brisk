@@ -85,6 +85,39 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   final Map<String, bool> _adminBotThreadByRoom = {};
   List<_MobileTimelineEntry> _latestEntries = const [];
 
+  // Memoized timeline caches to avoid re-merging/re-sorting/re-filtering on
+  // scrolling, typing indicators, or presence ticks.
+  String? _mergedRoomId;
+  bool _mergedIsBotThread = false;
+  List<ChatMessage>? _mergedMsgsRef;
+  List<CallHistoryEntry>? _mergedCallsRef;
+  int _mergedMsgsLen = -1;
+  String? _mergedFirstMsgId;
+  String? _mergedLastMsgId;
+  int _mergedCallsLen = -1;
+  String? _mergedFirstCallId;
+  String? _mergedLastCallId;
+  List<_MobileTimelineEntry> _cachedMergedEntries = const [];
+
+  List<ChatMessage>? _derivedSourceMsgsRef;
+  int _derivedSourceLen = -1;
+  String? _derivedLastMsgId;
+  String? _derivedRoomId;
+  bool _derivedIsAdminRoom = false;
+  String? _derivedServerName;
+  List<ChatMessage> _cachedBotMessages = const [];
+  List<ChatMessage> _cachedHumanAdminMessages = const [];
+  bool _cachedHasUnavailableKeys = false;
+
+  List<ChatMessage>? _gallerySourceMsgsRef;
+  int _gallerySourceLen = -1;
+  String? _galleryLastMsgId;
+  List<ChatMessage> _cachedGalleryMessages = const [];
+
+  List<RoomMember>? _cachedMembersRef;
+  int _cachedMembersLen = -1;
+  Map<String, String?> _cachedMemberAvatars = const {};
+
   String? _activeRoomId;
   String? _lastEditingEventId;
   String? _lastReportedRoomId;
@@ -98,6 +131,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   bool _isActivelyDragging = false;
   double? _lastScrollOffset;
   double? _lastStickyMeasuredOffset;
+  int _lastTopVisibleIdx = 0;
   String? _stickyDateLabel;
   bool _stickyDateVisible = false;
   double _stickyPushOffset = 0.0;
@@ -177,6 +211,16 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     _showScrollToBottom = false;
     _lastScrollOffset = null;
     _lastStickyMeasuredOffset = null;
+    _lastTopVisibleIdx = 0;
+    _mergedRoomId = null;
+    _mergedMsgsRef = null;
+    _mergedCallsRef = null;
+    _cachedMergedEntries = const [];
+    _derivedSourceMsgsRef = null;
+    _gallerySourceMsgsRef = null;
+    _cachedGalleryMessages = const [];
+    _cachedMembersRef = null;
+    _cachedMemberAvatars = const {};
     _inviteBusy = false;
 
     if (nextRoomId != null) {
@@ -209,13 +253,19 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   void _onComposerTextChanged() {
     final text = _composerController.text;
     if (text != _composerText) {
+      final hadNewline = _composerText.contains('\n');
+      final hasNewline = text.contains('\n');
+      final wasEmpty = _composerText.trim().isEmpty;
+      final isEmpty = text.trim().isEmpty;
       _composerText = text;
       final c = widget.controller;
       final roomId = c.selectedRoomId;
       if (roomId != null && c.editingMessage == null) {
         c.updateDraft(roomId, text);
       }
-      if (mounted) setState(() {});
+      if (hadNewline != hasNewline || wasEmpty != isEmpty || text.length > 40) {
+        _measureComposerArea();
+      }
     }
   }
 
@@ -312,7 +362,8 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     int? topVisibleIdx;
     double? topSepTopRelative;
 
-    for (var i = 0; i < entries.length; i++) {
+    final startHint = (_lastTopVisibleIdx - 24).clamp(0, entries.length - 1);
+    for (var i = startHint; i < entries.length; i++) {
       final entry = entries[i];
       final rowObj = _itemKeys[entry.id]?.currentContext?.findRenderObject();
       if (rowObj is! RenderBox || !rowObj.hasSize || !rowObj.attached) continue;
@@ -334,7 +385,32 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       }
     }
 
+    if (topVisibleIdx == null && startHint > 0) {
+      for (var i = 0; i < startHint; i++) {
+        final entry = entries[i];
+        final rowObj = _itemKeys[entry.id]?.currentContext?.findRenderObject();
+        if (rowObj is! RenderBox || !rowObj.hasSize || !rowObj.attached) continue;
+        final rowTop = rowObj.localToGlobal(Offset.zero).dy;
+        final rowBottom = rowTop + rowObj.size.height;
+        if (rowBottom > bandTop + 4.0) {
+          topVisibleIdx = i;
+          final isFirstOfDay =
+              i == 0 || !_isSameDay(entries[i - 1].timestamp, entry.timestamp);
+          if (isFirstOfDay) {
+            final sepObj = _dateSepKeys[_dayKey(entry.timestamp)]
+                ?.currentContext
+                ?.findRenderObject();
+            if (sepObj is RenderBox && sepObj.hasSize && sepObj.attached) {
+              topSepTopRelative = sepObj.localToGlobal(Offset.zero).dy - bandTop;
+            }
+          }
+          break;
+        }
+      }
+    }
+
     if (topVisibleIdx == null) return;
+    _lastTopVisibleIdx = topVisibleIdx;
 
     final topEntry = entries[topVisibleIdx];
     final nextLabel =
@@ -373,7 +449,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
     if (nextLabel != _stickyDateLabel ||
         nextVisible != _stickyDateVisible ||
-        (nextPushOffset - _stickyPushOffset).abs() > 0.5) {
+        (nextPushOffset - _stickyPushOffset).abs() > 1.0) {
       setState(() {
         _stickyDateLabel = nextLabel;
         _stickyDateVisible = nextVisible;
@@ -417,16 +493,23 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       setState(() => _showScrollToBottom = shouldShowFab);
     }
 
-    final offsetChanged = _lastScrollOffset == null || (offset - _lastScrollOffset!).abs() > 1.0;
-    _lastScrollOffset = offset;
-    if (hasClients && offsetChanged && room != null && mounted) {
-      _lastStickyMeasuredOffset = offset;
-      _updateStickyDate(
-        topOverlayHeight: _currentTopOverlayHeight(context, room),
-        fromScrollActivity: true,
-      );
-      if (!_isActivelyDragging) {
-        _scheduleStickyHide();
+    final offsetChanged =
+        _lastScrollOffset == null || (offset - _lastScrollOffset!).abs() > 1.0;
+    if (offsetChanged) {
+      _lastScrollOffset = offset;
+      if (hasClients &&
+          room != null &&
+          mounted &&
+          (_lastStickyMeasuredOffset == null ||
+              (offset - _lastStickyMeasuredOffset!).abs() > 1.0)) {
+        _lastStickyMeasuredOffset = offset;
+        _updateStickyDate(
+          topOverlayHeight: _currentTopOverlayHeight(context, room),
+          fromScrollActivity: true,
+        );
+        if (!_isActivelyDragging) {
+          _scheduleStickyHide();
+        }
       }
     }
   }
@@ -900,11 +983,71 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     return widget.controller.presenceStore.profileFor(peerId)?.isOnline ?? false;
   }
 
-  RoomMember? _memberById(String senderId) {
-    for (final m in widget.controller.currentMembers) {
-      if (m.userId == senderId) return m;
+  String? _avatarUrlForMember(List<RoomMember> members, String senderId) {
+    if (!identical(members, _cachedMembersRef) || members.length != _cachedMembersLen) {
+      _cachedMembersRef = members;
+      _cachedMembersLen = members.length;
+      final map = <String, String?>{};
+      for (final m in members) {
+        map[m.userId] = m.avatarUrl;
+      }
+      _cachedMemberAvatars = map;
     }
-    return null;
+    return _cachedMemberAvatars[senderId];
+  }
+
+  void _syncDerivedRoomMessages({
+    required String roomId,
+    required bool isAdminRoom,
+    required String serverName,
+    required List<ChatMessage> allRoomMessages,
+  }) {
+    final lastId = allRoomMessages.isNotEmpty ? allRoomMessages.last.id : null;
+    if (identical(allRoomMessages, _derivedSourceMsgsRef) &&
+        allRoomMessages.length == _derivedSourceLen &&
+        lastId == _derivedLastMsgId &&
+        roomId == _derivedRoomId &&
+        isAdminRoom == _derivedIsAdminRoom &&
+        serverName == _derivedServerName) {
+      return;
+    }
+    _derivedSourceMsgsRef = allRoomMessages;
+    _derivedSourceLen = allRoomMessages.length;
+    _derivedLastMsgId = lastId;
+    _derivedRoomId = roomId;
+    _derivedIsAdminRoom = isAdminRoom;
+    _derivedServerName = serverName;
+    if (isAdminRoom) {
+      _cachedBotMessages = allRoomMessages
+          .where((m) => AdminResponseParser.isBotThreadMessage(m, serverName: serverName))
+          .toList(growable: false);
+      _cachedHumanAdminMessages = allRoomMessages
+          .where((m) =>
+              !AdminResponseParser.isBotThreadMessage(m, serverName: serverName) ||
+              AdminResponseParser.isImportantBotAlert(m, serverName: serverName))
+          .toList(growable: false);
+    } else {
+      _cachedBotMessages = const <ChatMessage>[];
+      _cachedHumanAdminMessages = allRoomMessages;
+    }
+    _cachedHasUnavailableKeys =
+        allRoomMessages.any((m) => m.body.contains(_unavailableKeyMarker));
+  }
+
+  List<ChatMessage> _galleryMessagesFor(List<ChatMessage> msgs) {
+    final lastId = msgs.isNotEmpty ? msgs.last.id : null;
+    if (identical(msgs, _gallerySourceMsgsRef) &&
+        msgs.length == _gallerySourceLen &&
+        lastId == _galleryLastMsgId) {
+      return _cachedGalleryMessages;
+    }
+    _gallerySourceMsgsRef = msgs;
+    _gallerySourceLen = msgs.length;
+    _galleryLastMsgId = lastId;
+    _cachedGalleryMessages = msgs
+        .where((m) => m.mediaKind == 'image' && m.mediaSourceJson != null)
+        .toList(growable: false);
+    return _cachedGalleryMessages;
   }
 
   @override
@@ -942,18 +1085,14 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
         room.isAdminRoom && (_adminBotThreadByRoom[room.id] ?? c.adminBotThread);
     final serverName = c.session?.serverName ?? 'example.com';
     final allRoomMessages = c.currentMessages;
-    final botMessages = room.isAdminRoom
-        ? allRoomMessages
-            .where((m) => AdminResponseParser.isBotThreadMessage(m, serverName: serverName))
-            .toList(growable: false)
-        : const <ChatMessage>[];
-    final humanAdminMessages = room.isAdminRoom
-        ? allRoomMessages
-            .where((m) =>
-                !AdminResponseParser.isBotThreadMessage(m, serverName: serverName) ||
-                AdminResponseParser.isImportantBotAlert(m, serverName: serverName))
-            .toList(growable: false)
-        : allRoomMessages;
+    _syncDerivedRoomMessages(
+      roomId: room.id,
+      isAdminRoom: room.isAdminRoom,
+      serverName: serverName,
+      allRoomMessages: allRoomMessages,
+    );
+    final botMessages = _cachedBotMessages;
+    final humanAdminMessages = _cachedHumanAdminMessages;
 
     if (room.isAdminRoom && !isConsoleView && isBotThread && botMessages.isNotEmpty) {
       c.markBotThreadSeen(room.id, botMessages.last.timestampMs);
@@ -969,7 +1108,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
     final hasUnavailableKeyMessages = !room.isInvite &&
         !isConsoleView &&
-        allRoomMessages.any((m) => m.body.contains(_unavailableKeyMarker));
+        _cachedHasUnavailableKeys;
     final restoreBannerReserve = hasUnavailableKeyMessages ? 54.0 : 0.0;
 
     final topOverlayHeight = headerHeight +
@@ -1623,25 +1762,93 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     );
   }
 
-  List<_MobileTimelineEntry> _mergeEntries(
-    List<ChatMessage> msgs,
-    List<CallHistoryEntry> callEntries,
-  ) {
+  List<_MobileTimelineEntry> _mergeEntries({
+    required String roomId,
+    required bool isBotThread,
+    required List<ChatMessage> msgs,
+    required List<CallHistoryEntry> callEntries,
+  }) {
+    final firstMsgId = msgs.isNotEmpty ? msgs.first.id : null;
+    final lastMsgId = msgs.isNotEmpty ? msgs.last.id : null;
+    final firstCallId = callEntries.isNotEmpty ? callEntries.first.id : null;
+    final lastCallId = callEntries.isNotEmpty ? callEntries.last.id : null;
+
+    if (identical(msgs, _mergedMsgsRef) &&
+        identical(callEntries, _mergedCallsRef) &&
+        roomId == _mergedRoomId &&
+        isBotThread == _mergedIsBotThread &&
+        msgs.length == _mergedMsgsLen &&
+        firstMsgId == _mergedFirstMsgId &&
+        lastMsgId == _mergedLastMsgId &&
+        callEntries.length == _mergedCallsLen &&
+        firstCallId == _mergedFirstCallId &&
+        lastCallId == _mergedLastCallId) {
+      return _cachedMergedEntries;
+    }
+
+    final structureUnchanged = roomId == _mergedRoomId &&
+        isBotThread == _mergedIsBotThread &&
+        msgs.length == _mergedMsgsLen &&
+        firstMsgId == _mergedFirstMsgId &&
+        lastMsgId == _mergedLastMsgId &&
+        callEntries.length == _mergedCallsLen &&
+        firstCallId == _mergedFirstCallId &&
+        lastCallId == _mergedLastCallId;
+
+    if (structureUnchanged) {
+      _mergedMsgsRef = msgs;
+      _mergedCallsRef = callEntries;
+      if (callEntries.isEmpty) {
+        for (var i = 0; i < msgs.length; i++) {
+          if (!identical(_cachedMergedEntries[i].message, msgs[i])) {
+            _cachedMergedEntries[i] = _MobileTimelineEntry.message(msgs[i]);
+          }
+        }
+        return _cachedMergedEntries;
+      }
+      // Refresh any modified message instances in-place without re-sorting.
+      Map<String, ChatMessage>? byId;
+      for (var i = 0; i < _cachedMergedEntries.length; i++) {
+        final existing = _cachedMergedEntries[i].message;
+        if (existing == null) continue;
+        byId ??= {for (final m in msgs) m.id: m};
+        final updated = byId[existing.id];
+        if (updated != null && !identical(existing, updated)) {
+          _cachedMergedEntries[i] = _MobileTimelineEntry.message(updated);
+        }
+      }
+      return _cachedMergedEntries;
+    }
+
+    final List<_MobileTimelineEntry> merged;
     if (callEntries.isEmpty) {
-      return [
+      merged = [
         for (final m in msgs) _MobileTimelineEntry.message(m),
       ];
+    } else {
+      merged = <_MobileTimelineEntry>[
+        for (final m in msgs) _MobileTimelineEntry.message(m),
+        for (final ce in callEntries) _MobileTimelineEntry.call(ce),
+      ];
+      merged.sort((a, b) {
+        final byTs = a.timestampMs.compareTo(b.timestampMs);
+        if (byTs != 0) return byTs;
+        if (a.isCall != b.isCall) return a.isCall ? 1 : -1;
+        return a.id.compareTo(b.id);
+      });
     }
-    final merged = <_MobileTimelineEntry>[
-      for (final m in msgs) _MobileTimelineEntry.message(m),
-      for (final ce in callEntries) _MobileTimelineEntry.call(ce),
-    ];
-    merged.sort((a, b) {
-      final byTs = a.timestampMs.compareTo(b.timestampMs);
-      if (byTs != 0) return byTs;
-      if (a.isCall != b.isCall) return a.isCall ? 1 : -1;
-      return a.id.compareTo(b.id);
-    });
+
+    _mergedRoomId = roomId;
+    _mergedIsBotThread = isBotThread;
+    _mergedMsgsRef = msgs;
+    _mergedCallsRef = callEntries;
+    _mergedMsgsLen = msgs.length;
+    _mergedFirstMsgId = firstMsgId;
+    _mergedLastMsgId = lastMsgId;
+    _mergedCallsLen = callEntries.length;
+    _mergedFirstCallId = firstCallId;
+    _mergedLastCallId = lastCallId;
+    _cachedMergedEntries = merged;
     return merged;
   }
 
@@ -1668,7 +1875,14 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       );
     }
 
-    final entries = _mergeEntries(msgs, callEntries);
+    final isBotThread =
+        room.isAdminRoom && (_adminBotThreadByRoom[room.id] ?? c.adminBotThread);
+    final entries = _mergeEntries(
+      roomId: room.id,
+      isBotThread: isBotThread,
+      msgs: msgs,
+      callEntries: callEntries,
+    );
     _latestEntries = entries;
 
     if (entries.isEmpty) {
@@ -1712,9 +1926,8 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       );
     }
 
-    final galleryMessages = msgs
-        .where((m) => m.mediaKind == 'image' && m.mediaSourceJson != null)
-        .toList(growable: false);
+    final galleryMessages = _galleryMessagesFor(msgs);
+    final members = c.currentMembers;
 
     return KeyedSubtree(
       key: _viewportKey,
@@ -1723,7 +1936,8 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
           if (notification is ScrollStartNotification) {
             _isActivelyDragging = notification.dragDetails != null;
             _stickyHideTimer?.cancel();
-            _lastStickyMeasuredOffset = notification.metrics.pixels;
+            final px = notification.metrics.pixels;
+            _lastStickyMeasuredOffset = px;
             _updateStickyDate(
               topOverlayHeight: topOverlayHeight,
               fromScrollActivity: true,
@@ -1819,8 +2033,8 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
               final replied = msg.replyToEventId != null
                   ? c.findMessageById(room.id, msg.replyToEventId!)
                   : null;
-              final member = !room.isDirect ? _memberById(msg.senderId) : null;
-              final avatarUrl = member?.avatarUrl;
+              final avatarUrl =
+                  !room.isDirect ? _avatarUrlForMember(members, msg.senderId) : null;
               final isLocalUploading = msg.id.startsWith('local-file-');
 
               rowContent = MobileSwipeToReply(
@@ -1939,8 +2153,6 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     final isEditing = c.editingMessage != null;
     final replying = c.replyingTo;
     final activeBanner = isEditing ? c.editingMessage : replying;
-    final hasText = _composerText.trim().isNotEmpty;
-    final inputDir = BidiDetector.detect(_composerText, fallback: s.direction);
     final useBlur = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     final isBotThread =
         room.isAdminRoom && (_adminBotThreadByRoom[room.id] ?? c.adminBotThread);
@@ -2026,127 +2238,136 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                       ),
               ),
 
-              // Capsule input row
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  // Leading '+' attachment button
-                  MobileScaleTap(
-                    onTap: _openAttachmentSheet,
-                    child: Container(
-                      width: 40,
-                      height: 40,
-                      margin: const EdgeInsets.only(bottom: 1),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: (isDark ? Colors.white : Colors.black)
-                            .withValues(alpha: isDark ? 0.08 : 0.06),
-                      ),
-                      child: Icon(
-                        Icons.add_rounded,
-                        size: 24,
-                        color: p.mutedText,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // Rounded capsule text field
-                  Expanded(
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 42),
-                      decoration: BoxDecoration(
-                        color: p.searchFill.withValues(alpha: isDark ? 0.92 : 0.96),
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(
-                          color: isDark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : Colors.black.withValues(alpha: 0.06),
-                          width: 0.7,
-                        ),
-                      ),
-                      child: TextField(
-                        controller: _composerController,
-                        focusNode: _composerFocus,
-                        minLines: 1,
-                        maxLines: 5,
-                        textDirection: inputDir,
-                        textInputAction: TextInputAction.newline,
-                        keyboardType: TextInputType.multiline,
-                        style: TextStyle(
-                          fontSize: 15,
-                          color: Theme.of(context).colorScheme.onSurface,
-                          height: 1.32,
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          filled: false,
-                          hintText: room.isAdminRoom && !c.adminConsoleMode
-                              ? (isBotThread
-                                  ? (s.isRtl
-                                      ? 'دستور ربات (مثلاً help، users)…'
-                                      : 'Bot command (e.g. help, users)…')
-                                  : (s.isRtl ? 'پیام به مدیران…' : 'Message admins…'))
-                              : s.messageHint,
-                          hintStyle: TextStyle(
-                            fontSize: 14.5,
-                            color: p.mutedText.withValues(alpha: 0.8),
-                          ),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // Animated trailing Send <-> Checkmark button
-                  MobileScaleTap(
-                    onTap: hasText ? () => unawaited(_sendCurrentText()) : null,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: hasText
-                            ? p.accent
-                            : (isDark ? Colors.white : Colors.black)
+              // Capsule input row (scoped ValueListenableBuilder prevents
+              // rebuilding the entire timeline on every keystroke)
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _composerController,
+                builder: (context, value, _) {
+                  final hasText = value.text.trim().isNotEmpty;
+                  final inputDir =
+                      BidiDetector.detect(value.text, fallback: s.direction);
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      // Leading '+' attachment button
+                      MobileScaleTap(
+                        onTap: _openAttachmentSheet,
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          margin: const EdgeInsets.only(bottom: 1),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: (isDark ? Colors.white : Colors.black)
                                 .withValues(alpha: isDark ? 0.08 : 0.06),
-                        boxShadow: hasText
-                            ? [
-                                BoxShadow(
-                                  color: p.accent.withValues(alpha: 0.34),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ]
-                            : const [],
-                      ),
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 180),
-                        switchInCurve: Curves.easeOutBack,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (child, anim) => ScaleTransition(
-                          scale: anim,
-                          child: FadeTransition(opacity: anim, child: child),
-                        ),
-                        child: Icon(
-                          isEditing ? Icons.check_rounded : Icons.arrow_upward_rounded,
-                          key: ValueKey(isEditing ? 'edit-check' : 'send-arrow'),
-                          size: 21,
-                          color: hasText ? Colors.white : p.mutedText.withValues(alpha: 0.65),
+                          ),
+                          child: Icon(
+                            Icons.add_rounded,
+                            size: 24,
+                            color: p.mutedText,
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                ],
+                      const SizedBox(width: 8),
+
+                      // Rounded capsule text field
+                      Expanded(
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 42),
+                          decoration: BoxDecoration(
+                            color: p.searchFill.withValues(alpha: isDark ? 0.92 : 0.96),
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.08)
+                                  : Colors.black.withValues(alpha: 0.06),
+                              width: 0.7,
+                            ),
+                          ),
+                          child: TextField(
+                            controller: _composerController,
+                            focusNode: _composerFocus,
+                            minLines: 1,
+                            maxLines: 5,
+                            textDirection: inputDir,
+                            textInputAction: TextInputAction.newline,
+                            keyboardType: TextInputType.multiline,
+                            style: TextStyle(
+                              fontSize: 15,
+                              color: Theme.of(context).colorScheme.onSurface,
+                              height: 1.32,
+                            ),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              filled: false,
+                              hintText: room.isAdminRoom && !c.adminConsoleMode
+                                  ? (isBotThread
+                                      ? (s.isRtl
+                                          ? 'دستور ربات (مثلاً help، users)…'
+                                          : 'Bot command (e.g. help, users)…')
+                                      : (s.isRtl ? 'پیام به مدیران…' : 'Message admins…'))
+                                  : s.messageHint,
+                              hintStyle: TextStyle(
+                                fontSize: 14.5,
+                                color: p.mutedText.withValues(alpha: 0.8),
+                              ),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+
+                      // Animated trailing Send <-> Checkmark button
+                      MobileScaleTap(
+                        onTap: hasText ? () => unawaited(_sendCurrentText()) : null,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOutCubic,
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: hasText
+                                ? p.accent
+                                : (isDark ? Colors.white : Colors.black)
+                                    .withValues(alpha: isDark ? 0.08 : 0.06),
+                            boxShadow: hasText
+                                ? [
+                                    BoxShadow(
+                                      color: p.accent.withValues(alpha: 0.34),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ]
+                                : const [],
+                          ),
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            switchInCurve: Curves.easeOutBack,
+                            switchOutCurve: Curves.easeInCubic,
+                            transitionBuilder: (child, anim) => ScaleTransition(
+                              scale: anim,
+                              child: FadeTransition(opacity: anim, child: child),
+                            ),
+                            child: Icon(
+                              isEditing ? Icons.check_rounded : Icons.arrow_upward_rounded,
+                              key: ValueKey(isEditing ? 'edit-check' : 'send-arrow'),
+                              size: 21,
+                              color: hasText ? Colors.white : p.mutedText.withValues(alpha: 0.65),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),
@@ -2579,6 +2800,8 @@ class _TimelineCallLogCard extends StatelessWidget {
   final bool isRtl;
   final VoidCallback? onCallBack;
 
+  static final DateFormat _timeFmt = DateFormat('HH:mm');
+
   static String _formatDuration(int totalSeconds) {
     final m = totalSeconds ~/ 60;
     final s = totalSeconds % 60;
@@ -2589,7 +2812,7 @@ class _TimelineCallLogCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final timeStr = DateFormat('HH:mm').format(
+    final timeStr = _timeFmt.format(
       DateTime.fromMillisecondsSinceEpoch(entry.timestampMs),
     );
 

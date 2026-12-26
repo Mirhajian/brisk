@@ -16,13 +16,13 @@ import 'widget_test.dart' show FakeMatrixService;
 
 class _NoopLock extends AppLockService {
   @override
-  Future<void> init() async {}
+  Future<void> initialize() async {}
 
   @override
   bool get isLocked => false;
 
   @override
-  bool get hasPasscode => false;
+  bool get isEnabled => false;
 }
 
 Widget _wrapMobile(AppController controller, Widget child) {
