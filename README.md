@@ -73,8 +73,9 @@
 │   └── ui/             # Desktop shell, timeline, admin console, settings, modals
 ├── android/            # Android native shell, MediaProjection FGS, BiometricPrompt
 ├── macos/              # Runner window, AVSampleBuffer mini panel, Brisk.icon
+├── windows/            # Win32 dark-mode runner, tray notifications, sound & icon
 ├── rust/               # Rust Matrix SDK core crate (matrix-sdk + tokio)
-├── .github/workflows/  # CI (analyze/test) and Release (macOS DMG + Android APK)
+├── .github/workflows/  # CI (analyze/test) and Release (macOS, Windows, Android)
 └── test/               # Unit and widget tests
 ```
 
@@ -116,9 +117,10 @@ flutter build macos --release
 
 ## Releases & Installers
 
-Automated GitHub Actions workflows build versioned installers for **macOS (arm64 `.dmg`)** and **Android (arm64 `.apk`)** on every `v*` tag (and via manual workflow dispatch):
+Automated GitHub Actions workflows build versioned installers for **macOS (arm64 `.dmg`)**, **Windows (x64 Setup `.exe` & portable `.zip`)**, and **Android (arm64 `.apk`)** on every `v*` tag (and via manual workflow dispatch):
 
 - **macOS (`Brisk-macOS-arm64-vX.Y.Z.dmg`)**: drag **Brisk.app** into `/Applications`.
+- **Windows (`Brisk-Windows-x64-Setup-vX.Y.Z.exe` / `Brisk-Windows-x64-vX.Y.Z.zip`)**: run the Inno Setup installer or extract the portable archive on Windows 10/11 (x64).
 - **Android (`Brisk-Android-arm64-vX.Y.Z.apk`)**: install directly on Android 12–16 (arm64-v8a).
 
 SHA-256 checksums are published alongside every release artifact.
@@ -130,9 +132,9 @@ SHA-256 checksums are published alongside every release artifact.
 | Platform | Status |
 | --- | --- |
 | **macOS** | Supported (primary desktop target, automated `.dmg` releases) |
+| **Windows** | Supported (Windows 10/11 x64, automated Setup `.exe` & portable `.zip` releases) |
 | **Android** | Supported (Android 12–16 arm64-v8a, automated `.apk` releases) |
-| **iOS** | Planned |
-| **Windows / Linux** | Planned |
+| **iOS / Linux** | Planned |
 
 ---
 
