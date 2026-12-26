@@ -4,10 +4,10 @@ import 'package:flutter/services.dart';
 
 import 'sound_service.dart';
 
-/// Native macOS notification bridge backed by `io.github.mirhajian.brisk/native`.
+/// Native macOS and Android notification bridge backed by `io.github.mirhajian.brisk/native`.
 ///
-/// Uses `UNUserNotificationCenter` natively so banners include the receiving
-/// account label as the notification subtitle without extra Dart plugins.
+/// Uses `UNUserNotificationCenter` natively on macOS and native notifications on
+/// Android so banners include the receiving account label without extra Dart plugins.
 class NotificationService {
   static const _channel = MethodChannel('io.github.mirhajian.brisk/native');
 
@@ -28,7 +28,7 @@ class NotificationService {
     String? accountUserId,
   }) async {
     try {
-      if (!Platform.isMacOS) return;
+      if (!(Platform.isMacOS || Platform.isAndroid)) return;
       final soundName =
           sound == BriskNotifSound.silent ? 'silent' : (sound.assetName ?? 'silent');
       await _channel.invokeMethod<void>('showNotification', {
@@ -64,7 +64,7 @@ class NotificationService {
     String? accountUserId,
   }) async {
     try {
-      if (!Platform.isMacOS) return;
+      if (!(Platform.isMacOS || Platform.isAndroid)) return;
       await _channel.invokeMethod<void>('showNotification', {
         'id': callId,
         'title': peerName,

@@ -184,6 +184,33 @@ Future<List<RoomMemberDto>> loadRoomMembers({required String roomId}) =>
 Future<EncryptionStatusDto> getEncryptionStatus() =>
     RustLib.instance.api.crateApiMatrixApiGetEncryptionStatus();
 
+Future<String> enableKeyBackup({String? passphrase}) => RustLib.instance.api
+    .crateApiMatrixApiEnableKeyBackup(passphrase: passphrase);
+
+Future<bool> restoreKeyBackup({required String recoveryKey}) => RustLib
+    .instance
+    .api
+    .crateApiMatrixApiRestoreKeyBackup(recoveryKey: recoveryKey);
+
+Future<void> exportRoomKeys({
+  required String path,
+  required String passphrase,
+}) => RustLib.instance.api.crateApiMatrixApiExportRoomKeys(
+  path: path,
+  passphrase: passphrase,
+);
+
+Future<BigInt> importRoomKeys({
+  required String path,
+  required String passphrase,
+}) => RustLib.instance.api.crateApiMatrixApiImportRoomKeys(
+  path: path,
+  passphrase: passphrase,
+);
+
+Future<void> downloadRoomKeys({required String roomId}) =>
+    RustLib.instance.api.crateApiMatrixApiDownloadRoomKeys(roomId: roomId);
+
 Future<TurnServerDto> fetchTurnServer() =>
     RustLib.instance.api.crateApiMatrixApiFetchTurnServer();
 
@@ -351,6 +378,7 @@ class EncryptionStatusDto {
   final String recoveryState;
   final String backupState;
   final bool isCrossSigningReady;
+  final bool backupExistsOnServer;
 
   const EncryptionStatusDto({
     required this.userId,
@@ -358,6 +386,7 @@ class EncryptionStatusDto {
     required this.recoveryState,
     required this.backupState,
     required this.isCrossSigningReady,
+    required this.backupExistsOnServer,
   });
 
   @override
@@ -366,7 +395,8 @@ class EncryptionStatusDto {
       deviceId.hashCode ^
       recoveryState.hashCode ^
       backupState.hashCode ^
-      isCrossSigningReady.hashCode;
+      isCrossSigningReady.hashCode ^
+      backupExistsOnServer.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -377,7 +407,8 @@ class EncryptionStatusDto {
           deviceId == other.deviceId &&
           recoveryState == other.recoveryState &&
           backupState == other.backupState &&
-          isCrossSigningReady == other.isCrossSigningReady;
+          isCrossSigningReady == other.isCrossSigningReady &&
+          backupExistsOnServer == other.backupExistsOnServer;
 }
 
 class MatrixRtcDiscoveryDto {

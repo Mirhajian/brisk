@@ -545,6 +545,37 @@ class RustMatrixService implements MatrixService {
   }
 
   @override
+  Future<String> enableKeyBackup({String? passphrase}) =>
+      rust_api.enableKeyBackup(passphrase: passphrase);
+
+  @override
+  Future<bool> restoreKeyBackup(String recoveryKey) =>
+      rust_api.restoreKeyBackup(recoveryKey: recoveryKey);
+
+  @override
+  Future<void> exportRoomKeys({
+    required String path,
+    required String passphrase,
+  }) =>
+      rust_api.exportRoomKeys(path: path, passphrase: passphrase);
+
+  @override
+  Future<int> importRoomKeys({
+    required String path,
+    required String passphrase,
+  }) async {
+    final count = await rust_api.importRoomKeys(
+      path: path,
+      passphrase: passphrase,
+    );
+    return count.toInt();
+  }
+
+  @override
+  Future<void> downloadRoomKeys(String roomId) =>
+      rust_api.downloadRoomKeys(roomId: roomId);
+
+  @override
   Future<TurnServerInfo> fetchTurnServer() async {
     final t = await rust_api.fetchTurnServer();
     return TurnServerInfo(

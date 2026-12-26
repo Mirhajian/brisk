@@ -10,7 +10,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/admin_commands.dart';
-import '../core/admin_response_parser.dart';
 import '../core/localization.dart';
 import '../core/theme.dart';
 import '../core/wallpapers.dart';
@@ -19,6 +18,7 @@ import '../platform/secure_storage.dart';
 import '../platform/sound_service.dart';
 import '../services/app_lock_service.dart';
 import '../services/background_account_watcher.dart';
+import '../services/call_history_store.dart';
 import '../services/matrix_service.dart';
 import '../services/models.dart';
 import '../services/presence_store.dart';
@@ -34,13 +34,15 @@ class AppController extends ChangeNotifier {
     NotificationService? notificationService,
     AppLockService? appLockService,
     SavedMessagesStore? savedMessagesStore,
+    CallHistoryStore? callHistoryStore,
     PresenceStore? presenceStore,
-    this.defaultHomeserverUrl = 'https://matrix.example.com',
+    this.defaultHomeserverUrl = 'https://example.com',
     Future<String> Function()? storePathResolver,
   })  : soundService = soundService ?? SoundService(),
         notificationService = notificationService ?? NotificationService(),
         appLockService = appLockService ?? AppLockService(),
         savedMessagesStore = savedMessagesStore ?? SavedMessagesStore(),
+        callHistoryStore = callHistoryStore ?? CallHistoryStore(),
         presenceStore = presenceStore ?? PresenceStore(),
         _storePathResolver = storePathResolver {
     _backgroundWatcher = BackgroundAccountWatcher(onAlert: _handleBackgroundAlert);
@@ -54,9 +56,14 @@ class AppController extends ChangeNotifier {
   final NotificationService notificationService;
   final AppLockService appLockService;
   final SavedMessagesStore savedMessagesStore;
+  final CallHistoryStore callHistoryStore;
   final PresenceStore presenceStore;
   final String defaultHomeserverUrl;
   final Future<String> Function()? _storePathResolver;
+
+  /// Optional UI callback wired by Settings to open Privacy & Security →
+  /// Encryption & Chat History directly.
+  VoidCallback? onOpenEncryptionSettings;
 
   AuthPhase authPhase = AuthPhase.checking;
   SessionInfo? session;
@@ -492,6 +499,7 @@ class AppController extends ChangeNotifier {
       if (saved == null) {
         _backgroundWatcher.stop();
         unawaited(savedMessagesStore.switchAccount(null));
+        unawaited(callHistoryStore.switchAccount(null));
         unawaited(presenceStore.switchAccount(null));
         authPhase = AuthPhase.loggedOut;
         notifyListeners();
@@ -507,6 +515,7 @@ class AppController extends ChangeNotifier {
       _recordStoreOwner(storePath, saved.userId);
       session = saved;
       unawaited(savedMessagesStore.switchAccount(saved.userId));
+      unawaited(callHistoryStore.switchAccount(saved.userId));
       unawaited(presenceStore.switchAccount(saved.userId));
       authPhase = AuthPhase.loggedIn;
       notifyListeners();
@@ -646,12 +655,13 @@ class AppController extends ChangeNotifier {
       isAddingAccount = false;
       _clearRoomState();
       unawaited(savedMessagesStore.switchAccount(info.userId));
+      unawaited(callHistoryStore.switchAccount(info.userId));
       unawaited(presenceStore.switchAccount(info.userId));
       authPhase = AuthPhase.loggedIn;
       notifyListeners();
       await _afterLogin();
     } catch (e) {
-      authError = e.toString();
+      authError = _friendlyError(e, action: 'sign in');
       authPhase = AuthPhase.loggedOut;
       notifyListeners();
     }
@@ -688,12 +698,13 @@ class AppController extends ChangeNotifier {
       isAddingAccount = false;
       _clearRoomState();
       unawaited(savedMessagesStore.switchAccount(info.userId));
+      unawaited(callHistoryStore.switchAccount(info.userId));
       unawaited(presenceStore.switchAccount(info.userId));
       authPhase = AuthPhase.loggedIn;
       notifyListeners();
       await _afterLogin();
     } catch (e) {
-      authError = e.toString();
+      authError = _friendlyError(e, action: 'create account');
       authPhase = AuthPhase.loggedOut;
       notifyListeners();
     }
@@ -796,6 +807,67 @@ class AppController extends ChangeNotifier {
   Future<void> refreshEncryptionStatus() async {
     try {
       encryptionStatus = await matrixService.getEncryptionStatus();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<String> enableKeyBackup({String? passphrase}) async {
+    final recoveryKey = await matrixService.enableKeyBackup(passphrase: passphrase);
+    unawaited(refreshEncryptionStatus());
+    return recoveryKey;
+  }
+
+  Future<bool> restoreKeyBackup(String recoveryKey) async {
+    final ok = await matrixService.restoreKeyBackup(recoveryKey);
+    unawaited(refreshEncryptionStatus());
+    if (ok) {
+      await _refreshSelectedRoomMessages();
+    }
+    return ok;
+  }
+
+  Future<void> exportRoomKeys({
+    required String path,
+    required String passphrase,
+  }) async {
+    await matrixService.exportRoomKeys(path: path, passphrase: passphrase);
+  }
+
+  Future<int> importRoomKeys({
+    required String path,
+    required String passphrase,
+  }) async {
+    final count = await matrixService.importRoomKeys(
+      path: path,
+      passphrase: passphrase,
+    );
+    unawaited(refreshEncryptionStatus());
+    if (count > 0) {
+      await _refreshSelectedRoomMessages();
+    }
+    return count;
+  }
+
+  Future<void> downloadRoomKeys(String roomId) async {
+    await matrixService.downloadRoomKeys(roomId);
+    if (selectedRoomId == roomId) {
+      await _refreshSelectedRoomMessages();
+    }
+  }
+
+  Future<void> openEncryptionBackupSettings() async {
+    setSidebarSection(AppSidebarSection.settings);
+    onOpenEncryptionSettings?.call();
+  }
+
+  Future<void> _refreshSelectedRoomMessages() async {
+    final roomId = selectedRoomId;
+    if (roomId == null) return;
+    try {
+      final limit = _historyLimitByRoom[roomId] ?? 120;
+      final msgs = await matrixService.loadMessages(roomId, limit: limit);
+      _messagesByRoom[roomId] = msgs;
+      _loadedRooms.add(roomId);
       notifyListeners();
     } catch (_) {}
   }
@@ -1024,16 +1096,96 @@ class AppController extends ChangeNotifier {
   String _friendlyError(Object err, {String action = 'send message'}) {
     final raw = err.toString().toLowerCase();
     final fa = strings.isRtl;
-    if (raw.contains('timed out') || raw.contains('timeout')) {
-      return fa
-          ? 'اتصال به سرور بیش از حد طول کشید — در صف ارسال نگه داشته شد.'
-          : 'Connection timed out — could not $action. Kept in queue.';
+    final isAuth = action == 'sign in' || action == 'create account';
+    if (isAuth) {
+      if (raw.contains('m_user_in_use') ||
+          raw.contains('already taken') ||
+          raw.contains('user already exists') ||
+          raw.contains('username is already')) {
+        return fa
+            ? 'این نام کاربری قبلاً انتخاب شده است.'
+            : 'This username is already taken.';
+      }
+      if (raw.contains('m_invalid_username') ||
+          raw.contains('invalid username')) {
+        return fa
+            ? 'لطفاً یک نام کاربری معتبر وارد کنید.'
+            : 'Please enter a valid username.';
+      }
+      if (raw.contains('m_weak_password') ||
+          raw.contains('password is too weak') ||
+          raw.contains('password too short')) {
+        return fa
+            ? 'رمز عبور ضعیف است. لطفاً رمز قوی‌تری انتخاب کنید.'
+            : 'This password is too weak. Please choose a stronger password.';
+      }
+      if (raw.contains('m_limit_exceeded') ||
+          raw.contains('too many requests') ||
+          raw.contains('rate limit')) {
+        return fa
+            ? 'تلاش‌های زیادی انجام شده است. چند لحظه صبر کنید و دوباره تلاش کنید.'
+            : 'Too many attempts. Please wait a moment and try again.';
+      }
+      if (raw.contains('registration is disabled') ||
+          raw.contains('registration disabled')) {
+        return fa
+            ? 'ثبت‌نام روی این سرور غیرفعال است.'
+            : 'Registration is disabled on this server.';
+      }
+      if (raw.contains('registration token') ||
+          (action == 'create account' && raw.contains('token'))) {
+        return fa
+            ? 'کد ثبت‌نام نامعتبر است.'
+            : 'Invalid registration token.';
+      }
+      if (raw.contains('m_forbidden') ||
+          raw.contains('wrong username or password') ||
+          raw.contains('invalid username or password') ||
+          raw.contains('invalid password') ||
+          raw.contains('bad credentials') ||
+          raw.contains('unauthorized')) {
+        return fa
+            ? 'نام کاربری یا رمز عبور اشتباه است.'
+            : 'Incorrect username or password.';
+      }
+      if (raw.contains('invalid url') ||
+          raw.contains('missing scheme') ||
+          raw.contains('relativeurl')) {
+        return fa
+            ? 'امکان اتصال به سرور وجود ندارد. اینترنت و نشانی سرور را بررسی کنید.'
+            : 'Could not reach the server. Check your connection and URL.';
+      }
     }
-    if (raw.contains('connect') ||
+    if (raw.contains('timed out') || raw.contains('timeout')) {
+      if (isAuth) {
+        return fa
+            ? 'امکان اتصال به سرور وجود ندارد. اینترنت و نشانی سرور را بررسی کنید.'
+            : 'Could not reach the server. Check your connection and URL.';
+      }
+      if (action == 'send message') {
+        return fa
+            ? 'اتصال به سرور بیش از حد طول کشید — در صف ارسال نگه داشته شد.'
+            : 'Connection timed out — could not $action. Kept in queue.';
+      }
+      return fa
+          ? 'اتصال به سرور بیش از حد طول کشید — دوباره تلاش کنید.'
+          : 'Connection timed out — could not $action.';
+    }
+    if (raw.contains('socketexception') ||
+        raw.contains('failed host lookup') ||
+        raw.contains('connection refused') ||
+        raw.contains('no such host') ||
+        raw.contains('unreachable') ||
+        raw.contains('connect') ||
         raw.contains('network') ||
         raw.contains('connection error') ||
         raw.contains('dns') ||
         raw.contains('unexpected-eof')) {
+      if (isAuth) {
+        return fa
+            ? 'امکان اتصال به سرور وجود ندارد. اینترنت و نشانی سرور را بررسی کنید.'
+            : 'Could not reach the server. Check your connection and URL.';
+      }
       return fa
           ? 'مشکل در اتصال به سرور — دوباره تلاش کنید.'
           : 'Network issue — could not $action. Check your connection.';
@@ -1583,8 +1735,9 @@ class AppController extends ChangeNotifier {
     isSearchingUsers = false;
     session = target;
     authPhase = hasCache ? AuthPhase.loggedIn : AuthPhase.checking;
-    // Isolate Saved Messages & Presence spaces immediately before any UI frame.
+    // Isolate Saved Messages, Call History & Presence spaces immediately before any UI frame.
     unawaited(savedMessagesStore.switchAccount(target.userId));
+    unawaited(callHistoryStore.switchAccount(target.userId));
     unawaited(presenceStore.switchAccount(target.userId));
     notifyListeners();
 
@@ -1689,6 +1842,7 @@ class AppController extends ChangeNotifier {
       return;
     }
     unawaited(savedMessagesStore.switchAccount(null));
+    unawaited(callHistoryStore.switchAccount(null));
     unawaited(presenceStore.switchAccount(null));
     authPhase = AuthPhase.loggedOut;
     notifyListeners();

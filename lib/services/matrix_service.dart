@@ -109,6 +109,18 @@ abstract class MatrixService {
 
   Future<List<RoomMember>> loadRoomMembers(String roomId);
   Future<EncryptionStatus> getEncryptionStatus();
+  Future<String> enableKeyBackup({String? passphrase}) async => '';
+  Future<bool> restoreKeyBackup(String recoveryKey) async => false;
+  Future<void> exportRoomKeys({
+    required String path,
+    required String passphrase,
+  }) async {}
+  Future<int> importRoomKeys({
+    required String path,
+    required String passphrase,
+  }) async =>
+      0;
+  Future<void> downloadRoomKeys(String roomId) async {}
 
   Future<TurnServerInfo> fetchTurnServer();
   Future<void> sendCallEvent({

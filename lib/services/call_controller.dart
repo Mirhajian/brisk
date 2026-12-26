@@ -10,6 +10,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../platform/mini_window_service.dart';
 import '../platform/notification_service.dart';
 import '../platform/sound_service.dart';
+import 'call_history_store.dart';
 import 'call_models.dart';
 import 'call_signaling_utils.dart';
 import 'matrix_service.dart';
@@ -47,6 +48,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     this.soundEnabledProvider,
     this.notificationsEnabledProvider,
     this.hideNotificationsProvider,
+    this.onCallRecorded,
     this.fallbackStun = 'stun:example.com:3478',
   })  : soundService = soundService ?? SoundService(),
         notificationService = notificationService ?? NotificationService() {
@@ -64,10 +66,13 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   final bool Function()? soundEnabledProvider;
   final bool Function()? notificationsEnabledProvider;
   final bool Function()? hideNotificationsProvider;
+  final void Function(CallHistoryEntry entry)? onCallRecorded;
   final String fallbackStun;
 
   final RTCVideoRenderer localRenderer = RTCVideoRenderer();
   final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
+  final RTCVideoRenderer screenRenderer = RTCVideoRenderer();
+  final RTCVideoRenderer remoteScreenRenderer = RTCVideoRenderer();
 
   CallPhase phase = CallPhase.idle;
   NetworkQuality networkQuality = NetworkQuality.unknown;
@@ -87,6 +92,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   bool cameraEnabled = false;
   bool screenSharing = false;
   bool remoteIsScreenSharing = false;
+  bool remoteHasSeparateScreenTrack = false;
   bool alwaysOnTop = true;
   bool miniWindowEnabled = false;
   bool stageExpanded = true;
@@ -116,7 +122,16 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   RTCPeerConnection? _pc;
   MediaStream? _localStream;
   MediaStream? _remoteStream;
+  MediaStream? _remoteScreenStream;
   MediaStream? _screenStream;
+  RTCRtpSender? _screenSender;
+  final Map<String, MediaStream> _remoteVideoStreams = {};
+  String? _remoteScreenStreamId;
+  String? _remoteScreenTrackId;
+  bool _peerSupportsDualVideo = false;
+  bool _screenShareReplacedTrack = false;
+  bool _androidScreenShareServiceStarted = false;
+  bool _negotiating = false;
   StreamSubscription<CallSignalEvent>? _signalSub;
   Timer? _callTimer;
   Timer? _statsTimer;
@@ -132,6 +147,12 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   int _lastBytesReceived = 0;
   int _lastBytesSent = 0;
   CallSignalEvent? _pendingInvite;
+
+  CallDirection _callDirection = CallDirection.outgoing;
+  bool _callWasConnected = false;
+  int? _callStartTs;
+  String? _peerUserId;
+  final Set<String> _recordedCallIds = {};
 
   bool get isInCall =>
       phase == CallPhase.outgoingRinging ||
@@ -177,6 +198,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     if (_renderersReady) return;
     await localRenderer.initialize();
     await remoteRenderer.initialize();
+    await screenRenderer.initialize();
+    await remoteScreenRenderer.initialize();
     _renderersReady = true;
   }
 
@@ -490,33 +513,122 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     pc.onTrack = (event) async {
-      debugPrint('[BRISK_CALL] onTrack kind=${event.track.kind} id=${event.track.id} streams=${event.streams.length}');
+      debugPrint(
+        '[BRISK_CALL] onTrack kind=${event.track.kind} id=${event.track.id} '
+        'streams=${event.streams.map((s) => s.id).toList()}',
+      );
       event.track.enabled = true;
-      if (event.streams.isNotEmpty) {
-        final stream = event.streams.first;
-        remoteRenderer.srcObject = stream;
-        _remoteStream = stream;
-      } else {
-        _remoteStream ??= await createLocalMediaStream('brisk_remote');
-        await _remoteStream!.addTrack(event.track);
-        remoteRenderer.srcObject = _remoteStream;
-      }
+      final incomingStream = event.streams.isNotEmpty ? event.streams.first : null;
+
       if (event.track.kind == 'video') {
-        hasRemoteStream = true;
-        _updateMiniFrameTimer();
+        if (incomingStream != null) {
+          _remoteVideoStreams[incomingStream.id] = incomingStream;
+        }
+        final matchesExplicitScreen = incomingStream != null &&
+            _remoteScreenStreamId != null &&
+            incomingStream.id == _remoteScreenStreamId;
+        final existingRemote = remoteRenderer.srcObject;
+        final existingHasOtherVideo = existingRemote != null &&
+            existingRemote.getVideoTracks().any((t) => t.id != event.track.id);
+        final isDifferentStream = incomingStream != null &&
+            existingRemote != null &&
+            incomingStream.id != existingRemote.id;
+        final isSecondDistinctVideo =
+            existingHasOtherVideo && (isDifferentStream || (incomingStream == null && hasRemoteStream));
+
+        if (matchesExplicitScreen || isSecondDistinctVideo) {
+          if (incomingStream != null) {
+            _remoteScreenStream = incomingStream;
+            _remoteScreenStreamId ??= incomingStream.id;
+          } else {
+            _remoteScreenStream ??= await createLocalMediaStream('brisk_remote_screen');
+            await _remoteScreenStream!.addTrack(event.track);
+          }
+          _remoteScreenTrackId = event.track.id;
+          remoteScreenRenderer.srcObject = _remoteScreenStream;
+          remoteHasSeparateScreenTrack = true;
+          remoteIsScreenSharing = true;
+          _log(
+            'onTrack bound REMOTE SCREEN track=${event.track.id} '
+            'stream=${_remoteScreenStream?.id} (keeping webcam on remoteRenderer)',
+          );
+        } else {
+          if (incomingStream != null) {
+            remoteRenderer.srcObject = incomingStream;
+            _remoteStream = incomingStream;
+          } else {
+            _remoteStream ??= await createLocalMediaStream('brisk_remote');
+            await _remoteStream!.addTrack(event.track);
+            remoteRenderer.srcObject = _remoteStream;
+          }
+          hasRemoteStream = true;
+          _updateMiniFrameTimer();
+        }
+      } else {
+        // Audio track: avoid overwriting an active primary webcam stream.
+        final isScreenStreamAudio = incomingStream != null &&
+            _remoteScreenStreamId != null &&
+            incomingStream.id == _remoteScreenStreamId;
+        if (!isScreenStreamAudio) {
+          if (incomingStream != null) {
+            final current = remoteRenderer.srcObject;
+            final currentHasVideo =
+                current != null && current.getVideoTracks().isNotEmpty;
+            if (!currentHasVideo || current.id == incomingStream.id) {
+              remoteRenderer.srcObject = incomingStream;
+              _remoteStream = incomingStream;
+            }
+          } else {
+            _remoteStream ??= await createLocalMediaStream('brisk_remote');
+            await _remoteStream!.addTrack(event.track);
+            remoteRenderer.srcObject ??= _remoteStream;
+          }
+        }
       }
       // Do NOT mark phase as connected here: in WebRTC Unified Plan, onTrack
       // fires during setRemoteDescription before ICE actually succeeds.
       notifyListeners();
     };
 
+    pc.onRemoveTrack = (stream, track) {
+      _log('onRemoveTrack stream=${stream.id} kind=${track.kind} id=${track.id}');
+      if (track.kind == 'video' &&
+          (track.id == _remoteScreenTrackId ||
+              (_remoteScreenStreamId != null && stream.id == _remoteScreenStreamId))) {
+        _remoteVideoStreams.remove(stream.id);
+        _clearRemoteScreenState();
+        notifyListeners();
+      }
+    };
+
     pc.onAddStream = (stream) {
       debugPrint('[BRISK_CALL] onAddStream id=${stream.id} v=${stream.getVideoTracks().length} a=${stream.getAudioTracks().length}');
-      _remoteStream = stream;
-      remoteRenderer.srcObject = stream;
-      if (stream.getVideoTracks().isNotEmpty) {
-        hasRemoteStream = true;
-        _updateMiniFrameTimer();
+      final hasVideo = stream.getVideoTracks().isNotEmpty;
+      if (hasVideo) {
+        _remoteVideoStreams[stream.id] = stream;
+      }
+      final matchesExplicitScreen =
+          _remoteScreenStreamId != null && stream.id == _remoteScreenStreamId;
+      final existingRemote = remoteRenderer.srcObject;
+      final existingHasVideo =
+          existingRemote != null && existingRemote.getVideoTracks().isNotEmpty;
+      final isDistinctSecondVideo =
+          hasVideo && existingHasVideo && existingRemote.id != stream.id;
+
+      if (matchesExplicitScreen || isDistinctSecondVideo) {
+        _remoteScreenStream = stream;
+        _remoteScreenStreamId ??= stream.id;
+        _remoteScreenTrackId = stream.getVideoTracks().firstOrNull?.id;
+        remoteScreenRenderer.srcObject = stream;
+        remoteHasSeparateScreenTrack = true;
+        remoteIsScreenSharing = true;
+      } else {
+        _remoteStream = stream;
+        remoteRenderer.srcObject = stream;
+        if (hasVideo) {
+          hasRemoteStream = true;
+          _updateMiniFrameTimer();
+        }
       }
       notifyListeners();
     };
@@ -526,6 +638,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         phase = CallPhase.connected;
+        _callWasConnected = true;
         unawaited(soundService.stopCallAudio());
         if (_pc != null) {
           unawaited(_applyVideoEncoderQuality(_pc!));
@@ -552,6 +665,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       _log('onConnectionState=$state');
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         phase = CallPhase.connected;
+        _callWasConnected = true;
         unawaited(soundService.stopCallAudio());
         if (_pc != null) {
           unawaited(_applyVideoEncoderQuality(_pc!));
@@ -694,12 +808,17 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     required String targetPeerName,
     required bool video,
     bool isGroupCall = false,
+    String? targetPeerUserId,
   }) async {
     if (isInCall) return;
     try {
       await _ensureRenderers();
       roomId = targetRoomId;
       peerName = targetPeerName;
+      _peerUserId = targetPeerUserId;
+      _callDirection = CallDirection.outgoing;
+      _callWasConnected = false;
+      _callStartTs = DateTime.now().millisecondsSinceEpoch;
       callId = CallSignalingUtils.generateId('call');
       _partyId = CallSignalingUtils.generateId('party');
       isVideo = video;
@@ -709,6 +828,15 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       remoteMuted = false;
       screenSharing = false;
       remoteIsScreenSharing = false;
+      remoteHasSeparateScreenTrack = false;
+      _remoteScreenStreamId = null;
+      _remoteScreenTrackId = null;
+      _remoteScreenStream = null;
+      _remoteVideoStreams.clear();
+      _peerSupportsDualVideo = false;
+      _screenSender = null;
+      _screenShareReplacedTrack = false;
+      _negotiating = false;
       hasRemoteStream = false;
       stageExpanded = true;
       errorMessage = null;
@@ -750,13 +878,15 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       await matrixService.sendCallEvent(
         roomId: targetRoomId,
         eventType: 'm.call.invite',
-        contentJson: CallSignalingUtils.buildInviteJson(
-          callId: callId!,
-          partyId: _partyId!,
-          sdpOffer: offer.sdp ?? '',
-          streamId: _localStream?.id,
-          audioMuted: micMuted,
-          videoMuted: !cameraEnabled,
+        contentJson: _injectDualVideoFields(
+          CallSignalingUtils.buildInviteJson(
+            callId: callId!,
+            partyId: _partyId!,
+            sdpOffer: offer.sdp ?? '',
+            streamId: _localStream?.id,
+            audioMuted: micMuted,
+            videoMuted: !cameraEnabled,
+          ),
         ),
       );
       _setStatus('Invite sent — waiting for answer…');
@@ -778,6 +908,15 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       micMuted = false;
       remoteMuted = false;
       remoteIsScreenSharing = false;
+      remoteHasSeparateScreenTrack = false;
+      _remoteScreenStreamId = null;
+      _remoteScreenTrackId = null;
+      _remoteScreenStream = null;
+      _remoteVideoStreams.clear();
+      _peerSupportsDualVideo = false;
+      _screenSender = null;
+      _screenShareReplacedTrack = false;
+      _negotiating = false;
       hasRemoteStream = false;
       stageExpanded = true;
       phase = CallPhase.connecting;
@@ -821,13 +960,15 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       await matrixService.sendCallEvent(
         roomId: roomId!,
         eventType: 'm.call.answer',
-        contentJson: CallSignalingUtils.buildAnswerJson(
-          callId: callId!,
-          partyId: _partyId!,
-          sdpAnswer: answer.sdp ?? '',
-          streamId: _localStream?.id,
-          audioMuted: micMuted,
-          videoMuted: !cameraEnabled,
+        contentJson: _injectDualVideoFields(
+          CallSignalingUtils.buildAnswerJson(
+            callId: callId!,
+            partyId: _partyId!,
+            sdpAnswer: answer.sdp ?? '',
+            streamId: _localStream?.id,
+            audioMuted: micMuted,
+            videoMuted: !cameraEnabled,
+          ),
         ),
       );
       _setStatus('Answer sent — establishing media…');
@@ -849,7 +990,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
             .catchError((_) {}),
       );
     }
-    await _cleanup(CallPhase.idle);
+    await _cleanup(CallPhase.idle, recordOutcome: CallOutcome.declined);
   }
 
   Future<void> hangUp() async {
@@ -865,28 +1006,174 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
             .catchError((_) {}),
       );
     }
-    await _cleanup(CallPhase.idle);
+    final outcome = _callWasConnected
+        ? CallOutcome.answered
+        : (_callDirection == CallDirection.outgoing
+            ? CallOutcome.cancelled
+            : CallOutcome.declined);
+    await _cleanup(CallPhase.idle, recordOutcome: outcome);
+  }
+
+  String _injectDualVideoFields(
+    String baseJson, {
+    String? screenStreamId,
+  }) {
+    final map = jsonDecode(baseJson) as Map<String, dynamic>;
+    map['brisk_dual_video'] = true;
+    if (screenStreamId != null && screenStreamId.isNotEmpty) {
+      map['screen_stream_id'] = screenStreamId;
+    }
+    return jsonEncode(map);
+  }
+
+  Map<String, dynamic> _buildLocalStreamMetadataMap() {
+    final map = <String, dynamic>{};
+    if (_screenShareReplacedTrack && screenSharing && _screenStream != null) {
+      map[_screenStream!.id] = {
+        'purpose': 'm.screenshare',
+        'audio_muted': micMuted,
+        'video_muted': !cameraEnabled,
+      };
+      return map;
+    }
+    if (_localStream != null) {
+      map[_localStream!.id] = {
+        'purpose': 'm.usermedia',
+        'audio_muted': micMuted,
+        'video_muted': !cameraEnabled,
+      };
+    }
+    if (screenSharing && _screenStream != null) {
+      map[_screenStream!.id] = {
+        'purpose': 'm.screenshare',
+        'audio_muted': true,
+        'video_muted': false,
+      };
+    }
+    return map;
   }
 
   void _sendStreamMetadataChanged() {
-    final stream = screenSharing ? _screenStream : _localStream;
-    if (stream == null || roomId == null || callId == null || _partyId == null) return;
+    if (roomId == null || callId == null || _partyId == null) return;
+    final meta = _buildLocalStreamMetadataMap();
+    if (meta.isEmpty) return;
+    final payload = <String, dynamic>{
+      'call_id': callId!,
+      'party_id': _partyId!,
+      'version': '1',
+      'brisk_dual_video': true,
+      if (screenSharing && _screenStream != null) 'screen_stream_id': _screenStream!.id,
+      'sdp_stream_metadata': meta,
+    };
     unawaited(
       matrixService
           .sendCallEvent(
             roomId: roomId!,
             eventType: 'm.call.sdp_stream_metadata_changed',
-            contentJson: CallSignalingUtils.buildStreamMetadataChangedJson(
-              callId: callId!,
-              partyId: _partyId!,
-              streamId: stream.id,
-              purpose: screenSharing ? 'm.screenshare' : 'm.usermedia',
-              audioMuted: micMuted,
-              videoMuted: !cameraEnabled,
-            ),
+            contentJson: jsonEncode(payload),
           )
           .catchError((_) {}),
     );
+  }
+
+  Future<void> _sendNegotiateOffer() async {
+    final pc = _pc;
+    if (pc == null || roomId == null || callId == null || _partyId == null) return;
+    if (_negotiating) return;
+    _negotiating = true;
+    try {
+      final offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      final meta = _buildLocalStreamMetadataMap();
+      final payload = <String, dynamic>{
+        'call_id': callId!,
+        'party_id': _partyId!,
+        'version': '1',
+        'lifetime': 60000,
+        'brisk_dual_video': true,
+        if (screenSharing && _screenStream != null) 'screen_stream_id': _screenStream!.id,
+        'description': {'type': 'offer', 'sdp': offer.sdp ?? ''},
+        if (meta.isNotEmpty) 'sdp_stream_metadata': meta,
+      };
+      await matrixService.sendCallEvent(
+        roomId: roomId!,
+        eventType: 'm.call.negotiate',
+        contentJson: jsonEncode(payload),
+      );
+      _log('sent m.call.negotiate offer (dualScreen=${_screenSender != null})');
+    } catch (e) {
+      _log('_sendNegotiateOffer ERR: $e');
+    } finally {
+      _negotiating = false;
+    }
+  }
+
+  void _clearRemoteScreenState() {
+    _remoteScreenStreamId = null;
+    _remoteScreenTrackId = null;
+    _remoteScreenStream = null;
+    remoteHasSeparateScreenTrack = false;
+    remoteIsScreenSharing = false;
+    if (_renderersReady) {
+      remoteScreenRenderer.srcObject = null;
+    }
+    if (_remoteStream != null && remoteRenderer.srcObject != _remoteStream) {
+      remoteRenderer.srcObject = _remoteStream;
+    }
+  }
+
+  Future<bool> _startAndroidScreenShareService() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final ok = await _miniPanelChannel.invokeMethod<bool>('startScreenShareService', {
+        'title': peerName ?? 'Brisk Call',
+        'subtitle': 'Call in progress',
+        'cameraOn': cameraEnabled,
+        'micMuted': micMuted,
+      });
+      if (ok == true) {
+        _androidScreenShareServiceStarted = true;
+        return true;
+      }
+      _log('startScreenShareService returned $ok');
+      return false;
+    } on MissingPluginException {
+      _log('startScreenShareService not implemented on Android host');
+      return true;
+    } catch (e) {
+      _log('startScreenShareService ERR: $e');
+      return false;
+    }
+  }
+
+  Future<void> _stopAndroidScreenShareService() async {
+    if (!Platform.isAndroid || !_androidScreenShareServiceStarted) return;
+    _androidScreenShareServiceStarted = false;
+    try {
+      await _miniPanelChannel.invokeMethod<bool>('stopScreenShareService', {
+        'title': peerName ?? 'Brisk Call',
+        'subtitle': 'Call in progress',
+        'cameraOn': cameraEnabled,
+        'micMuted': micMuted,
+      });
+    } on MissingPluginException {
+      _log('stopScreenShareService not implemented on Android host');
+    } catch (e) {
+      _log('stopScreenShareService ERR: $e');
+    }
+  }
+
+  String _screenSharePermissionHint() {
+    if (Platform.isAndroid) {
+      return 'Check Screen Capture permission.';
+    }
+    if (Platform.isIOS) {
+      return 'Check Screen Broadcast permission.';
+    }
+    if (Platform.isMacOS) {
+      return 'Check System Settings → Privacy & Security → Screen Recording.';
+    }
+    return 'Check screen capture permission.';
   }
 
   void toggleMic() {
@@ -912,7 +1199,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  bool get _isDesktop => Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+
   Future<List<DesktopCapturerSource>> listScreenSources({bool includeWindows = false}) async {
+    if (!_isDesktop) return const [];
     try {
       final types = includeWindows
           ? [SourceType.Screen, SourceType.Window]
@@ -934,14 +1224,20 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       if (screenSharing) {
         await _stopScreenShare();
-      } else {
+        return;
+      }
+
+      errorMessage = null;
+      Map<String, dynamic> constraints;
+
+      if (_isDesktop) {
         DesktopCapturerSource? target = selectedSource;
         if (target == null) {
           final sources = await desktopCapturer.getSources(types: [SourceType.Screen]);
           _log('toggleScreenShare: screens=${sources.length}');
           target = sources.firstOrNull;
         }
-        final Map<String, dynamic> constraints = target != null
+        constraints = target != null
             ? {
                 'video': {
                   'deviceId': {'exact': target.id},
@@ -950,22 +1246,56 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
                 'audio': false,
               }
             : {'video': true, 'audio': false};
-
         _log('getDisplayMedia starting target=${target?.name ?? "default"} id=${target?.id ?? "auto"}');
-        final stream = await navigator.mediaDevices.getDisplayMedia(constraints);
-        final videoTracks = stream.getVideoTracks();
-        if (videoTracks.isEmpty) {
-          throw Exception('No video track returned by screen capture (check Screen Recording permission).');
+      } else if (Platform.isAndroid) {
+        // Android 14-16 requires MediaProjection consent BEFORE starting the
+        // foreground service with MEDIA_PROJECTION type. Request every time
+        // because consent tokens are single-use.
+        final granted = await Helper.requestCapturePermission();
+        if (!granted) {
+          _log('screenShare consent cancelled on Android');
+          return;
         }
-        final screenTrack = videoTracks.first;
-        screenTrack.enabled = true;
-        screenTrack.onEnded = () {
-          if (screenSharing) {
-            unawaited(_stopScreenShare());
-          }
-        };
+        final serviceOk = await _startAndroidScreenShareService();
+        if (!serviceOk) {
+          _log('startScreenShareService denied or timed out');
+          errorMessage = 'Could not start screen sharing service. ${_screenSharePermissionHint()}';
+          notifyListeners();
+          return;
+        }
+        constraints = {'video': true, 'audio': false};
+        _log('getDisplayMedia starting on Android');
+      } else {
+        constraints = {'video': true, 'audio': false};
+        _log('getDisplayMedia starting on mobile');
+      }
 
-        _screenStream = stream;
+      final stream = await navigator.mediaDevices.getDisplayMedia(constraints);
+      final videoTracks = stream.getVideoTracks();
+      if (videoTracks.isEmpty) {
+        await stream.dispose();
+        await _stopAndroidScreenShareService();
+        throw Exception('No video track returned by screen capture.');
+      }
+      final screenTrack = videoTracks.first;
+      screenTrack.enabled = true;
+      screenTrack.onEnded = () {
+        if (screenSharing) {
+          unawaited(_stopScreenShare());
+        }
+      };
+
+      _screenStream = stream;
+      var needsNegotiate = false;
+
+      if (_peerSupportsDualVideo) {
+        // Brisk-to-Brisk dual video: keep webcam track live and send screen as a separate track.
+        _screenSender = await _pc!.addTrack(screenTrack, stream);
+        _screenShareReplacedTrack = false;
+        needsNegotiate = true;
+        _log('screenShare addTrack (dual video) sender=${_screenSender?.senderId}');
+      } else {
+        // Legacy single-track peer (e.g. Element): swap active video sender via replaceTrack.
         var replaced = false;
         final senders = await _pc!.getSenders();
         for (final s in senders) {
@@ -973,48 +1303,82 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           if (isVideoSender) {
             await s.replaceTrack(screenTrack);
             replaced = true;
+            _screenShareReplacedTrack = true;
+            _screenSender = null;
             _log('screenShare replaceTrack OK on sender=${s.senderId}');
             break;
           }
         }
         if (!replaced) {
-          await _pc!.addTrack(screenTrack, stream);
+          _screenSender = await _pc!.addTrack(screenTrack, stream);
+          _screenShareReplacedTrack = false;
+          needsNegotiate = true;
           _log('screenShare addTrack (no prior video sender)');
         }
-        localRenderer.srcObject = stream;
-        screenSharing = true;
-        _updateMiniFrameTimer();
-        _sendStreamMetadataChanged();
-        _log('screenShare ACTIVE track=${screenTrack.id} stream=${stream.id}');
       }
+
+      screenRenderer.srcObject = stream;
+      screenSharing = true;
+      _updateMiniFrameTimer();
+      _sendStreamMetadataChanged();
+      if (needsNegotiate) {
+        await _sendNegotiateOffer();
+      }
+      _log('screenShare ACTIVE track=${screenTrack.id} stream=${stream.id} dual=${_screenSender != null}');
       notifyListeners();
     } catch (e) {
+      await _stopAndroidScreenShareService();
       _log('screenShare FAILED: $e');
-      errorMessage = 'Screen share failed: $e\nCheck System Settings → Privacy & Security → Screen Recording.';
+      errorMessage = 'Screen share failed: $e\n${_screenSharePermissionHint()}';
       notifyListeners();
     }
   }
 
   Future<void> _stopScreenShare() async {
+    final screenSender = _screenSender;
+    _screenSender = null;
+    final wasReplaced = _screenShareReplacedTrack;
+    _screenShareReplacedTrack = false;
+    var needsNegotiate = false;
+
+    if (screenSender != null) {
+      try {
+        await _pc?.removeTrack(screenSender);
+        needsNegotiate = true;
+        _log('screenShare removeTrack OK (dual video)');
+      } catch (e) {
+        _log('screenShare removeTrack ERR: $e');
+      }
+    } else if (wasReplaced) {
+      final camTrack = _localStream?.getVideoTracks().firstOrNull;
+      final senders = await _pc?.getSenders() ?? const <RTCRtpSender>[];
+      for (final s in senders) {
+        if (s.track?.kind == 'video') {
+          await s.replaceTrack(camTrack);
+          _log('screenShare stopped -> restored camera=${camTrack != null}');
+          break;
+        }
+      }
+    }
+
     for (final t in _screenStream?.getTracks() ?? const <MediaStreamTrack>[]) {
       await t.stop();
     }
     await _screenStream?.dispose();
     _screenStream = null;
 
-    final camTrack = _localStream?.getVideoTracks().firstOrNull;
-    final senders = await _pc?.getSenders() ?? const <RTCRtpSender>[];
-    for (final s in senders) {
-      if (s.track?.kind == 'video') {
-        await s.replaceTrack(camTrack);
-        _log('screenShare stopped -> restored camera=${camTrack != null}');
-        break;
-      }
+    await _stopAndroidScreenShareService();
+
+    screenRenderer.srcObject = null;
+    if (localRenderer.srcObject != _localStream) {
+      localRenderer.srcObject = _localStream;
     }
-    localRenderer.srcObject = _localStream;
     screenSharing = false;
     _updateMiniFrameTimer();
     _sendStreamMetadataChanged();
+    if (needsNegotiate) {
+      await _sendNegotiateOffer();
+    }
     notifyListeners();
   }
 
@@ -1046,23 +1410,24 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       }
       newTrack.enabled = cameraEnabled;
       final oldTracks = List<MediaStreamTrack>.from(_localStream?.getVideoTracks() ?? const []);
-      final senders = await pc.getSenders();
-      for (final s in senders) {
-        if (s.track?.kind == 'video') {
-          await s.replaceTrack(newTrack);
+      if (!_screenShareReplacedTrack) {
+        final senders = await pc.getSenders();
+        for (final s in senders) {
+          final isScreenSender = _screenSender != null && s.senderId == _screenSender!.senderId;
+          if (!isScreenSender && s.track?.kind == 'video') {
+            await s.replaceTrack(newTrack);
+          }
         }
+        await _applyVideoEncoderQuality(pc);
       }
-      await _applyVideoEncoderQuality(pc);
       if (_localStream != null) {
         for (final old in oldTracks) {
           await _localStream!.removeTrack(old);
         }
         await _localStream!.addTrack(newTrack);
       }
-      if (!screenSharing) {
-        localRenderer.srcObject = _localStream ?? stream;
-        _updateMiniFrameTimer();
-      }
+      localRenderer.srcObject = _localStream ?? stream;
+      _updateMiniFrameTimer();
       for (final old in oldTracks) {
         await old.stop();
       }
@@ -1074,24 +1439,77 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _updateRemoteStreamMetadata(Map<String, dynamic> content) {
-    final meta = content['sdp_stream_metadata'];
-    if (meta is! Map<String, dynamic>) return;
+    var changed = false;
+    if (content['brisk_dual_video'] == true && !_peerSupportsDualVideo) {
+      _peerSupportsDualVideo = true;
+      _log('peer supports brisk_dual_video=true');
+    }
+
     var sharing = false;
+    String? detectedScreenStreamId;
+    final explicitScreenId = content['screen_stream_id'];
+    if (explicitScreenId is String && explicitScreenId.isNotEmpty) {
+      detectedScreenStreamId = explicitScreenId;
+      sharing = true;
+    }
+
     bool? nextRemoteMuted;
-    for (final entry in meta.values) {
-      if (entry is Map<String, dynamic>) {
-        final purpose = entry['purpose'];
-        if (purpose == 'm.screenshare') {
-          sharing = true;
-        } else if (entry['audio_muted'] is bool) {
-          nextRemoteMuted = entry['audio_muted'] as bool;
+    final meta = content['sdp_stream_metadata'];
+    if (meta is Map<String, dynamic>) {
+      for (final entry in meta.entries) {
+        final value = entry.value;
+        if (value is Map<String, dynamic>) {
+          final purpose = value['purpose'];
+          if (purpose == 'm.screenshare') {
+            sharing = true;
+            detectedScreenStreamId ??= entry.key;
+          } else if (value['audio_muted'] is bool) {
+            nextRemoteMuted = value['audio_muted'] as bool;
+          }
         }
       }
+    } else if (explicitScreenId == null) {
+      // No stream metadata present in this event — do not clear existing screen state.
+      sharing = remoteIsScreenSharing;
     }
-    var changed = false;
+
+    if (sharing && detectedScreenStreamId != null) {
+      _remoteScreenStreamId = detectedScreenStreamId;
+      final knownScreen = _remoteVideoStreams[detectedScreenStreamId];
+      if (knownScreen != null) {
+        if (remoteScreenRenderer.srcObject?.id != knownScreen.id) {
+          _remoteScreenStream = knownScreen;
+          _remoteScreenTrackId = knownScreen.getVideoTracks().firstOrNull?.id;
+          remoteScreenRenderer.srcObject = knownScreen;
+          remoteHasSeparateScreenTrack = true;
+          changed = true;
+        }
+        // If onTrack previously placed this screen stream on remoteRenderer,
+        // move remoteRenderer back to the non-screen webcam stream if present.
+        if (remoteRenderer.srcObject?.id == knownScreen.id) {
+          MediaStream? webcamStream;
+          for (final entry in _remoteVideoStreams.entries) {
+            if (entry.key != detectedScreenStreamId) {
+              webcamStream = entry.value;
+              break;
+            }
+          }
+          if (webcamStream != null) {
+            _remoteStream = webcamStream;
+            remoteRenderer.srcObject = webcamStream;
+            hasRemoteStream = true;
+            changed = true;
+          }
+        }
+      }
+    } else if (!sharing && (remoteHasSeparateScreenTrack || _remoteScreenStreamId != null)) {
+      _clearRemoteScreenState();
+      changed = true;
+    }
+
     if (remoteIsScreenSharing != sharing) {
       remoteIsScreenSharing = sharing;
-      _log('remoteIsScreenSharing=$sharing');
+      _log('remoteIsScreenSharing=$sharing separate=$remoteHasSeparateScreenTrack');
       changed = true;
     }
     if (nextRemoteMuted != null && remoteMuted != nextRemoteMuted) {
@@ -1111,7 +1529,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       case 'm.call.invite':
         if (isInCall && callId != null) {
           if (CallSignalingUtils.incomingWinsGlare(localCallId: callId!, incomingCallId: evCallId)) {
-            await _cleanup(CallPhase.idle);
+            await _cleanup(
+              CallPhase.idle,
+              recordOutcome: _callWasConnected ? CallOutcome.answered : CallOutcome.cancelled,
+            );
           } else {
             return;
           }
@@ -1119,6 +1540,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         roomId = ev.roomId;
         callId = evCallId;
         peerName = ev.senderId;
+        _peerUserId = ev.senderId;
+        _callDirection = CallDirection.incoming;
+        _callWasConnected = false;
+        _callStartTs = DateTime.now().millisecondsSinceEpoch;
         isVideo = CallSignalingUtils.inviteHasVideo(ev.content);
         isGroupCall = ev.content['is_group'] == true;
         remoteMuted = false;
@@ -1195,7 +1620,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         final selected = ev.content['selected_party_id'] as String?;
         if (selected != null && _partyId != null && selected != _partyId) {
           // Another device answered this call.
-          await _cleanup(CallPhase.idle);
+          await _cleanup(CallPhase.idle, recordOutcome: CallOutcome.answered);
         } else {
           _setStatus('Call selected — negotiating ICE…');
         }
@@ -1235,6 +1660,63 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         if (ev.partyId != null && ev.partyId == _partyId) return;
         _updateRemoteStreamMetadata(ev.content);
 
+      case 'm.call.negotiate':
+        if (evCallId != callId || _pc == null) return;
+        if (ev.partyId != null && ev.partyId == _partyId) return;
+        final descMap = ev.content['description'] as Map<String, dynamic>?;
+        final descType = descMap?['type'] as String?;
+        final descSdp = descMap?['sdp'] as String?;
+        if (descType == null || descSdp == null || descSdp.isEmpty) return;
+
+        // Update metadata first so _remoteScreenStreamId is known before onTrack fires.
+        _updateRemoteStreamMetadata(ev.content);
+
+        final pc = _pc!;
+        try {
+          if (descType == 'offer') {
+            if (pc.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+              final remoteWins = CallSignalingUtils.incomingWinsGlare(
+                localCallId: _partyId ?? '',
+                incomingCallId: ev.partyId ?? '',
+              );
+              if (!remoteWins) {
+                _log('m.call.negotiate glare ignored (local wins)');
+                return;
+              }
+              await pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
+            }
+            await pc.setRemoteDescription(RTCSessionDescription(descSdp, 'offer'));
+            _remoteDescSet = true;
+            await _drainRemoteCandidates();
+            final answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            final meta = _buildLocalStreamMetadataMap();
+            await matrixService.sendCallEvent(
+              roomId: roomId!,
+              eventType: 'm.call.negotiate',
+              contentJson: jsonEncode({
+                'call_id': callId!,
+                'party_id': _partyId!,
+                'version': '1',
+                'brisk_dual_video': true,
+                if (screenSharing && _screenStream != null) 'screen_stream_id': _screenStream!.id,
+                'description': {'type': 'answer', 'sdp': answer.sdp ?? ''},
+                if (meta.isNotEmpty) 'sdp_stream_metadata': meta,
+              }),
+            );
+            _log('handled m.call.negotiate offer -> sent answer');
+          } else if (descType == 'answer') {
+            if (pc.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+              await pc.setRemoteDescription(RTCSessionDescription(descSdp, 'answer'));
+              _remoteDescSet = true;
+              await _drainRemoteCandidates();
+              _log('handled m.call.negotiate answer');
+            }
+          }
+        } catch (e) {
+          _log('m.call.negotiate ERR: $e');
+        }
+
       case 'm.call.reaction':
         if (evCallId != callId) return;
         if (ev.partyId != null && ev.partyId == _partyId) return;
@@ -1248,9 +1730,21 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         }
 
       case 'm.call.hangup':
+        if (evCallId == callId) {
+          final outcome = _callWasConnected
+              ? CallOutcome.answered
+              : (_callDirection == CallDirection.incoming
+                  ? CallOutcome.missed
+                  : CallOutcome.declined);
+          await _cleanup(CallPhase.idle, recordOutcome: outcome);
+        }
+
       case 'm.call.reject':
         if (evCallId == callId) {
-          await _cleanup(CallPhase.idle);
+          await _cleanup(
+            CallPhase.idle,
+            recordOutcome: _callWasConnected ? CallOutcome.answered : CallOutcome.declined,
+          );
         }
     }
   }
@@ -1346,7 +1840,42 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _cleanup(CallPhase nextPhase, {String? error, bool notify = true}) async {
+  void _recordCallIfNeeded(CallOutcome outcome) {
+    final cid = callId;
+    final rid = roomId;
+    if (cid == null || rid == null || cid.isEmpty) return;
+    if (!_recordedCallIds.add(cid)) return;
+
+    final entry = CallHistoryEntry(
+      id: cid,
+      roomId: rid,
+      peerName: peerName ?? _peerUserId ?? rid,
+      peerUserId: _peerUserId ?? peerName ?? '',
+      isVideo: isVideo,
+      direction: _callDirection,
+      outcome: outcome,
+      timestampMs: _callStartTs ?? DateTime.now().millisecondsSinceEpoch,
+      durationSeconds: _callWasConnected ? elapsed.inSeconds : 0,
+    );
+    onCallRecorded?.call(entry);
+  }
+
+  Future<void> _cleanup(
+    CallPhase nextPhase, {
+    String? error,
+    bool notify = true,
+    CallOutcome? recordOutcome,
+  }) async {
+    if (phase != CallPhase.idle && callId != null && roomId != null) {
+      final resolvedOutcome = recordOutcome ??
+          (_callWasConnected
+              ? CallOutcome.answered
+              : (_callDirection == CallDirection.outgoing
+                  ? CallOutcome.cancelled
+                  : CallOutcome.missed));
+      _recordCallIfNeeded(resolvedOutcome);
+    }
+
     _callTimer?.cancel();
     _callTimer = null;
     _statsTimer?.cancel();
@@ -1358,12 +1887,15 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(soundService.stopCallAudio());
 
     await miniWindowService.hideMiniWindow();
+    await _stopAndroidScreenShareService();
 
     for (final t in _screenStream?.getTracks() ?? const <MediaStreamTrack>[]) {
       await t.stop();
     }
     await _screenStream?.dispose();
     _screenStream = null;
+    _screenSender = null;
+    _screenShareReplacedTrack = false;
 
     for (final t in _localStream?.getTracks() ?? const <MediaStreamTrack>[]) {
       await t.stop();
@@ -1372,6 +1904,12 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     _localStream = null;
     await _remoteStream?.dispose();
     _remoteStream = null;
+    _remoteScreenStream = null;
+    _remoteVideoStreams.clear();
+    _remoteScreenStreamId = null;
+    _remoteScreenTrackId = null;
+    _peerSupportsDualVideo = false;
+    _negotiating = false;
 
     await _pc?.close();
     _pc = null;
@@ -1379,6 +1917,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     if (_renderersReady) {
       localRenderer.srcObject = null;
       remoteRenderer.srcObject = null;
+      screenRenderer.srcObject = null;
+      remoteScreenRenderer.srcObject = null;
     }
 
     _pendingOutgoingCandidates.clear();
@@ -1394,9 +1934,13 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     mediaStats = '';
 
     elapsed = Duration.zero;
+    _callWasConnected = false;
+    _callStartTs = null;
+    _peerUserId = null;
     networkQuality = NetworkQuality.unknown;
     screenSharing = false;
     remoteIsScreenSharing = false;
+    remoteHasSeparateScreenTrack = false;
     cameraEnabled = false;
     micMuted = false;
     remoteMuted = false;
@@ -1424,6 +1968,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     if (_renderersReady) {
       unawaited(localRenderer.dispose());
       unawaited(remoteRenderer.dispose());
+      unawaited(screenRenderer.dispose());
+      unawaited(remoteScreenRenderer.dispose());
     }
     super.dispose();
   }

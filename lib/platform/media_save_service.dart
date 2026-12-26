@@ -6,10 +6,14 @@ import 'package:flutter/services.dart';
 
 import '../ui/widgets/brisk_toast.dart';
 
-/// Saves media bytes either directly to `~/Downloads` or to a user-chosen path
-/// via the native OS Save dialog (`file_selector`).
+/// Saves media bytes either directly to `~/Downloads` (or scoped
+/// `MediaStore.Downloads` on Android) or to a user-chosen path via the native
+/// OS Save dialog (`file_selector`).
 class MediaSaveService {
   const MediaSaveService._();
+
+  static const MethodChannel _nativeChannel =
+      MethodChannel('io.github.mirhajian.brisk/native');
 
   static String _sanitizeFilename(String raw, {String fallbackExt = 'bin'}) {
     final trimmed = raw.trim();
@@ -72,6 +76,86 @@ class MediaSaveService {
     return sanitized;
   }
 
+  static String _guessMimeType(String filename) {
+    final dot = filename.lastIndexOf('.');
+    if (dot < 0 || dot == filename.length - 1) {
+      return 'application/octet-stream';
+    }
+    switch (filename.substring(dot + 1).toLowerCase()) {
+      case 'png':
+        return 'image/png';
+      case 'jpg':
+      case 'jpeg':
+        return 'image/jpeg';
+      case 'webp':
+        return 'image/webp';
+      case 'gif':
+        return 'image/gif';
+      case 'svg':
+        return 'image/svg+xml';
+      case 'heic':
+        return 'image/heic';
+      case 'heif':
+        return 'image/heif';
+      case 'bmp':
+        return 'image/bmp';
+      case 'mp4':
+        return 'video/mp4';
+      case 'webm':
+        return 'video/webm';
+      case 'mov':
+        return 'video/quicktime';
+      case 'mkv':
+        return 'video/x-matroska';
+      case 'mp3':
+        return 'audio/mpeg';
+      case 'm4a':
+        return 'audio/mp4';
+      case 'ogg':
+        return 'audio/ogg';
+      case 'opus':
+        return 'audio/opus';
+      case 'wav':
+        return 'audio/wav';
+      case 'flac':
+        return 'audio/flac';
+      case 'aac':
+        return 'audio/aac';
+      case 'pdf':
+        return 'application/pdf';
+      case 'txt':
+        return 'text/plain';
+      case 'json':
+        return 'application/json';
+      case 'csv':
+        return 'text/csv';
+      case 'xml':
+        return 'application/xml';
+      case 'zip':
+        return 'application/zip';
+      case 'gz':
+        return 'application/gzip';
+      case 'tar':
+        return 'application/x-tar';
+      case '7z':
+        return 'application/x-7z-compressed';
+      case 'doc':
+        return 'application/msword';
+      case 'docx':
+        return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      case 'xls':
+        return 'application/vnd.ms-excel';
+      case 'xlsx':
+        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      case 'ppt':
+        return 'application/vnd.ms-powerpoint';
+      case 'pptx':
+        return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+      default:
+        return 'application/octet-stream';
+    }
+  }
+
   static Directory? _downloadsDirectory() {
     final home = Platform.environment['HOME'];
     if (home != null && home.isNotEmpty) {
@@ -110,7 +194,8 @@ class MediaSaveService {
   }
 
   /// Writes [bytes] straight into the user's Downloads folder (falling back to
-  /// [saveAs] if the Downloads directory cannot be resolved).
+  /// [saveAs] if the Downloads directory cannot be resolved). On Android, uses
+  /// scoped `MediaStore.Downloads` via the native channel.
   static Future<String?> saveToDownloads(
     BuildContext context, {
     required Uint8List bytes,
@@ -118,6 +203,36 @@ class MediaSaveService {
     bool isRtl = false,
   }) async {
     final suggested = suggestFilename(filename, bytes);
+    if (Platform.isAndroid) {
+      try {
+        final saved = await _nativeChannel.invokeMethod<String>(
+          'saveBytesToDownloads',
+          {
+            'bytes': bytes,
+            'filename': suggested,
+            'mimeType': _guessMimeType(suggested),
+          },
+        );
+        if (saved != null && saved.isNotEmpty) {
+          if (context.mounted) {
+            final name = saved.startsWith('content://')
+                ? suggested
+                : (saved.contains('/') ? saved.split('/').last : saved);
+            _toast(
+              context,
+              isRtl
+                  ? 'در Downloads ذخیره شد: $name'
+                  : 'Saved to Downloads: $name',
+            );
+          }
+          return saved;
+        }
+      } catch (_) {
+        // Fall back cleanly if the native MediaStore handler is unavailable.
+      }
+      if (!context.mounted) return null;
+      return saveAs(context, bytes: bytes, filename: suggested, isRtl: isRtl);
+    }
     final dir = _downloadsDirectory();
     if (dir == null) {
       return saveAs(context, bytes: bytes, filename: suggested, isRtl: isRtl);
@@ -133,6 +248,9 @@ class MediaSaveService {
         );
       }
       return file.path;
+    } on FileSystemException {
+      if (!context.mounted) return null;
+      return saveAs(context, bytes: bytes, filename: suggested, isRtl: isRtl);
     } catch (e) {
       if (context.mounted) {
         _toast(

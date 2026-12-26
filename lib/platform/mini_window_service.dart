@@ -6,7 +6,8 @@ enum MiniWindowAction { toggleMute, toggleCamera, hangUp, returnToApp, toggleAlw
 /// Platform-agnostic interface for the floating mini call window.
 /// macOS uses a single-engine native Swift `NSPanel` (`canJoinAllSpaces`,
 /// `fullScreenAuxiliary`, corner snapping, remembered position, zero extra
-/// Flutter engine overhead).
+/// Flutter engine overhead). Android uses native system PiP plus a foreground
+/// call service over the same `io.github.mirhajian.brisk/mini_panel` channel.
 abstract class MiniWindowService {
   void setActionHandler(void Function(MiniWindowAction action) handler);
   Future<void> showMiniWindow({
@@ -32,7 +33,7 @@ class MethodChannelMiniWindowService implements MiniWindowService {
   void Function(MiniWindowAction action)? _handler;
 
   MethodChannelMiniWindowService() {
-    if (Platform.isMacOS) {
+    if (Platform.isMacOS || Platform.isAndroid) {
       _channel.setMethodCallHandler(_onNativeCall);
     }
   }
@@ -68,7 +69,7 @@ class MethodChannelMiniWindowService implements MiniWindowService {
     required bool cameraOn,
     required bool alwaysOnTop,
   }) async {
-    if (!Platform.isMacOS) return;
+    if (!(Platform.isMacOS || Platform.isAndroid)) return;
     await _channel.invokeMethod<void>('showMini', {
       'title': title,
       'subtitle': subtitle,
@@ -86,7 +87,7 @@ class MethodChannelMiniWindowService implements MiniWindowService {
     required bool cameraOn,
     required bool alwaysOnTop,
   }) async {
-    if (!Platform.isMacOS) return;
+    if (!(Platform.isMacOS || Platform.isAndroid)) return;
     await _channel.invokeMethod<void>('updateMini', {
       'title': title,
       'subtitle': subtitle,
@@ -98,13 +99,13 @@ class MethodChannelMiniWindowService implements MiniWindowService {
 
   @override
   Future<void> hideMiniWindow() async {
-    if (!Platform.isMacOS) return;
+    if (!(Platform.isMacOS || Platform.isAndroid)) return;
     await _channel.invokeMethod<void>('hideMini');
   }
 
   @override
   Future<void> setAlwaysOnTop(bool enabled) async {
-    if (!Platform.isMacOS) return;
+    if (!(Platform.isMacOS || Platform.isAndroid)) return;
     await _channel.invokeMethod<void>('setAlwaysOnTop', {'enabled': enabled});
   }
 }

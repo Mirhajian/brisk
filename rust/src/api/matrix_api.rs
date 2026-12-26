@@ -6,6 +6,8 @@ use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::authentication::SessionTokens;
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::SyncSettings;
+use matrix_sdk::encryption::recovery::RecoveryError;
+use matrix_sdk::encryption::secret_storage::{ImportError, SecretStorageError};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::client::account::register::v3::Request as RegistrationRequest;
@@ -142,6 +144,7 @@ pub struct EncryptionStatusDto {
     pub recovery_state: String,
     pub backup_state: String,
     pub is_cross_signing_ready: bool,
+    pub backup_exists_on_server: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -161,10 +164,26 @@ pub struct MatrixRtcDiscoveryDto {
 }
 
 fn build_http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .http1_only()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(60));
+
+    #[cfg(target_os = "android")]
+    let builder = {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls_config = rustls::ClientConfig::builder_with_provider(
+            std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()
+        .context("failed to configure TLS protocol versions")?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        builder.use_preconfigured_tls(tls_config)
+    };
+
+    builder
         .build()
         .context("failed to build HTTP/1.1 client")
 }
@@ -469,8 +488,12 @@ pub async fn start_sync(sink: StreamSink<String>) -> Result<()> {
                 client.remove_event_handler(presence_handle);
                 return Ok(());
             }
+            eprintln!(
+                "[BRISK_SYNC] rooms={} initial sync_once failed: {e}",
+                client.rooms().len()
+            );
             let _ = sink.add(format!("error:{e}"));
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
@@ -567,48 +590,62 @@ async fn resolve_last_preview(
     // Fetch a tiny backward slice so decrypted E2EE DMs always show their real last message.
     let mut opts = MessagesOptions::backward();
     opts.limit = UInt::from(8u32);
+    let mut saw_encrypted = false;
     if let Ok(resp) = room.messages(opts).await {
         for ev in resp.chunk {
             let Ok(deserialized) = ev.raw().deserialize() else {
                 continue;
             };
             let sync_ev: matrix_sdk::ruma::events::AnySyncTimelineEvent = deserialized.into();
-            let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(
-                AnySyncMessageLikeEvent::RoomMessage(msg),
-            ) = sync_ev
-            else {
+            let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(ml) = sync_ev else {
                 continue;
             };
-            let Some(orig) = msg.as_original() else {
-                continue;
-            };
-            if let Some(Relation::Replacement(_)) = &orig.content.relates_to {
-                continue;
-            }
-            let preview = format_preview_from_msgtype(&orig.content.msgtype);
-            if preview.is_empty() {
-                continue;
-            }
-            let ts: i64 = orig.origin_server_ts.0.into();
-            latest_ts = Some(latest_ts.map_or(ts, |old| old.max(ts)));
+            match ml {
+                AnySyncMessageLikeEvent::RoomMessage(msg) => {
+                    let Some(orig) = msg.as_original() else {
+                        continue;
+                    };
+                    if let Some(Relation::Replacement(_)) = &orig.content.relates_to {
+                        continue;
+                    }
+                    let preview = format_preview_from_msgtype(&orig.content.msgtype);
+                    if preview.is_empty() {
+                        continue;
+                    }
+                    let ts: i64 = orig.origin_server_ts.0.into();
+                    latest_ts = Some(latest_ts.map_or(ts, |old| old.max(ts)));
 
-            let formatted = if !is_direct {
-                let sender_id = orig.sender.to_string();
-                if sender_id == my_user_id {
-                    format!("You: {preview}")
-                } else {
-                    let short = sender_id
-                        .split(':')
-                        .next()
-                        .unwrap_or(&sender_id)
-                        .trim_start_matches('@');
-                    format!("{short}: {preview}")
+                    let formatted = if !is_direct {
+                        let sender_id = orig.sender.to_string();
+                        if sender_id == my_user_id {
+                            format!("You: {preview}")
+                        } else {
+                            let short = sender_id
+                                .split(':')
+                                .next()
+                                .unwrap_or(&sender_id)
+                                .trim_start_matches('@');
+                            format!("{short}: {preview}")
+                        }
+                    } else {
+                        preview
+                    };
+                    return (formatted, latest_ts);
                 }
-            } else {
-                preview
-            };
-            return (formatted, latest_ts);
+                AnySyncMessageLikeEvent::RoomEncrypted(enc) => {
+                    if let Some(orig) = enc.as_original() {
+                        let ts: i64 = orig.origin_server_ts.0.into();
+                        latest_ts = Some(latest_ts.map_or(ts, |old| old.max(ts)));
+                        saw_encrypted = true;
+                    }
+                }
+                _ => {}
+            }
         }
+    }
+
+    if saw_encrypted {
+        return ("🔒 Encrypted message".to_string(), latest_ts);
     }
 
     (String::new(), latest_ts)
@@ -848,128 +885,247 @@ pub async fn load_messages(room_id: String, limit: u32) -> Result<Vec<ChatMessag
         .ok_or_else(|| anyhow!("room not found: {owned_id}"))?;
     let my_user_id = client.user_id().map(|u| u.to_string()).unwrap_or_default();
 
-    let mut last_err = None;
-    let mut fetched = None;
-    for attempt in 0..2 {
-        let mut options = MessagesOptions::backward();
-        options.limit = UInt::from(limit.max(1).min(500));
-        match room.messages(options).await {
-            Ok(resp) => {
-                fetched = Some(resp);
-                break;
-            }
-            Err(e) => {
-                last_err = Some(e);
-                if attempt == 0 {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                }
-            }
-        }
-    }
-    let response = fetched.ok_or_else(|| {
-        anyhow::Error::new(last_err.unwrap()).context("failed to load room messages")
-    })?;
+    let target_limit = limit.max(1).min(500) as usize;
+    const MAX_PAGES: usize = 4;
 
     let mut msgs: Vec<ChatMessageDto> = Vec::new();
-    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    let mut seen_event_ids: HashSet<String> = HashSet::new();
     let mut reactions_map: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
-    let mut edits_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut edits_map: HashMap<String, (i64, String)> = HashMap::new();
+    let mut tried_key_backup = false;
 
-    for event in response.chunk.into_iter().rev() {
-        let Ok(deserialized) = event.raw().deserialize() else {
-            continue;
-        };
-        let sync_ev: matrix_sdk::ruma::events::AnySyncTimelineEvent = deserialized.into();
-        let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(ml) = sync_ev else {
-            continue;
-        };
+    loop {
+        let mut next_from: Option<String> = None;
+        let mut saw_encrypted = false;
 
-        match ml {
-            AnySyncMessageLikeEvent::RoomMessage(msg) => {
-                let Some(orig) = msg.as_original() else {
-                    continue;
-                };
-                let mut reply_to: Option<String> = None;
-
-                if let Some(rel) = &orig.content.relates_to {
-                    match rel {
-                        Relation::Replacement(rep) => {
-                            let (new_body, _, _, _, _) = extract_msg_fields(&rep.new_content.msgtype);
-                            edits_map.insert(rep.event_id.to_string(), (new_body, None));
-                            continue;
+        for page in 0..MAX_PAGES {
+            let mut last_err = None;
+            let mut fetched = None;
+            for attempt in 0..2 {
+                let mut options = MessagesOptions::backward();
+                options.limit = UInt::from(target_limit as u32);
+                options.from = next_from.clone();
+                match room.messages(options).await {
+                    Ok(resp) => {
+                        fetched = Some(resp);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        if attempt == 0 {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
                         }
-                        Relation::Reply(reply) => {
-                            reply_to = Some(reply.in_reply_to.event_id.to_string());
-                        }
-                        _ => {}
                     }
                 }
-
-                let (body, is_notice, media_kind, media_filename, media_source_json) =
-                    extract_msg_fields(&orig.content.msgtype);
-                let (forwarded_from_sender, forwarded_from_room) =
-                    serde_json::from_str::<serde_json::Value>(event.raw().json().get())
-                        .ok()
-                        .and_then(|val| {
-                            let fwd = val.get("content")?.get("io.github.mirhajian.brisk.forwarded")?;
-                            let sender = fwd
-                                .get("from_sender")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
-                            let room_name = fwd
-                                .get("from_room")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
-                            Some((sender, room_name))
-                        })
-                        .unwrap_or((None, None));
-                let sender_id = orig.sender.to_string();
-                let sender_name = sender_id
-                    .split(':')
-                    .next()
-                    .unwrap_or(&sender_id)
-                    .trim_start_matches('@')
-                    .to_string();
-                let ev_id = orig.event_id.to_string();
-                index_by_id.insert(ev_id.clone(), msgs.len());
-                msgs.push(ChatMessageDto {
-                    id: ev_id,
-                    room_id: room_id.clone(),
-                    is_own: sender_id == my_user_id,
-                    is_read_by_other: false,
-                    sender_id,
-                    sender_name,
-                    body,
-                    timestamp_ms: orig.origin_server_ts.0.into(),
-                    is_notice,
-                    is_edited: false,
-                    reply_to_event_id: reply_to,
-                    media_kind,
-                    media_filename,
-                    media_source_json,
-                    reactions: Vec::new(),
-                    forwarded_from_sender,
-                    forwarded_from_room,
-                });
             }
-            AnySyncMessageLikeEvent::Reaction(react) => {
-                let Some(orig) = react.as_original() else {
+            let Some(response) = fetched else {
+                if page == 0 && !tried_key_backup {
+                    return Err(
+                        anyhow::Error::new(last_err.unwrap()).context("failed to load room messages")
+                    );
+                }
+                break;
+            };
+
+            if response.chunk.is_empty() {
+                break;
+            }
+
+            for event in response.chunk {
+                let Ok(deserialized) = event.raw().deserialize() else {
                     continue;
                 };
-                let target_id = orig.content.relates_to.event_id.to_string();
-                let key = orig.content.relates_to.key.clone();
-                reactions_map
-                    .entry(target_id)
-                    .or_default()
-                    .entry(key)
-                    .or_default()
-                    .insert(orig.sender.to_string());
+                let sync_ev: matrix_sdk::ruma::events::AnySyncTimelineEvent = deserialized.into();
+                let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(ml) = sync_ev else {
+                    continue;
+                };
+
+                match ml {
+                    AnySyncMessageLikeEvent::RoomMessage(msg) => {
+                        let Some(orig) = msg.as_original() else {
+                            continue;
+                        };
+                        let mut reply_to: Option<String> = None;
+
+                        if let Some(rel) = &orig.content.relates_to {
+                            match rel {
+                                Relation::Replacement(rep) => {
+                                    let (new_body, _, _, _, _) =
+                                        extract_msg_fields(&rep.new_content.msgtype);
+                                    let edit_ts: i64 = orig.origin_server_ts.0.into();
+                                    let target = rep.event_id.to_string();
+                                    edits_map
+                                        .entry(target)
+                                        .and_modify(|(existing_ts, existing_body)| {
+                                            if edit_ts >= *existing_ts {
+                                                *existing_ts = edit_ts;
+                                                *existing_body = new_body.clone();
+                                            }
+                                        })
+                                        .or_insert((edit_ts, new_body));
+                                    continue;
+                                }
+                                Relation::Reply(reply) => {
+                                    reply_to = Some(reply.in_reply_to.event_id.to_string());
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        let ev_id = orig.event_id.to_string();
+                        if !seen_event_ids.insert(ev_id.clone()) {
+                            continue;
+                        }
+
+                        let (body, is_notice, media_kind, media_filename, media_source_json) =
+                            extract_msg_fields(&orig.content.msgtype);
+                        let (forwarded_from_sender, forwarded_from_room) =
+                            serde_json::from_str::<serde_json::Value>(event.raw().json().get())
+                                .ok()
+                                .and_then(|val| {
+                                    let fwd = val.get("content")?.get("io.github.mirhajian.brisk.forwarded")?;
+                                    let sender = fwd
+                                        .get("from_sender")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string());
+                                    let room_name = fwd
+                                        .get("from_room")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string());
+                                    Some((sender, room_name))
+                                })
+                                .unwrap_or((None, None));
+                        let sender_id = orig.sender.to_string();
+                        let sender_name = sender_id
+                            .split(':')
+                            .next()
+                            .unwrap_or(&sender_id)
+                            .trim_start_matches('@')
+                            .to_string();
+                        msgs.push(ChatMessageDto {
+                            id: ev_id,
+                            room_id: room_id.clone(),
+                            is_own: sender_id == my_user_id,
+                            is_read_by_other: false,
+                            sender_id,
+                            sender_name,
+                            body,
+                            timestamp_ms: orig.origin_server_ts.0.into(),
+                            is_notice,
+                            is_edited: false,
+                            reply_to_event_id: reply_to,
+                            media_kind,
+                            media_filename,
+                            media_source_json,
+                            reactions: Vec::new(),
+                            forwarded_from_sender,
+                            forwarded_from_room,
+                        });
+                    }
+                    AnySyncMessageLikeEvent::RoomEncrypted(enc) => {
+                        let Some(orig) = enc.as_original() else {
+                            continue;
+                        };
+                        saw_encrypted = true;
+                        let ev_id = orig.event_id.to_string();
+                        if !seen_event_ids.insert(ev_id.clone()) {
+                            continue;
+                        }
+                        let sender_id = orig.sender.to_string();
+                        let sender_name = sender_id
+                            .split(':')
+                            .next()
+                            .unwrap_or(&sender_id)
+                            .trim_start_matches('@')
+                            .to_string();
+                        msgs.push(ChatMessageDto {
+                            id: ev_id,
+                            room_id: room_id.clone(),
+                            is_own: sender_id == my_user_id,
+                            is_read_by_other: false,
+                            sender_id,
+                            sender_name,
+                            body: "Encrypted message (key unavailable on this device)".to_string(),
+                            timestamp_ms: orig.origin_server_ts.0.into(),
+                            is_notice: true,
+                            is_edited: false,
+                            reply_to_event_id: None,
+                            media_kind: None,
+                            media_filename: None,
+                            media_source_json: None,
+                            reactions: Vec::new(),
+                            forwarded_from_sender: None,
+                            forwarded_from_room: None,
+                        });
+                    }
+                    AnySyncMessageLikeEvent::Reaction(react) => {
+                        let Some(orig) = react.as_original() else {
+                            continue;
+                        };
+                        let target_id = orig.content.relates_to.event_id.to_string();
+                        let key = orig.content.relates_to.key.clone();
+                        reactions_map
+                            .entry(target_id)
+                            .or_default()
+                            .entry(key)
+                            .or_default()
+                            .insert(orig.sender.to_string());
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
+
+            if msgs.len() >= target_limit {
+                break;
+            }
+            match response.end {
+                Some(token) if !token.is_empty() && next_from.as_deref() != Some(token.as_str()) => {
+                    next_from = Some(token);
+                }
+                _ => break,
+            }
         }
+
+        if saw_encrypted
+            && !tried_key_backup
+            && client.encryption().backups().are_enabled().await
+        {
+            tried_key_backup = true;
+            if client
+                .encryption()
+                .backups()
+                .download_room_keys_for_room(&owned_id)
+                .await
+                .is_ok()
+            {
+                msgs.clear();
+                seen_event_ids.clear();
+                reactions_map.clear();
+                edits_map.clear();
+                continue;
+            }
+        }
+
+        break;
     }
 
-    for (target_id, (new_body, _)) in edits_map {
+    msgs.sort_by(|a, b| {
+        a.timestamp_ms
+            .cmp(&b.timestamp_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if msgs.len() > target_limit {
+        let excess = msgs.len() - target_limit;
+        msgs.drain(0..excess);
+    }
+
+    let index_by_id: HashMap<String, usize> = msgs
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| (m.id.clone(), idx))
+        .collect();
+
+    for (target_id, (_, new_body)) in edits_map {
         if let Some(&idx) = index_by_id.get(&target_id) {
             msgs[idx].body = new_body;
             msgs[idx].is_edited = true;
@@ -1204,7 +1360,7 @@ pub async fn send_file_attachment(
         .ok_or_else(|| anyhow!("room not found: {room_id}"))?;
 
     let data = std::fs::read(&file_path).context("failed to read selected file")?;
-    // Enforce 50 MB upload limit client-side for immediate feedback.
+    // Enforce example.com 50 MB server limit client-side for immediate feedback.
     if data.len() > 50_000_000 {
         return Err(anyhow!("File exceeds server upload limit of 50 MB"));
     }
@@ -1299,6 +1455,12 @@ pub async fn get_encryption_status() -> Result<EncryptionStatusDto> {
     let recovery_state = format!("{:?}", client.encryption().recovery().state());
     let backup_state = format!("{:?}", client.encryption().backups().state());
     let is_cross_signing_ready = client.encryption().cross_signing_status().await.is_some();
+    let backup_exists_on_server = client
+        .encryption()
+        .backups()
+        .fetch_exists_on_server()
+        .await
+        .unwrap_or(false);
 
     Ok(EncryptionStatusDto {
         user_id,
@@ -1306,7 +1468,203 @@ pub async fn get_encryption_status() -> Result<EncryptionStatusDto> {
         recovery_state,
         backup_state,
         is_cross_signing_ready,
+        backup_exists_on_server,
     })
+}
+
+const BACKUP_EXISTS_ERROR: &str = "BACKUP_EXISTS_ON_SERVER: A key backup already exists on this account (e.g. from Element or another device). Use 'Restore with Recovery Key' with your existing recovery key, or use Export / Import Room Keys.";
+
+fn format_recovery_error(err: &RecoveryError) -> anyhow::Error {
+    let details = format!("{err:#}");
+    match err {
+        RecoveryError::BackupExistsOnServer => anyhow!(BACKUP_EXISTS_ERROR),
+        RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { key_id: None }) => {
+            anyhow!(
+                "NO_SECRET_STORAGE: No recovery key/secret storage is set up on the server for this account yet. Enable Key Backup from your trusted device first, or use Export / Import Room Keys."
+            )
+        }
+        RecoveryError::SecretStorage(SecretStorageError::MissingKeyInfo { key_id: Some(id) }) => {
+            anyhow!(
+                "MISSING_SECRET_STORAGE_KEY: Secret storage references key '{id}', but its key info event is missing on the server. Enable/reset Key Backup from your trusted device first, or use Export / Import Room Keys. Details: {details}"
+            )
+        }
+        RecoveryError::SecretStorage(
+            SecretStorageError::SecretStorageKey(_) | SecretStorageError::Decryption(_),
+        ) => anyhow!(
+            "INVALID_RECOVERY_KEY: That recovery key or passphrase didn't match this account's encrypted backup. Check for typos or try your Element passphrase/security key. Details: {details}"
+        ),
+        RecoveryError::SecretStorage(SecretStorageError::InconsistentBackupDecryptionKey) => {
+            anyhow!(
+                "INCONSISTENT_BACKUP_KEY: Your recovery key unlocked secret storage, but the stored key backup decryption key does not match the latest backup version on the server. Your server backup was NOT modified or deleted. Use Export / Import Room Keys from a trusted device if needed. Details: {details}"
+            )
+        }
+        RecoveryError::SecretStorage(SecretStorageError::MissingOrInvalidBackupDecryptionKey) => {
+            anyhow!(
+                "MISSING_BACKUP_KEY: Your recovery key unlocked secret storage, but the key backup decryption key is missing or unreadable in secret storage. Your server backup was NOT modified or deleted. Use Export / Import Room Keys from a trusted device if needed. Details: {details}"
+            )
+        }
+        RecoveryError::SecretStorage(SecretStorageError::ImportError {
+            name,
+            error: ImportError::Decryption(_),
+        }) => anyhow!(
+            "INVALID_RECOVERY_KEY: That recovery key or passphrase didn't match the encrypted secret '{name}' in this account's backup. Check for typos or try your Element passphrase/security key. Details: {details}"
+        ),
+        RecoveryError::SecretStorage(SecretStorageError::ImportError { name, .. }) => anyhow!(
+            "SECRET_IMPORT_FAILED: Failed to import encrypted secret '{name}': {details}"
+        ),
+        RecoveryError::SecretStorage(SecretStorageError::Json(_)) => anyhow!(
+            "NO_SECRET_STORAGE: Secret storage metadata on the server is empty, disabled, or invalid (this can happen if recovery was previously disabled). Enable Key Backup from your trusted device first, or use Export / Import Room Keys. Details: {details}"
+        ),
+        other => anyhow!("Failed to recover encryption keys: {other:#}"),
+    }
+}
+
+pub async fn enable_key_backup(passphrase: Option<String>) -> Result<String> {
+    let (client, _) = engine::current_client()?;
+    let backups = client.encryption().backups();
+    let secret_storage = client.encryption().secret_storage();
+
+    let local_backups_enabled = backups.are_enabled().await;
+    let backup_exists_on_server = backups
+        .fetch_exists_on_server()
+        .await
+        .map_err(|err| anyhow!("Failed to check existing key backup on server: {err:#}"))?;
+    let secret_storage_enabled = secret_storage
+        .is_enabled()
+        .await
+        .map_err(|err| anyhow!("Failed to check secret storage status on server: {err:#}"))?;
+
+    if backup_exists_on_server && !local_backups_enabled {
+        return Err(anyhow!(BACKUP_EXISTS_ERROR));
+    }
+
+    let recovery = client.encryption().recovery();
+    let clean_passphrase = passphrase
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+
+    let recovery_key = match clean_passphrase.as_deref() {
+        Some(pass) => recovery.enable().with_passphrase(pass).await,
+        None => recovery.enable().await,
+    }
+    .map_err(|err| match err {
+        RecoveryError::BackupExistsOnServer => anyhow!(BACKUP_EXISTS_ERROR),
+        other if secret_storage_enabled && !local_backups_enabled => anyhow!(
+            "Failed to enable key backup (secret storage was already enabled on this account): {other:#}"
+        ),
+        other => anyhow!("Failed to enable key backup: {other:#}"),
+    })?;
+
+    // `recovery.enable()` and `wait_for_steady_state()` both trigger backup
+    // upload internally; bound the wait so a slow upload never fails creation.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(15),
+        backups.wait_for_steady_state(),
+    )
+    .await;
+
+    Ok(recovery_key)
+}
+
+pub async fn restore_key_backup(recovery_key: String) -> Result<bool> {
+    let (client, _) = engine::current_client()?;
+    let trimmed = recovery_key.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(anyhow!("Recovery key cannot be empty"));
+    }
+    let compact: String = trimmed.split_whitespace().collect();
+
+    let recovery = client.encryption().recovery();
+    if let Err(err) = recovery.recover(&trimmed).await {
+        let is_decode_or_mac = matches!(
+            &err,
+            RecoveryError::SecretStorage(
+                SecretStorageError::SecretStorageKey(_) | SecretStorageError::Decryption(_)
+            )
+        );
+        if is_decode_or_mac && !compact.is_empty() && compact != trimmed {
+            if let Err(compact_err) = recovery.recover(&compact).await {
+                return Err(format_recovery_error(&compact_err));
+            }
+        } else {
+            return Err(format_recovery_error(&err));
+        }
+    }
+
+    let backups = client.encryption().backups();
+    let backups_enabled = backups.are_enabled().await;
+    let backup_exists_on_server = backups.fetch_exists_on_server().await.unwrap_or(false);
+    if backups_enabled {
+        for room in client.joined_rooms() {
+            let is_encrypted = room
+                .latest_encryption_state()
+                .await
+                .map(|s| s.is_encrypted())
+                .unwrap_or(false);
+            if is_encrypted {
+                let _ = backups.download_room_keys_for_room(room.room_id()).await;
+            }
+        }
+        Ok(true)
+    } else if backup_exists_on_server {
+        Err(anyhow!(
+            "BACKUP_KEY_NOT_LOADED: Your recovery key unlocked secret storage, but the server-side key backup could not be activated on this device (the backup decryption key may be missing or stored separately). Your server backup was NOT modified or deleted. Use Export / Import Room Keys if older messages remain undecrypted."
+        ))
+    } else {
+        Ok(false)
+    }
+}
+
+pub async fn export_room_keys(path: String, passphrase: String) -> Result<()> {
+    let (client, _) = engine::current_client()?;
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        return Err(anyhow!("Export path cannot be empty"));
+    }
+    if passphrase.is_empty() {
+        return Err(anyhow!("Passphrase cannot be empty"));
+    }
+
+    client
+        .encryption()
+        .export_room_keys(std::path::PathBuf::from(trimmed_path), &passphrase, |_| true)
+        .await
+        .map_err(|err| anyhow!("Failed to export room keys: {err:#}"))?;
+    Ok(())
+}
+
+pub async fn import_room_keys(path: String, passphrase: String) -> Result<u64> {
+    let (client, _) = engine::current_client()?;
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        return Err(anyhow!("Import path cannot be empty"));
+    }
+    if passphrase.is_empty() {
+        return Err(anyhow!("Passphrase cannot be empty"));
+    }
+
+    let result = client
+        .encryption()
+        .import_room_keys(std::path::PathBuf::from(trimmed_path), &passphrase)
+        .await
+        .map_err(|err| anyhow!("Failed to import room keys: {err:#}"))?;
+    Ok(result.imported_count as u64)
+}
+
+pub async fn download_room_keys(room_id: String) -> Result<()> {
+    let (client, _) = engine::current_client()?;
+    let owned_id: OwnedRoomId = room_id
+        .parse()
+        .map_err(|err| anyhow!("Invalid room_id: {err:#}"))?;
+    if client.encryption().backups().are_enabled().await {
+        client
+            .encryption()
+            .backups()
+            .download_room_keys_for_room(&owned_id)
+            .await
+            .map_err(|err| anyhow!("Failed to download room keys: {err:#}"))?;
+    }
+    Ok(())
 }
 
 pub async fn fetch_turn_server() -> Result<TurnServerDto> {
