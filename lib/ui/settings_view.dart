@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -10,6 +11,7 @@ import '../core/localization.dart';
 import '../core/theme.dart';
 import '../core/wallpapers.dart';
 import '../platform/sound_service.dart';
+import '../services/app_lock_service.dart';
 import '../services/devices_service.dart';
 import '../services/group_call_layout.dart';
 import '../services/matrix_service.dart';
@@ -3270,8 +3272,13 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     final c = widget.controller;
     final session = c.session;
     final serverUrl = session?.homeserverUrl ?? c.defaultHomeserverUrl;
-    final serverName = session?.serverName ?? Uri.tryParse(serverUrl)?.host ?? 'example.com';
+    final parsedHost = Uri.tryParse(serverUrl)?.host;
+    final serverName = session?.serverName ??
+        (parsedHost != null && parsedHost.isNotEmpty ? parsedHost : null);
     final primaryText = isDark ? Colors.white : const Color(0xFF1A1F24);
+    final bodyText = isDark ? const Color(0xFFC9D1D9) : const Color(0xFF3E4852);
+    final subtleBorder =
+        isDark ? const Color(0x1EFFFFFF) : const Color(0x140F172A);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3287,17 +3294,39 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 height: 56,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      p.accent,
-                      Color.lerp(p.accent, const Color(0xFF0F2942), 0.42)!,
-                    ],
+                  border: Border.all(color: subtleBorder),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(13),
+                  child: Image.asset(
+                    'assets/logo/brisk_logo.png',
+                    width: 56,
+                    height: 56,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            p.accent,
+                            Color.lerp(
+                              p.accent,
+                              const Color(0xFF0F2942),
+                              0.42,
+                            )!,
+                          ],
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.bolt_rounded,
+                        color: Colors.white,
+                        size: 30,
+                      ),
+                    ),
                   ),
                 ),
-                alignment: Alignment.center,
-                child: const Icon(Icons.bolt_rounded, color: Colors.white, size: 30),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -3313,20 +3342,49 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                         letterSpacing: -0.3,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
-                      s.tagline,
+                      s.isRtl
+                          ? 'پیام‌رسانی سریع و خصوصی و تماس‌های شفاف.'
+                          : 'Fast, private messaging and crystal-clear calls.',
                       style: TextStyle(fontSize: 12.5, color: p.mutedText),
                     ),
                   ],
                 ),
               ),
-              _ValuePill(text: 'v1.0.0+1', palette: p),
+              const SizedBox(width: 10),
+              _ValuePill(text: 'v1.1.1+3', palette: p),
             ],
           ),
         ),
         const SizedBox(height: 18),
-        _SectionHeader(title: s.isRtl ? 'معماری و مشخصات' : 'ARCHITECTURE & SERVER', palette: p, isRtl: s.isRtl),
+        _SectionHeader(
+          title: s.isRtl ? 'درباره بریسک' : 'ABOUT',
+          palette: p,
+          isRtl: s.isRtl,
+        ),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          palette: p,
+          isDark: isDark,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          child: Text(
+            s.isRtl
+                ? 'بریسک برای پیام‌رسانی روزمره آرام و پاسخ‌گو، تماس‌های صوتی و تصویری باکیفیت همراه با اشتراک‌گذاری صفحه، و جابه‌جایی روان بین چند حساب ساخته شده است — و همه با رمزگذاری سرتاسری محافظت می‌شوند.'
+                : 'Brisk is built for quiet, responsive everyday messaging, crisp voice and video calls with screen sharing, and seamless switching across multiple accounts — all protected by end-to-end encryption.',
+            style: TextStyle(
+              fontSize: 13.2,
+              height: 1.55,
+              color: bodyText,
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        _SectionHeader(
+          title: s.isRtl ? 'ویژگی‌ها' : 'HIGHLIGHTS',
+          palette: p,
+          isRtl: s.isRtl,
+        ),
         const SizedBox(height: 8),
         _SettingsCard(
           palette: p,
@@ -3334,33 +3392,47 @@ class _SettingsDialogState extends State<_SettingsDialog> {
           child: Column(
             children: [
               _InfoTile(
-                icon: Icons.layers_outlined,
-                label: s.isRtl ? 'معماری' : 'Stack',
-                value: 'Flutter + matrix-sdk Rust + WebRTC',
+                icon: Icons.lock_outline_rounded,
+                label: s.isRtl ? 'حریم خصوصی' : 'Privacy',
+                value: s.isRtl ? 'رمزگذاری سرتاسری' : 'End-to-end encrypted',
                 palette: p,
                 isDark: isDark,
-                ltrValue: true,
               ),
               _SettingsDivider(isDark: isDark),
               _InfoTile(
-                icon: Icons.dns_outlined,
-                label: s.isRtl ? 'سرور' : 'Homeserver',
-                value: serverName,
+                icon: Icons.call_outlined,
+                label: s.isRtl ? 'تماس‌ها' : 'Calls',
+                value: s.isRtl
+                    ? 'صوتی، تصویری و اشتراک صفحه'
+                    : 'Voice, video & screen sharing',
                 palette: p,
                 isDark: isDark,
-                ltrValue: true,
               ),
               _SettingsDivider(isDark: isDark),
               _InfoTile(
-                icon: Icons.link_rounded,
-                label: s.homeserverLabel,
-                value: serverUrl,
+                icon: Icons.language_rounded,
+                label: s.isRtl ? 'زبان‌ها' : 'Languages',
+                value: s.isRtl
+                    ? 'انگلیسی و فارسی (راست‌به‌چپ)'
+                    : 'English & Persian (RTL)',
                 palette: p,
                 isDark: isDark,
-                monospace: true,
-                ltrValue: true,
-                onCopy: () => _copyText(serverUrl, s.homeserverLabel),
               ),
+              if (serverName != null) ...[
+                _SettingsDivider(isDark: isDark),
+                _InfoTile(
+                  icon: Icons.dns_outlined,
+                  label: s.isRtl ? 'سرور متصل' : 'Connected server',
+                  value: serverName,
+                  palette: p,
+                  isDark: isDark,
+                  ltrValue: true,
+                  onCopy: () => _copyText(
+                    serverName,
+                    s.isRtl ? 'سرور متصل' : 'Connected server',
+                  ),
+                ),
+              ],
               _SettingsDivider(isDark: isDark),
               _InfoTile(
                 icon: Icons.sync_rounded,
@@ -6207,7 +6279,6 @@ class _LastSeenAndProfileCard extends StatelessWidget {
     );
   }
 }
-
 class _ProfileFormValueRow extends StatelessWidget {
   const _ProfileFormValueRow({
     required this.label,
@@ -6286,6 +6357,35 @@ class _AppLockSettingsCard extends StatelessWidget {
   final bool isDark;
   final AppStrings strings;
   final void Function(String message, {IconData icon}) onShowSnack;
+
+  bool get _isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  Future<void> _showMobilePinSetupSheet(
+    BuildContext context, {
+    required bool isChange,
+  }) async {
+    final s = strings;
+    final initialLen =
+        controller.appLockService.passcodeLength == 6 ? 6 : 4;
+    final result = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _MobilePinSetupSheet(
+        palette: palette,
+        isDark: isDark,
+        strings: s,
+        isChange: isChange,
+        initialLength: initialLen,
+      ),
+    );
+    if (result == null || !AppLockService.isValidPin(result)) return;
+    await controller.appLockService.setPasscode(result);
+    onShowSnack(
+      s.isRtl ? 'پین ذخیره شد' : 'PIN saved',
+      icon: Icons.lock_rounded,
+    );
+  }
 
   Future<void> _showSetPasscodeDialog(BuildContext context, {required bool isChange}) async {
     final p = palette;
@@ -6376,8 +6476,12 @@ class _AppLockSettingsCard extends StatelessWidget {
     final p = palette;
     final s = strings;
     final lock = controller.appLockService;
+    final isMobile = _isMobile;
     final isAndroid = !kIsWeb && Platform.isAndroid;
-    final storageLabel = isAndroid ? 'Android Keystore' : 'macOS Keychain';
+    final isIos = !kIsWeb && Platform.isIOS;
+    final storageLabel = isAndroid
+        ? 'Android Keystore'
+        : (isIos ? 'iOS Keychain' : 'macOS Keychain');
 
     return ListenableBuilder(
       listenable: lock,
@@ -6394,7 +6498,9 @@ class _AppLockSettingsCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _SectionHeader(
-              title: s.isRtl ? 'قفل برنامه و اثر انگشت' : 'APP LOCK & PASSCODE',
+              title: isMobile
+                  ? (s.isRtl ? 'قفل پین و اثر انگشت' : 'PIN LOCK & BIOMETRICS')
+                  : (s.isRtl ? 'قفل برنامه و اثر انگشت' : 'APP LOCK & PASSCODE'),
               palette: p,
               isRtl: s.isRtl,
             ),
@@ -6414,15 +6520,23 @@ class _AppLockSettingsCard extends StatelessWidget {
                         isDark: isDark,
                       );
                       final titleWidget = Text(
-                        lock.isEnabled
-                            ? (s.isRtl ? 'قفل برنامه فعال است' : 'Passcode lock enabled')
-                            : (s.isRtl ? 'قفل برنامه غیرفعال است' : 'Passcode lock disabled'),
+                        isMobile
+                            ? (lock.isEnabled
+                                ? (s.isRtl ? 'قفل پین فعال است' : 'PIN lock enabled')
+                                : (s.isRtl ? 'قفل پین غیرفعال است' : 'PIN lock disabled'))
+                            : (lock.isEnabled
+                                ? (s.isRtl ? 'قفل برنامه فعال است' : 'Passcode lock enabled')
+                                : (s.isRtl ? 'قفل برنامه غیرفعال است' : 'Passcode lock disabled')),
                         style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                       );
                       final subtitleWidget = Text(
-                        s.isRtl
-                            ? 'پین/رمز عبور امن در $storageLabel ذخیره می‌شود'
-                            : 'Stored securely in $storageLabel',
+                        isMobile
+                            ? (s.isRtl
+                                ? 'پین عددی امن در $storageLabel ذخیره می‌شود'
+                                : 'Numeric PIN stored securely in $storageLabel')
+                            : (s.isRtl
+                                ? 'پین/رمز عبور امن در $storageLabel ذخیره می‌شود'
+                                : 'Stored securely in $storageLabel'),
                         style: TextStyle(fontSize: 11.5, color: p.mutedText),
                       );
                       final actionButtons = <Widget>[
@@ -6438,10 +6552,16 @@ class _AppLockSettingsCard extends StatelessWidget {
                             onPressed: () async {
                               final confirmed = await showBriskDeleteConfirmDialog(
                                 context,
-                                title: s.isRtl ? 'حذف قفل برنامه؟' : 'Remove passcode lock?',
-                                message: s.isRtl
-                                    ? 'رمز عبور و قفل برنامه از این دستگاه حذف می‌شود.'
-                                    : 'Brisk will no longer require a passcode to open on this device.',
+                                title: isMobile
+                                    ? (s.isRtl ? 'حذف قفل پین؟' : 'Remove PIN lock?')
+                                    : (s.isRtl ? 'حذف قفل برنامه؟' : 'Remove passcode lock?'),
+                                message: isMobile
+                                    ? (s.isRtl
+                                        ? 'پین و قفل برنامه از این دستگاه حذف می‌شود.'
+                                        : 'Brisk will no longer require a PIN to open on this device.')
+                                    : (s.isRtl
+                                        ? 'رمز عبور و قفل برنامه از این دستگاه حذف می‌شود.'
+                                        : 'Brisk will no longer require a passcode to open on this device.'),
                                 confirmLabel: s.isRtl ? 'حذف' : 'Remove',
                                 cancelLabel: s.isRtl ? 'لغو' : 'Cancel',
                                 destructive: true,
@@ -6450,7 +6570,9 @@ class _AppLockSettingsCard extends StatelessWidget {
                               if (!confirmed || !context.mounted) return;
                               await lock.removePasscode();
                               onShowSnack(
-                                s.isRtl ? 'قفل برنامه حذف شد' : 'Passcode removed',
+                                isMobile
+                                    ? (s.isRtl ? 'قفل پین حذف شد' : 'PIN lock removed')
+                                    : (s.isRtl ? 'قفل برنامه حذف شد' : 'Passcode removed'),
                                 icon: Icons.lock_open_rounded,
                               );
                             },
@@ -6458,14 +6580,23 @@ class _AppLockSettingsCard extends StatelessWidget {
                           ),
                         ],
                         FilledButton.tonal(
-                          onPressed: () => _showSetPasscodeDialog(
-                            context,
-                            isChange: lock.isEnabled,
-                          ),
+                          onPressed: () => isMobile
+                              ? _showMobilePinSetupSheet(
+                                  context,
+                                  isChange: lock.isEnabled,
+                                )
+                              : _showSetPasscodeDialog(
+                                  context,
+                                  isChange: lock.isEnabled,
+                                ),
                           child: Text(
-                            lock.isEnabled
-                                ? (s.isRtl ? 'تغییر' : 'Change')
-                                : (s.isRtl ? 'تنظیم رمز' : 'Set Passcode'),
+                            isMobile
+                                ? (lock.isEnabled
+                                    ? (s.isRtl ? 'تغییر پین' : 'Change PIN')
+                                    : (s.isRtl ? 'تنظیم پین' : 'Set PIN'))
+                                : (lock.isEnabled
+                                    ? (s.isRtl ? 'تغییر' : 'Change')
+                                    : (s.isRtl ? 'تنظیم رمز' : 'Set Passcode')),
                           ),
                         ),
                       ];
@@ -6524,7 +6655,7 @@ class _AppLockSettingsCard extends StatelessWidget {
                         isDark: isDark,
                       ),
                       title: Text(
-                        isAndroid
+                        isMobile
                             ? (s.isRtl
                                 ? 'بازگشایی با اثر انگشت / چهره'
                                 : 'Unlock with Fingerprint / Face')
@@ -6533,14 +6664,14 @@ class _AppLockSettingsCard extends StatelessWidget {
                       ),
                       subtitle: Text(
                         lock.biometricsAvailable
-                            ? (isAndroid
+                            ? (isMobile
                                 ? (s.isRtl
                                     ? 'استفاده از بیومتریک دستگاه'
                                     : 'Use device biometrics')
                                 : (s.isRtl
                                     ? 'استفاده از اثر انگشت مک'
                                     : 'Use macOS Touch ID fingerprint'))
-                            : (isAndroid
+                            : (isMobile
                                 ? (s.isRtl
                                     ? 'بیومتریک در این دستگاه در دسترس نیست'
                                     : 'Biometrics unavailable on this device')
@@ -6613,6 +6744,491 @@ class _AppLockSettingsCard extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _MobilePinSetupSheet extends StatefulWidget {
+  const _MobilePinSetupSheet({
+    required this.palette,
+    required this.isDark,
+    required this.strings,
+    required this.isChange,
+    this.initialLength = 4,
+  });
+
+  final BriskPalette palette;
+  final bool isDark;
+  final AppStrings strings;
+  final bool isChange;
+  final int initialLength;
+
+  @override
+  State<_MobilePinSetupSheet> createState() => _MobilePinSetupSheetState();
+}
+
+class _MobilePinSetupSheetState extends State<_MobilePinSetupSheet>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _shakeCtrl;
+  Timer? _stepTimer;
+  Timer? _clearTimer;
+
+  late int _pinLength;
+  bool _confirming = false;
+  String _firstPin = '';
+  String _digits = '';
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _pinLength = widget.initialLength == 6 ? 6 : 4;
+    _shakeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 380),
+    );
+  }
+
+  @override
+  void dispose() {
+    _stepTimer?.cancel();
+    _clearTimer?.cancel();
+    _shakeCtrl.dispose();
+    super.dispose();
+  }
+
+  void _selectLength(int length) {
+    if (_confirming || _pinLength == length) return;
+    HapticFeedback.selectionClick();
+    _stepTimer?.cancel();
+    setState(() {
+      _pinLength = length;
+      _digits = '';
+      _errorText = null;
+    });
+  }
+
+  void _onDigitTap(int digit) {
+    if (_digits.length >= _pinLength) return;
+    _clearTimer?.cancel();
+    HapticFeedback.lightImpact();
+
+    final next = '$_digits$digit';
+    setState(() {
+      _digits = next;
+      _errorText = null;
+    });
+
+    if (next.length != _pinLength) return;
+
+    if (!_confirming) {
+      if (!AppLockService.isValidPin(next)) return;
+      _stepTimer?.cancel();
+      _stepTimer = Timer(const Duration(milliseconds: 140), () {
+        if (!mounted) return;
+        setState(() {
+          _firstPin = next;
+          _digits = '';
+          _confirming = true;
+          _errorText = null;
+        });
+      });
+      return;
+    }
+
+    if (next == _firstPin) {
+      HapticFeedback.mediumImpact();
+      Navigator.of(context).pop(next);
+      return;
+    }
+
+    HapticFeedback.heavyImpact();
+    setState(() {
+      _errorText = widget.strings.isRtl
+          ? 'پین‌ها مطابقت ندارند. دوباره تلاش کنید.'
+          : "PINs don't match. Try again.";
+    });
+    _shakeCtrl.forward(from: 0);
+    _clearTimer = Timer(const Duration(milliseconds: 260), () {
+      if (!mounted) return;
+      setState(() => _digits = '');
+    });
+  }
+
+  void _onBackspace() {
+    if (_digits.isEmpty) return;
+    _clearTimer?.cancel();
+    HapticFeedback.selectionClick();
+    setState(() {
+      _digits = _digits.substring(0, _digits.length - 1);
+      _errorText = null;
+    });
+  }
+
+  void _goBackToStepOne() {
+    _stepTimer?.cancel();
+    _clearTimer?.cancel();
+    setState(() {
+      _confirming = false;
+      _firstPin = '';
+      _digits = '';
+      _errorText = null;
+    });
+  }
+
+  Widget _lengthChip({
+    required int length,
+    required String label,
+    required BriskPalette p,
+    required bool isDark,
+  }) {
+    final selected = _pinLength == length;
+    final activeBg = isDark ? const Color(0x26FFFFFF) : Colors.white;
+    final activeText = isDark ? Colors.white : const Color(0xFF11181C);
+    final inactiveText = p.mutedText;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => _selectLength(length),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? activeBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            boxShadow: selected && !isDark
+                ? const [
+                    BoxShadow(
+                      color: Color(0x120F172A),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? activeText : inactiveText,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    final p = widget.palette;
+    final isDark = widget.isDark;
+    const errorColor = Color(0xFFE0626E);
+
+    final sheetBg = isDark ? const Color(0xFF12171F) : const Color(0xFFF6F7F9);
+    final border = isDark ? const Color(0x1EFFFFFF) : const Color(0x140F172A);
+    final primaryText =
+        isDark ? const Color(0xFFF0F3F6) : const Color(0xFF11181C);
+    final dotBorder = isDark ? const Color(0x47FFFFFF) : const Color(0x380F172A);
+    final keyBg = isDark ? const Color(0x0DFFFFFF) : Colors.white;
+    final keyBorder = isDark ? const Color(0x18FFFFFF) : const Color(0x140F172A);
+    final keySplash =
+        isDark ? const Color(0x1FFFFFFF) : p.accent.withValues(alpha: 0.12);
+    final segBg = isDark ? const Color(0x0EFFFFFF) : const Color(0x100F172A);
+
+    final title = _confirming
+        ? (s.isRtl ? 'پین را دوباره وارد کنید' : 'Confirm your PIN')
+        : (widget.isChange
+            ? (s.isRtl ? 'پین جدید را وارد کنید' : 'Enter new PIN')
+            : (s.isRtl ? 'پین خود را ایجاد کنید' : 'Create a PIN'));
+
+    return Directionality(
+      textDirection: s.direction,
+      child: Container(
+        decoration: BoxDecoration(
+          color: sheetBg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(top: BorderSide(color: border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: p.mutedText.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 64,
+                      child: _confirming
+                          ? TextButton(
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                alignment: AlignmentDirectional.centerStart,
+                              ),
+                              onPressed: _goBackToStepOne,
+                              child: Text(s.isRtl ? 'بازگشت' : 'Back'),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    Expanded(
+                      child: Text(
+                        title,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w600,
+                          color: primaryText,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 64,
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: IconButton(
+                          tooltip: s.cancel,
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 20,
+                            color: p.mutedText,
+                          ),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 36,
+                  child: Center(
+                    child: _confirming
+                        ? Text(
+                            s.isRtl
+                                ? 'برای تأیید، همان پین $_pinLength رقمی را وارد کنید'
+                                : 'Re-enter your $_pinLength-digit PIN',
+                            style: TextStyle(fontSize: 12.5, color: p.mutedText),
+                          )
+                        : Container(
+                            width: 196,
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: segBg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: keyBorder),
+                            ),
+                            child: Row(
+                              children: [
+                                _lengthChip(
+                                  length: 4,
+                                  label: s.isRtl ? '۴ رقمی' : '4 digits',
+                                  p: p,
+                                  isDark: isDark,
+                                ),
+                                _lengthChip(
+                                  length: 6,
+                                  label: s.isRtl ? '۶ رقمی' : '6 digits',
+                                  p: p,
+                                  isDark: isDark,
+                                ),
+                              ],
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                AnimatedBuilder(
+                  animation: _shakeCtrl,
+                  builder: (context, child) {
+                    final t = _shakeCtrl.value;
+                    final dx = t == 0.0
+                        ? 0.0
+                        : math.sin(t * math.pi * 6) * (1.0 - t) * 9.0;
+                    return Transform.translate(
+                      offset: Offset(dx, 0),
+                      child: child,
+                    );
+                  },
+                  child: Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: List.generate(_pinLength, (i) {
+                        final filled = i < _digits.length;
+                        final hasErr = _errorText != null;
+                        final activeColor = hasErr ? errorColor : p.accent;
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                          child: AnimatedScale(
+                            scale: filled ? 1.12 : 1.0,
+                            duration: const Duration(milliseconds: 140),
+                            curve: Curves.easeOutBack,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 140),
+                              width: 13,
+                              height: 13,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: filled
+                                    ? activeColor
+                                    : (hasErr
+                                        ? errorColor.withValues(alpha: 0.14)
+                                        : Colors.transparent),
+                                border: Border.all(
+                                  color: filled
+                                      ? activeColor
+                                      : (hasErr
+                                          ? errorColor.withValues(alpha: 0.65)
+                                          : dotBorder),
+                                  width: 1.4,
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 28,
+                  child: Center(
+                    child: _errorText != null
+                        ? Text(
+                            _errorText!,
+                            style: const TextStyle(
+                              fontSize: 12.2,
+                              fontWeight: FontWeight.w500,
+                              color: errorColor,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final row in const [
+                        [1, 2, 3],
+                        [4, 5, 6],
+                        [7, 8, 9],
+                      ]) ...[
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (var j = 0; j < row.length; j++) ...[
+                              if (j > 0) const SizedBox(width: 24),
+                              _buildDigitKey(
+                                digit: row[j],
+                                primaryText: primaryText,
+                                keyBg: keyBg,
+                                keyBorder: keyBorder,
+                                keySplash: keySplash,
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox.square(dimension: 68),
+                          const SizedBox(width: 24),
+                          _buildDigitKey(
+                            digit: 0,
+                            primaryText: primaryText,
+                            keyBg: keyBg,
+                            keyBorder: keyBorder,
+                            keySplash: keySplash,
+                          ),
+                          const SizedBox(width: 24),
+                          Tooltip(
+                            message: s.isRtl ? 'حذف' : 'Delete',
+                            child: Material(
+                              color: Colors.transparent,
+                              shape: const CircleBorder(),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                onTap: _digits.isEmpty ? null : _onBackspace,
+                                splashColor: keySplash,
+                                child: SizedBox(
+                                  width: 68,
+                                  height: 68,
+                                  child: Center(
+                                    child: Icon(
+                                      Icons.backspace_outlined,
+                                      size: 23,
+                                      color: _digits.isEmpty
+                                          ? p.mutedText.withValues(alpha: 0.35)
+                                          : primaryText.withValues(alpha: 0.85),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDigitKey({
+    required int digit,
+    required Color primaryText,
+    required Color keyBg,
+    required Color keyBorder,
+    required Color keySplash,
+  }) {
+    return Material(
+      color: keyBg,
+      shape: CircleBorder(side: BorderSide(color: keyBorder)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _onDigitTap(digit),
+        splashColor: keySplash,
+        highlightColor: keySplash.withValues(alpha: 0.6),
+        child: SizedBox(
+          width: 68,
+          height: 68,
+          child: Center(
+            child: Text(
+              '$digit',
+              style: TextStyle(
+                fontSize: 25,
+                fontWeight: FontWeight.w400,
+                color: primaryText,
+                height: 1.0,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -73,6 +73,7 @@ class AppLockService extends ChangeNotifier {
   bool _biometricsAvailable = false;
   bool _hideNotificationsWhenLocked = true;
   int _autoLockMinutes = defaultAutoLockMinutes;
+  int _passcodeLength = 4;
   DateTime? _lastActivityAt;
   bool _disposed = false;
 
@@ -94,6 +95,12 @@ class AppLockService extends ChangeNotifier {
   /// Idle duration before automatically locking (`0` = manual/never).
   int get autoLockMinutes => _autoLockMinutes;
 
+  /// Character length of the currently configured passcode (defaults to 4).
+  int get passcodeLength => _passcodeLength;
+
+  /// Returns whether [value] is a valid 4- to 6-digit numeric PIN.
+  static bool isValidPin(String value) => RegExp(r'^\d{4,6}$').hasMatch(value);
+
   /// Loads persisted lock settings from Keychain and checks Touch ID availability.
   Future<void> initialize() async {
     final storedPasscode = await _read(_kPasscodeKey);
@@ -102,6 +109,9 @@ class AppLockService extends ChangeNotifier {
     final rawAutoLock = await _read(_kAutoLockMinutesKey);
 
     _isEnabled = storedPasscode != null && storedPasscode.isNotEmpty;
+    _passcodeLength = (storedPasscode != null && storedPasscode.isNotEmpty)
+        ? storedPasscode.length
+        : 4;
     _useTouchId = rawTouchId == 'true';
     _hideNotificationsWhenLocked =
         rawHideNotif == null ? true : rawHideNotif == 'true';
@@ -124,6 +134,7 @@ class AppLockService extends ChangeNotifier {
       throw ArgumentError.value(passcode, 'passcode', 'Must not be empty');
     }
     await _write(_kPasscodeKey, passcode);
+    _passcodeLength = passcode.length;
     _isEnabled = true;
     _isLocked = false;
     _lastActivityAt = _now();
@@ -133,6 +144,7 @@ class AppLockService extends ChangeNotifier {
   /// Removes the passcode from Keychain, disabling and unlocking the app.
   Future<void> removePasscode() async {
     await _delete(_kPasscodeKey);
+    _passcodeLength = 4;
     _isEnabled = false;
     _isLocked = false;
     _lastActivityAt = null;
