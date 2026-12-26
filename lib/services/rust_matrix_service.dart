@@ -1,0 +1,600 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import '../src/rust/api/matrix_api.dart' as rust_api;
+import 'call_models.dart';
+import 'call_signaling_utils.dart';
+import 'group_call_layout.dart';
+import 'matrix_service.dart';
+import 'models.dart';
+
+class RustMatrixService implements MatrixService {
+  final _syncStateCtrl = StreamController<SyncConnectionState>.broadcast();
+  final _roomsCtrl = StreamController<List<RoomSummary>>.broadcast();
+  final _callCtrl = StreamController<CallSignalEvent>.broadcast();
+  final _typingCtrl = StreamController<TypingUpdateEvent>.broadcast();
+  final _presenceCtrl = StreamController<PresenceUpdateEvent>.broadcast();
+  final Map<String, StreamController<List<ChatMessage>>> _msgCtrls = {};
+
+  StreamSubscription<String>? _rustSyncSub;
+  String? _activeRoomId;
+  String? _lastSyncError;
+  int _syncGen = 0;
+
+  @override
+  Stream<SyncConnectionState> get syncStateStream => _syncStateCtrl.stream;
+
+  @override
+  String? get lastSyncError => _lastSyncError;
+
+  @override
+  Stream<List<RoomSummary>> get roomsStream => _roomsCtrl.stream;
+
+  @override
+  Stream<CallSignalEvent> get callSignalStream => _callCtrl.stream;
+
+  @override
+  Stream<TypingUpdateEvent> get typingStream => _typingCtrl.stream;
+
+  @override
+  Stream<PresenceUpdateEvent> get presenceStream => _presenceCtrl.stream;
+
+  @override
+  Stream<List<ChatMessage>> roomMessagesStream(String roomId) {
+    _activeRoomId = roomId;
+    return (_msgCtrls[roomId] ??= StreamController<List<ChatMessage>>.broadcast()).stream;
+  }
+
+  @override
+  Future<SessionInfo> loginPassword({
+    required String homeserverUrl,
+    required String username,
+    required String password,
+    required String storePath,
+    required String storePassphrase,
+  }) async {
+    final dto = await rust_api.loginPassword(
+      homeserverUrl: homeserverUrl,
+      username: username,
+      password: password,
+      storePath: storePath,
+      storePassphrase: storePassphrase,
+    );
+    return SessionInfo(
+      userId: dto.userId,
+      deviceId: dto.deviceId,
+      homeserverUrl: dto.homeserverUrl,
+      serverName: dto.serverName,
+      accessToken: dto.accessToken,
+      refreshToken: dto.refreshToken,
+    );
+  }
+
+  @override
+  Future<SessionInfo> registerAccount({
+    required String homeserverUrl,
+    required String username,
+    required String password,
+    String? registrationToken,
+    required String storePath,
+    required String storePassphrase,
+  }) async {
+    final dto = await rust_api.registerAccount(
+      homeserverUrl: homeserverUrl,
+      username: username,
+      password: password,
+      registrationToken: registrationToken,
+      storePath: storePath,
+      storePassphrase: storePassphrase,
+    );
+    return SessionInfo(
+      userId: dto.userId,
+      deviceId: dto.deviceId,
+      homeserverUrl: dto.homeserverUrl,
+      serverName: dto.serverName,
+      accessToken: dto.accessToken,
+      refreshToken: dto.refreshToken,
+    );
+  }
+
+  @override
+  Future<void> restoreSession({
+    required SessionInfo session,
+    required String storePath,
+    required String storePassphrase,
+  }) async {
+    await rust_api.restoreSession(
+      session: rust_api.SessionDto(
+        userId: session.userId,
+        deviceId: session.deviceId,
+        homeserverUrl: session.homeserverUrl,
+        serverName: session.serverName,
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+      ),
+      storePath: storePath,
+      storePassphrase: storePassphrase,
+    );
+  }
+
+  @override
+  Future<void> startSync() async {
+    final gen = ++_syncGen;
+    await _rustSyncSub?.cancel();
+    _syncStateCtrl.add(SyncConnectionState.connecting);
+
+    _rustSyncSub = rust_api.startSync().listen(
+      (event) async {
+        if (gen != _syncGen) return;
+        if (event == 'connecting') {
+          _lastSyncError = null;
+          _syncStateCtrl.add(SyncConnectionState.connecting);
+        } else if (event == 'syncing') {
+          _lastSyncError = null;
+          _syncStateCtrl.add(SyncConnectionState.syncing);
+          try {
+            final rooms = await loadRooms();
+            if (gen != _syncGen) return;
+            _roomsCtrl.add(rooms);
+            final targetRoom = _activeRoomId;
+            if (targetRoom != null) {
+              final msgs = await loadMessages(targetRoom, limit: 120);
+              if (gen != _syncGen) return;
+              if (targetRoom == _activeRoomId) {
+                _msgCtrls[targetRoom]?.add(msgs);
+              }
+            }
+          } catch (_) {
+            // Keep sync running on transient refresh error
+          }
+        } else if (event == 'disconnected') {
+          _syncStateCtrl.add(SyncConnectionState.disconnected);
+        } else if (event.startsWith('call:')) {
+          final parsed = CallSignalingUtils.parseRawPayload(event.substring(5));
+          if (parsed != null) {
+            _callCtrl.add(parsed);
+          }
+        } else if (event.startsWith('typing:')) {
+          try {
+            final map = jsonDecode(event.substring(7)) as Map<String, dynamic>;
+            final roomId = map['room_id'] as String?;
+            final rawUsers = map['user_ids'] as List<dynamic>?;
+            if (roomId != null) {
+              _typingCtrl.add(TypingUpdateEvent(
+                roomId: roomId,
+                userIds: rawUsers?.whereType<String>().toList() ?? const [],
+              ));
+            }
+          } catch (_) {}
+        } else if (event.startsWith('presence:')) {
+          try {
+            final map = jsonDecode(event.substring(9)) as Map<String, dynamic>;
+            final uid = map['user_id'] as String?;
+            final state = map['state'] as String? ?? 'offline';
+            if (uid != null && uid.isNotEmpty) {
+              _presenceCtrl.add(PresenceUpdateEvent(
+                userId: uid,
+                state: state,
+                lastActiveAgoMs: (map['last_active_ago_ms'] as num?)?.toInt(),
+                statusMsg: map['status_msg'] as String?,
+                currentlyActive: state == 'online',
+              ));
+            }
+          } catch (_) {}
+        } else if (event.startsWith('error:')) {
+          _lastSyncError = event.substring(6).trim();
+          _syncStateCtrl.add(SyncConnectionState.error);
+        }
+      },
+      onError: (Object err) {
+        if (gen != _syncGen) return;
+        _lastSyncError = err.toString();
+        _syncStateCtrl.add(SyncConnectionState.error);
+      },
+    );
+  }
+
+  @override
+  Future<void> stopSync() async {
+    _syncGen++;
+    _activeRoomId = null;
+    await _rustSyncSub?.cancel();
+    _rustSyncSub = null;
+    await rust_api.stopSync();
+    _syncStateCtrl.add(SyncConnectionState.disconnected);
+  }
+
+  @override
+  Future<List<RoomSummary>> loadRooms() async {
+    final dtos = await rust_api.loadRooms();
+    return dtos
+        .map(
+          (d) => RoomSummary(
+            id: d.id,
+            displayName: d.displayName,
+            lastMessage: d.lastMessage,
+            unreadCount: d.unreadCount.toInt(),
+            isDirect: d.isDirect,
+            isEncrypted: d.isEncrypted,
+            isAdminRoom: d.isAdminRoom,
+            isPinned: d.isPinned,
+            isInvite: d.isInvite,
+            memberCount: d.memberCount.toInt(),
+            lastTimestampMs: d.lastTimestampMs,
+            canonicalAlias: d.canonicalAlias,
+            topic: d.topic,
+            pinnedEventIds: d.pinnedEventIds,
+            avatarUrl: d.avatarUrl,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<List<ChatMessage>> loadMessages(String roomId, {int limit = 80}) async {
+    final dtos = await rust_api.loadMessages(roomId: roomId, limit: limit);
+    return dtos
+        .map(
+          (d) => ChatMessage(
+            id: d.id,
+            roomId: d.roomId,
+            senderId: d.senderId,
+            senderName: d.senderName,
+            body: d.body,
+            timestampMs: d.timestampMs,
+            isOwn: d.isOwn,
+            deliveryStatus: d.isOwn && d.isReadByOther
+                ? DeliveryStatus.read
+                : DeliveryStatus.sent,
+            isNotice: d.isNotice,
+            isEdited: d.isEdited,
+            replyToEventId: d.replyToEventId,
+            mediaKind: d.mediaKind,
+            mediaFilename: d.mediaFilename,
+            mediaSourceJson: d.mediaSourceJson,
+            forwardedFromSender: d.forwardedFromSender,
+            forwardedFromRoom: d.forwardedFromRoom,
+            reactions: d.reactions
+                .map(
+                  (r) => ReactionCount(
+                    key: r.key,
+                    count: r.count,
+                    reactedByMe: r.reactedByMe,
+                  ),
+                )
+                .toList(),
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> _refreshRoom(String roomId) async {
+    final msgs = await loadMessages(roomId, limit: 120);
+    _msgCtrls[roomId]?.add(msgs);
+  }
+
+  @override
+  Future<void> sendTextMessage({required String roomId, required String body}) async {
+    await rust_api.sendTextMessage(roomId: roomId, body: body);
+    await _refreshRoom(roomId);
+  }
+
+  @override
+  Future<void> sendReplyMessage({
+    required String roomId,
+    required String replyToEventId,
+    required String body,
+  }) async {
+    await rust_api.sendReplyMessage(
+      roomId: roomId,
+      replyToEventId: replyToEventId,
+      body: body,
+    );
+    await _refreshRoom(roomId);
+  }
+
+  @override
+  Future<void> editMessage({
+    required String roomId,
+    required String eventId,
+    required String newBody,
+  }) async {
+    await rust_api.editMessage(roomId: roomId, eventId: eventId, newBody: newBody);
+    await _refreshRoom(roomId);
+  }
+
+  @override
+  Future<void> deleteMessage({required String roomId, required String eventId}) async {
+    await rust_api.deleteMessage(roomId: roomId, eventId: eventId);
+    await _refreshRoom(roomId);
+  }
+
+  @override
+  Future<void> sendReaction({
+    required String roomId,
+    required String eventId,
+    required String emoji,
+  }) async {
+    await rust_api.sendReaction(roomId: roomId, eventId: eventId, emoji: emoji);
+    await _refreshRoom(roomId);
+  }
+
+  @override
+  Future<void> pinMessage({required String roomId, required String eventId}) async {
+    await rust_api.pinMessage(roomId: roomId, eventId: eventId);
+    _roomsCtrl.add(await loadRooms());
+  }
+
+  @override
+  Future<void> unpinMessage({required String roomId, required String eventId}) async {
+    await rust_api.unpinMessage(roomId: roomId, eventId: eventId);
+    _roomsCtrl.add(await loadRooms());
+  }
+
+  @override
+  Future<void> sendTyping({required String roomId, required bool typing}) async {
+    await rust_api.sendTyping(roomId: roomId, typing: typing);
+  }
+
+  @override
+  Future<void> markRead({required String roomId, required String eventId}) async {
+    await rust_api.markRead(roomId: roomId, eventId: eventId);
+  }
+
+  @override
+  Future<void> sendFileAttachment({
+    required String roomId,
+    required String filePath,
+    required String filename,
+    required String mimeType,
+  }) async {
+    await rust_api.sendFileAttachment(
+      roomId: roomId,
+      filePath: filePath,
+      filename: filename,
+      mimeType: mimeType,
+    );
+    await _refreshRoom(roomId);
+  }
+
+  @override
+  Future<Uint8List> downloadMediaBytes(String mediaSourceJson) =>
+      rust_api.downloadMediaBytes(mediaSourceJson: mediaSourceJson);
+
+  @override
+  Future<Uint8List?> downloadAvatarBytes(String mxcUrl) async {
+    try {
+      return await rust_api.downloadAvatarBytes(mxcUrl: mxcUrl);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<MyProfile?> getMyProfile() async {
+    try {
+      final p = await rust_api.getMyProfile();
+      return MyProfile(
+        userId: p.userId,
+        displayName: p.displayName,
+        avatarUrl: p.avatarUrl,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> setMyDisplayName(String displayName) =>
+      rust_api.setMyDisplayName(displayName: displayName);
+
+  @override
+  Future<String?> setMyAvatar({required String filePath, required String mimeType}) =>
+      rust_api.setMyAvatar(filePath: filePath, mimeType: mimeType);
+
+  @override
+  Future<void> removeMyAvatar() => rust_api.removeMyAvatar();
+
+  @override
+  Future<String> createDm(String userId) async {
+    final roomId = await rust_api.createDm(userId: userId);
+    _roomsCtrl.add(await loadRooms());
+    return roomId;
+  }
+
+  @override
+  Future<String> createGroup({
+    required String name,
+    String? topic,
+    bool encrypted = true,
+    List<String> inviteUsers = const [],
+  }) async {
+    final roomId = await rust_api.createGroup(
+      name: name,
+      topic: topic,
+      encrypted: encrypted,
+      inviteUsers: inviteUsers,
+    );
+    _roomsCtrl.add(await loadRooms());
+    return roomId;
+  }
+
+  @override
+  Future<String> joinRoom(String roomIdOrAlias) async {
+    final roomId = await rust_api.joinRoom(roomIdOrAlias: roomIdOrAlias);
+    _roomsCtrl.add(await loadRooms());
+    return roomId;
+  }
+
+  @override
+  Future<void> acceptInvite(String roomId) async {
+    await rust_api.acceptInvite(roomId: roomId);
+    _roomsCtrl.add(await loadRooms());
+  }
+
+  @override
+  Future<void> declineInvite(String roomId) async {
+    await rust_api.declineInvite(roomId: roomId);
+    _roomsCtrl.add(await loadRooms());
+  }
+
+  @override
+  Future<bool> activateAccount(String userId) =>
+      rust_api.activateAccount(userId: userId);
+
+  @override
+  Future<List<UserDirectoryEntry>> searchUsers(String query, {int limit = 12}) async {
+    try {
+      final dtos = await rust_api.searchUsers(query: query, limit: limit);
+      return dtos
+          .map((d) => UserDirectoryEntry(
+                userId: d.userId,
+                displayName: d.displayName,
+                avatarUrl: d.avatarUrl,
+              ))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<UserProfileLookup> getUserProfile(String userId) async {
+    final dto = await rust_api.getUserProfile(userId: userId);
+    return UserProfileLookup(
+      userId: dto.userId,
+      displayName: dto.displayName,
+      avatarUrl: dto.avatarUrl,
+      exists: dto.exists,
+    );
+  }
+
+  @override
+  Future<PresenceUpdateEvent?> getUserPresence(String userId) async {
+    try {
+      final dto = await rust_api.getUserPresence(userId: userId);
+      if (dto == null) return null;
+      return PresenceUpdateEvent(
+        userId: dto.userId,
+        state: dto.state,
+        lastActiveAgoMs: dto.lastActiveAgoMs?.toInt(),
+        statusMsg: dto.statusMsg,
+        currentlyActive: dto.currentlyActive,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> setMyPresence({required String state, String? statusMsg}) async {
+    try {
+      await rust_api.setMyPresence(state: state, statusMsg: statusMsg);
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> forwardMessage({
+    required String targetRoomId,
+    required String body,
+    required String sourceSender,
+    String? sourceRoom,
+    String? mediaKind,
+    String? mediaFilename,
+    String? mediaSourceJson,
+  }) async {
+    await rust_api.forwardMessage(
+      targetRoomId: targetRoomId,
+      body: body,
+      sourceSender: sourceSender,
+      sourceRoom: sourceRoom,
+      mediaKind: mediaKind,
+      mediaFilename: mediaFilename,
+      mediaSourceJson: mediaSourceJson,
+    );
+    await _refreshRoom(targetRoomId);
+  }
+
+  @override
+  Future<List<RoomMember>> loadRoomMembers(String roomId) async {
+    final dtos = await rust_api.loadRoomMembers(roomId: roomId);
+    return dtos
+        .map(
+          (d) => RoomMember(
+            userId: d.userId,
+            displayName: d.displayName,
+            powerLevel: d.powerLevel,
+            role: d.role,
+            avatarUrl: d.avatarUrl,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<EncryptionStatus> getEncryptionStatus() async {
+    final d = await rust_api.getEncryptionStatus();
+    return EncryptionStatus(
+      userId: d.userId,
+      deviceId: d.deviceId,
+      recoveryState: d.recoveryState,
+      backupState: d.backupState,
+      isCrossSigningReady: d.isCrossSigningReady,
+    );
+  }
+
+  @override
+  Future<TurnServerInfo> fetchTurnServer() async {
+    final t = await rust_api.fetchTurnServer();
+    return TurnServerInfo(
+      username: t.username,
+      password: t.password,
+      uris: t.uris,
+      ttlSeconds: t.ttlSeconds.toInt(),
+    );
+  }
+
+  @override
+  Future<void> sendCallEvent({
+    required String roomId,
+    required String eventType,
+    required String contentJson,
+  }) =>
+      rust_api.sendCallEvent(
+        roomId: roomId,
+        eventType: eventType,
+        contentJson: contentJson,
+      );
+
+  @override
+  Future<MatrixRtcDiscovery> checkMatrixRtcSupport() async {
+    final d = await rust_api.checkMatrixRtcSupport();
+    return MatrixRtcDiscovery(
+      supported: d.supported,
+      livekitServiceUrl: d.livekitServiceUrl,
+      source: d.source,
+      detail: d.detail,
+    );
+  }
+
+  @override
+  Future<void> logout() async {
+    await stopSync();
+    await rust_api.logout();
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _rustSyncSub?.cancel();
+    await _syncStateCtrl.close();
+    await _roomsCtrl.close();
+    await _callCtrl.close();
+    await _typingCtrl.close();
+    await _presenceCtrl.close();
+    for (final c in _msgCtrls.values) {
+      await c.close();
+    }
+    _msgCtrls.clear();
+  }
+}

@@ -1,0 +1,50 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+
+import 'app.dart';
+import 'platform/mini_window_service.dart';
+import 'platform/secure_storage.dart';
+import 'services/call_controller.dart';
+import 'services/rust_matrix_service.dart';
+import 'src/rust/frb_generated.dart';
+import 'state/app_controller.dart';
+
+Future<void> _initRustLib() async {
+  if (Platform.isMacOS) {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final bundled = '$exeDir/../Frameworks/libbrisk_matrix_core.dylib';
+    if (File(bundled).existsSync()) {
+      await RustLib.init(externalLibrary: ExternalLibrary.open(bundled));
+      return;
+    }
+  }
+  await RustLib.init();
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await _initRustLib();
+
+  final matrixService = RustMatrixService();
+  final controller = AppController(
+    matrixService: matrixService,
+    secureStorage: KeychainSecureStorage(),
+  );
+  final callController = CallController(
+    matrixService: matrixService,
+    miniWindowService: MethodChannelMiniWindowService(),
+    soundService: controller.soundService,
+    notificationService: controller.notificationService,
+    accountLabelProvider: () => controller.session?.userId ?? '',
+    ringtoneProvider: () => controller.callRingtone,
+    soundEnabledProvider: () => controller.soundEnabled,
+    notificationsEnabledProvider: () => controller.notificationsEnabled,
+    hideNotificationsProvider: () =>
+        controller.appLockService.isLocked &&
+        controller.appLockService.hideNotificationsWhenLocked,
+  );
+  runApp(BriskApp(controller: controller, callController: callController));
+  await controller.initialize();
+}
