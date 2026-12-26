@@ -800,12 +800,12 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                       bottom: 0,
                       child: IgnorePointer(
                         ignoring: !showTabBar,
-                        child: TickerMode(
-                          enabled: showTabBar,
-                          child: AnimatedSlide(
-                            duration: animate ? MobileDurations.normal : Duration.zero,
-                            curve: MobileCurves.springOut,
-                            offset: showTabBar ? Offset.zero : const Offset(0, 1.5),
+                        child: AnimatedSlide(
+                          duration: animate ? MobileDurations.normal : Duration.zero,
+                          curve: MobileCurves.springOut,
+                          offset: showTabBar ? Offset.zero : const Offset(0, 1.8),
+                          child: TickerMode(
+                            enabled: showTabBar,
                             child: MobileGlassTabBar(
                               activeTab: _activeTab,
                               onSelect: _selectTab,
