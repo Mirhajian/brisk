@@ -15,6 +15,7 @@ import '../core/text_direction.dart';
 import '../core/theme.dart';
 import '../core/wallpapers.dart';
 import '../services/call_controller.dart';
+import '../services/call_history_store.dart';
 import '../services/group_call_layout.dart';
 import '../services/matrix_service.dart';
 import '../services/models.dart';
@@ -45,6 +46,9 @@ class TimelinePane extends StatefulWidget {
     this.onOpenUserProfile,
     this.onToggleExpressions,
     this.onRegisterEmojiInserter,
+    this.onOpenPrivacySettings,
+    this.onStartVoiceCall,
+    this.onStartVideoCall,
   });
 
   final AppController controller;
@@ -56,6 +60,9 @@ class TimelinePane extends StatefulWidget {
   final void Function(String userId)? onOpenUserProfile;
   final VoidCallback? onToggleExpressions;
   final ValueChanged<ValueChanged<String>>? onRegisterEmojiInserter;
+  final VoidCallback? onOpenPrivacySettings;
+  final void Function(RoomSummary room)? onStartVoiceCall;
+  final void Function(RoomSummary room)? onStartVideoCall;
 
   @override
   State<TimelinePane> createState() => _TimelinePaneState();
@@ -95,6 +102,8 @@ class _TimelinePaneState extends State<TimelinePane> {
 
   static const double _stickyRestTop = 10.0;
   static const double _stickyPillHeight = 24.0;
+  static const String _unavailableKeyMarker =
+      'Encrypted message (key unavailable on this device)';
   static const Duration _stickyHideDelay = Duration(milliseconds: 1100);
   static const Duration _stickyFadeDuration = Duration(milliseconds: 180);
 
@@ -224,7 +233,7 @@ class _TimelinePaneState extends State<TimelinePane> {
 
     final topEntry = entries[topEntryIdx];
     final nextLabel = _formatDateHeader(
-      topEntry.first.timestamp,
+      topEntry.timestamp,
       widget.controller.strings.isRtl,
     );
 
@@ -481,12 +490,14 @@ class _TimelinePaneState extends State<TimelinePane> {
   }
 
   void _startSelectionForEntry(_TimelineEntry entry) {
+    if (entry.isCall) return;
     setState(() {
       _selectedMsgIds.addAll(entry.messageIds);
     });
   }
 
   void _toggleSelectionForEntry(_TimelineEntry entry) {
+    if (entry.isCall) return;
     setState(() {
       final allSelected = entry.messageIds.every(_selectedMsgIds.contains);
       if (allSelected) {
@@ -499,6 +510,7 @@ class _TimelinePaneState extends State<TimelinePane> {
 
   _TimelineEntry? _entryAtGlobalY(double y, List<_TimelineEntry> entries) {
     for (final entry in entries) {
+      if (entry.isCall) continue;
       final ctx = _entryRowKeys[entry.key]?.currentContext;
       if (ctx == null) continue;
       final box = ctx.findRenderObject();
@@ -519,6 +531,7 @@ class _TimelinePaneState extends State<TimelinePane> {
     final maxY = y1 < y2 ? y2 : y1;
     var changed = false;
     for (final entry in entries) {
+      if (entry.isCall) continue;
       if (_dragVisitedEntryKeys.contains(entry.key)) continue;
       final ctx = _entryRowKeys[entry.key]?.currentContext;
       if (ctx == null) continue;
@@ -565,7 +578,10 @@ class _TimelinePaneState extends State<TimelinePane> {
     return src != null && src.isNotEmpty;
   }
 
-  List<_TimelineEntry> _buildTimelineEntries(List<ChatMessage> messages) {
+  List<_TimelineEntry> _buildTimelineEntries(
+    List<ChatMessage> messages, [
+    List<CallHistoryEntry> callEntries = const [],
+  ]) {
     final entries = <_TimelineEntry>[];
     var i = 0;
     while (i < messages.length) {
@@ -590,6 +606,17 @@ class _TimelinePaneState extends State<TimelinePane> {
       }
       entries.add(_TimelineEntry.single(cur));
       i++;
+    }
+    if (callEntries.isNotEmpty) {
+      for (final ce in callEntries) {
+        entries.add(_TimelineEntry.call(ce));
+      }
+      entries.sort((a, b) {
+        final byTs = a.timestampMs.compareTo(b.timestampMs);
+        if (byTs != 0) return byTs;
+        if (a.isCall != b.isCall) return a.isCall ? 1 : -1;
+        return a.key.compareTo(b.key);
+      });
     }
     return entries;
   }
@@ -933,8 +960,9 @@ class _TimelinePaneState extends State<TimelinePane> {
     final messages = room.isAdminRoom
         ? (isBotThread ? botMessages : humanAdminMessages)
         : allRoomMessages;
-    final entries = _buildTimelineEntries(messages);
-    _latestEntries = entries;
+    final hasUnavailableKeyMessages = !room.isInvite &&
+        !isConsoleOpen &&
+        allRoomMessages.any((m) => m.body.contains(_unavailableKeyMarker));
     final galleryMessages = messages
         .where((m) =>
             m.mediaKind == 'image' &&
@@ -1412,6 +1440,11 @@ class _TimelinePaneState extends State<TimelinePane> {
                 ],
               ),
             ),
+          if (hasUnavailableKeyMessages)
+            _DesktopRestoreKeysBanner(
+              isRtl: s.isRtl,
+              onRestore: widget.onOpenPrivacySettings,
+            ),
           AnimatedSize(
             duration: animate ? BriskDurations.fast : Duration.zero,
             curve: BriskCurves.easeOut,
@@ -1431,19 +1464,28 @@ class _TimelinePaneState extends State<TimelinePane> {
                 : const SizedBox.shrink(),
           ),
           Expanded(
-            child: Stack(
+            child: ListenableBuilder(
+              listenable: c.callHistoryStore,
+              builder: (context, _) {
+                final callEntries = (room.isAdminRoom || room.isInvite)
+                    ? const <CallHistoryEntry>[]
+                    : c.callHistoryStore.entriesForRoom(room.id);
+                final entries = _buildTimelineEntries(messages, callEntries);
+                _latestEntries = entries;
+                return Stack(
               key: _timelineViewportKey,
               clipBehavior: Clip.hardEdge,
               children: [
                 if (c.isLoadingCurrentRoom ||
                     (!room.isAdminRoom &&
                         messages.isEmpty &&
+                        callEntries.isEmpty &&
                         c.syncState == SyncConnectionState.connecting))
                   _TimelineSkeleton(
                     key: ValueKey('timeline-skeleton-${room.id}'),
                     animate: animate,
                   )
-                else if (messages.isEmpty && !room.isAdminRoom)
+                else if (entries.isEmpty && !room.isAdminRoom)
                   _EmptyHistoryCard(
                     isEncrypted: room.isEncrypted,
                     isLoading: c.isLoadingOlderMessages,
@@ -1495,7 +1537,7 @@ class _TimelinePaneState extends State<TimelinePane> {
                                 .where((x) => x.key == _pointerDownEntryKey)
                                 .firstOrNull
                             : _entryAtGlobalY(downPos.dy, entries);
-                        if (startEntry != null) {
+                        if (startEntry != null && !startEntry.isCall) {
                           final allSelected =
                               startEntry.messageIds.every(_selectedMsgIds.contains);
                           _dragSelectValue = !allSelected;
@@ -1580,19 +1622,101 @@ class _TimelinePaneState extends State<TimelinePane> {
                           final prev = idx > 0 ? entries[idx - 1] : null;
                           final next = idx + 1 < entries.length ? entries[idx + 1] : null;
 
+                          final showDateSep = prev == null ||
+                              !_sameDay(prev.lastTimestamp, entry.timestamp);
+
+                          if (entry.isCall) {
+                            final callEntry = entry.callEntry!;
+                            final VoidCallback? onCallBack;
+                            if (callEntry.isVideo) {
+                              if (widget.onStartVideoCall != null) {
+                                onCallBack = () => widget.onStartVideoCall!(room);
+                              } else if (widget.callController != null) {
+                                onCallBack = () => widget.callController!.startCall(
+                                      targetRoomId: room.id,
+                                      targetPeerName: callEntry.peerName.isNotEmpty
+                                          ? callEntry.peerName
+                                          : room.displayName,
+                                      video: true,
+                                      isGroupCall: !room.isDirect,
+                                    );
+                              } else {
+                                onCallBack = null;
+                              }
+                            } else {
+                              if (widget.onStartVoiceCall != null) {
+                                onCallBack = () => widget.onStartVoiceCall!(room);
+                              } else if (widget.callController != null) {
+                                onCallBack = () => widget.callController!.startCall(
+                                      targetRoomId: room.id,
+                                      targetPeerName: callEntry.peerName.isNotEmpty
+                                          ? callEntry.peerName
+                                          : room.displayName,
+                                      video: false,
+                                      isGroupCall: !room.isDirect,
+                                    );
+                              } else {
+                                onCallBack = null;
+                              }
+                            }
+                            return Column(
+                              key: ValueKey('call-row-${entry.key}'),
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (showDateSep)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 9),
+                                    child: Container(
+                                      key: _keyForDateSep(entry.key),
+                                      height: _stickyPillHeight,
+                                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                                      decoration: BoxDecoration(
+                                        color: p.datePillBg,
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            _formatDateHeader(entry.timestamp, s.isRtl),
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              height: 1.0,
+                                              color: p.datePillText,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                Container(
+                                  key: _keyForEntry(entry.key),
+                                  child: _DesktopTimelineCallLogCard(
+                                    entry: callEntry,
+                                    isRtl: s.isRtl,
+                                    animate: animate,
+                                    onCallBack: onCallBack,
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+
                           final groupedWithPrev = prev != null &&
+                              !prev.isCall &&
                               prev.senderId == entry.senderId &&
                               (entry.first.timestampMs - prev.last.timestampMs).abs() <
                                   5 * 60 * 1000 &&
                               _sameDay(prev.last.timestamp, entry.first.timestamp);
                           final groupedWithNext = next != null &&
+                              !next.isCall &&
                               next.senderId == entry.senderId &&
                               (next.first.timestampMs - entry.last.timestampMs).abs() <
                                   5 * 60 * 1000 &&
                               _sameDay(entry.last.timestamp, next.first.timestamp);
 
-                          final showDateSep = prev == null ||
-                              !_sameDay(prev.last.timestamp, entry.first.timestamp);
                           final replied = entry.first.replyToEventId != null
                               ? c.findMessageById(room.id, entry.first.replyToEventId!)
                               : null;
@@ -1627,7 +1751,7 @@ class _TimelinePaneState extends State<TimelinePane> {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Text(
-                                          _formatDateHeader(entry.first.timestamp, s.isRtl),
+                                          _formatDateHeader(entry.timestamp, s.isRtl),
                                           style: TextStyle(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w600,
@@ -1870,6 +1994,8 @@ class _TimelinePaneState extends State<TimelinePane> {
                   ),
                 ),
               ],
+            );
+              },
             ),
           ),
           for (final item in pending)
@@ -2184,23 +2310,47 @@ class _TimelineEntry {
   const _TimelineEntry.single(ChatMessage message)
       : items = const [],
         singleMessage = message,
+        callEntry = null,
         isAlbum = false;
 
   const _TimelineEntry.album(this.items)
       : singleMessage = null,
+        callEntry = null,
         isAlbum = true;
+
+  const _TimelineEntry.call(CallHistoryEntry entry)
+      : items = const [],
+        singleMessage = null,
+        callEntry = entry,
+        isAlbum = false;
 
   final bool isAlbum;
   final ChatMessage? singleMessage;
   final List<ChatMessage> items;
+  final CallHistoryEntry? callEntry;
 
-  String get key => isAlbum ? 'album-${items.first.id}' : singleMessage!.id;
+  bool get isCall => callEntry != null;
+  String get key => isCall
+      ? 'call-${callEntry!.id}'
+      : isAlbum
+          ? 'album-${items.first.id}'
+          : singleMessage!.id;
   ChatMessage get first => isAlbum ? items.first : singleMessage!;
   ChatMessage get last => isAlbum ? items.last : singleMessage!;
-  String get senderId => first.senderId;
-  bool get isOwn => first.isOwn;
-  List<String> get messageIds =>
-      isAlbum ? items.map((m) => m.id).toList(growable: false) : [singleMessage!.id];
+  int get timestampMs => isCall ? callEntry!.timestampMs : first.timestampMs;
+  DateTime get timestamp => isCall
+      ? DateTime.fromMillisecondsSinceEpoch(callEntry!.timestampMs)
+      : first.timestamp;
+  DateTime get lastTimestamp => isCall
+      ? DateTime.fromMillisecondsSinceEpoch(callEntry!.timestampMs)
+      : last.timestamp;
+  String get senderId => isCall ? '' : first.senderId;
+  bool get isOwn => !isCall && first.isOwn;
+  List<String> get messageIds => isCall
+      ? const <String>[]
+      : isAlbum
+          ? items.map((m) => m.id).toList(growable: false)
+          : [singleMessage!.id];
 }
 
 class _SelectionActionBar extends StatelessWidget {
@@ -3600,6 +3750,282 @@ class _TimelineSkeletonState extends State<_TimelineSkeleton>
           ),
         );
       },
+    );
+  }
+}
+
+class _DesktopRestoreKeysBanner extends StatelessWidget {
+  const _DesktopRestoreKeysBanner({
+    required this.isRtl,
+    this.onRestore,
+  });
+
+  final bool isRtl;
+  final VoidCallback? onRestore;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const warnColor = Color(0xFFFF9F0A);
+
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: Color.alphaBlend(
+              warnColor.withValues(alpha: isDark ? 0.14 : 0.10),
+              p.headerBg.withValues(alpha: isDark ? 0.88 : 0.92),
+            ),
+            border: Border(
+              bottom: BorderSide(
+                color: warnColor.withValues(alpha: 0.28),
+                width: 0.8,
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.key_rounded,
+                size: 16,
+                color: warnColor,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  isRtl
+                      ? 'پیام‌های رمزنگاری‌شده قدیمی به کلید بازیابی یا خروجی کلید نیاز دارند'
+                      : 'Older encrypted messages need your recovery key or key export',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.92)
+                        : const Color(0xFF2B2111),
+                  ),
+                ),
+              ),
+              if (onRestore != null) ...[
+                const SizedBox(width: 10),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    backgroundColor: warnColor,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    minimumSize: const Size(0, 26),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: onRestore,
+                  child: Text(
+                    isRtl ? 'بازیابی کلیدها' : 'Restore Keys',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.0,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopTimelineCallLogCard extends StatelessWidget {
+  const _DesktopTimelineCallLogCard({
+    required this.entry,
+    required this.isRtl,
+    required this.animate,
+    this.onCallBack,
+  });
+
+  final CallHistoryEntry entry;
+  final bool isRtl;
+  final bool animate;
+  final VoidCallback? onCallBack;
+
+  static String _formatDuration(int totalSeconds) {
+    final m = totalSeconds ~/ 60;
+    final s = totalSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final timeStr = DateFormat('HH:mm').format(
+      DateTime.fromMillisecondsSinceEpoch(entry.timestampMs),
+    );
+
+    final Color accentColor;
+    final IconData arrowIcon;
+    final String kindText;
+
+    if (entry.outcome == CallOutcome.missed) {
+      accentColor = const Color(0xFFFF453A);
+      arrowIcon = Icons.call_missed_rounded;
+      kindText = entry.isVideo
+          ? (isRtl ? 'تماس تصویری بی‌پاسخ' : 'Missed video call')
+          : (isRtl ? 'تماس صوتی بی‌پاسخ' : 'Missed voice call');
+    } else if (entry.outcome == CallOutcome.declined) {
+      accentColor = const Color(0xFFFF453A);
+      arrowIcon = entry.direction == CallDirection.incoming
+          ? Icons.call_missed_rounded
+          : Icons.call_missed_outgoing_rounded;
+      kindText = entry.isVideo
+          ? (isRtl ? 'تماس تصویری رد شده' : 'Declined video call')
+          : (isRtl ? 'تماس صوتی رد شده' : 'Declined voice call');
+    } else if (entry.outcome == CallOutcome.cancelled) {
+      accentColor = const Color(0xFF4F8FF7);
+      arrowIcon = Icons.call_made_rounded;
+      kindText = entry.isVideo
+          ? (isRtl ? 'تماس تصویری لغو شده' : 'Cancelled video call')
+          : (isRtl ? 'تماس صوتی لغو شده' : 'Cancelled voice call');
+    } else if (entry.direction == CallDirection.incoming) {
+      accentColor = const Color(0xFF34C759);
+      arrowIcon = Icons.call_received_rounded;
+      kindText = entry.isVideo
+          ? (isRtl ? 'تماس تصویری ورودی' : 'Incoming video call')
+          : (isRtl ? 'تماس صوتی ورودی' : 'Incoming voice call');
+    } else {
+      accentColor = const Color(0xFF4F8FF7);
+      arrowIcon = Icons.call_made_rounded;
+      kindText = entry.isVideo
+          ? (isRtl ? 'تماس تصویری خروجی' : 'Outgoing video call')
+          : (isRtl ? 'تماس صوتی خروجی' : 'Outgoing voice call');
+    }
+
+    final label = (entry.outcome == CallOutcome.answered && entry.durationSeconds > 0)
+        ? '$kindText · ${_formatDuration(entry.durationSeconds)}'
+        : kindText;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+      child: Center(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 360),
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 8, 8),
+              decoration: BoxDecoration(
+                color: (isDark ? p.surfaceElevated : Colors.white)
+                    .withValues(alpha: isDark ? 0.86 : 0.92),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.10)
+                      : Colors.black.withValues(alpha: 0.08),
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: accentColor.withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(arrowIcon, size: 16, color: accentColor),
+                  ),
+                  const SizedBox(width: 9),
+                  Flexible(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              entry.isVideo
+                                  ? Icons.videocam_rounded
+                                  : Icons.call_rounded,
+                              size: 13.5,
+                              color: entry.outcome == CallOutcome.missed
+                                  ? accentColor
+                                  : p.mutedText,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: entry.outcome == CallOutcome.missed
+                                      ? accentColor
+                                      : Theme.of(context).colorScheme.onSurface,
+                                  height: 1.2,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          timeStr,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: p.mutedText,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (onCallBack != null) ...[
+                    const SizedBox(width: 10),
+                    PressScale(
+                      enabled: animate,
+                      onTap: onCallBack,
+                      child: Tooltip(
+                        message: entry.isVideo
+                            ? (isRtl ? 'تماس تصویری مجدد' : 'Call back (video)')
+                            : (isRtl ? 'تماس صوتی مجدد' : 'Call back (voice)'),
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: p.accent.withValues(alpha: 0.14),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            entry.isVideo
+                                ? Icons.videocam_rounded
+                                : Icons.call_rounded,
+                            size: 16,
+                            color: p.accent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

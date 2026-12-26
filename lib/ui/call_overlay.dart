@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -17,10 +18,14 @@ class CallOverlayLayer extends StatefulWidget {
   State<CallOverlayLayer> createState() => _CallOverlayLayerState();
 }
 
+enum _PinnedTile { none, screen, remote, local }
+
 class _CallOverlayLayerState extends State<CallOverlayLayer> {
   Offset _pipOffset = const Offset(20, 20);
   bool _drawingBoardOpen = false;
   bool _reactionPickerOpen = false;
+  _PinnedTile _pinnedTile = _PinnedTile.none;
+  bool _wasPresenting = false;
   final List<_AnnotationStroke> _strokes = [];
 
   @override
@@ -32,9 +37,16 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
         if (call.phase == CallPhase.idle) {
           _drawingBoardOpen = false;
           _reactionPickerOpen = false;
+          _pinnedTile = _PinnedTile.none;
+          _wasPresenting = false;
           _strokes.clear();
           return const SizedBox.shrink();
         }
+        final isPresenting = call.screenSharing || call.remoteIsScreenSharing;
+        if (_wasPresenting && !isPresenting && _pinnedTile == _PinnedTile.screen) {
+          _pinnedTile = _PinnedTile.none;
+        }
+        _wasPresenting = isPresenting;
 
         if (call.phase == CallPhase.incomingRinging) {
           return _IncomingCallBanner(call: call);
@@ -79,9 +91,13 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
         return _FullCallStage(
           call: call,
           pipOffset: _pipOffset,
+          pinnedTile: _pinnedTile,
           drawingBoardOpen: _drawingBoardOpen,
           reactionPickerOpen: _reactionPickerOpen,
           strokes: _strokes,
+          onPinTile: (tile) => setState(() {
+            _pinnedTile = _pinnedTile == tile ? _PinnedTile.none : tile;
+          }),
           onToggleDrawingBoard: () => setState(() {
             _drawingBoardOpen = !_drawingBoardOpen;
             if (_drawingBoardOpen) _reactionPickerOpen = false;
@@ -118,15 +134,21 @@ class _IncomingCallBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final size = MediaQuery.sizeOf(context);
+    final safePadding = MediaQuery.paddingOf(context);
+    final isNarrow = size.width < 860;
+    final topOffset = isNarrow ? math.max(18.0, safePadding.top + 10.0) : 18.0;
+    final rightOffset = isNarrow ? 12.0 : 18.0;
+    final bannerWidth = isNarrow ? (size.width - 24.0).clamp(240.0, 340.0) : 340.0;
     return Positioned(
-      top: 18,
-      right: 18,
+      top: topOffset,
+      right: rightOffset,
       child: Material(
         elevation: 12,
         color: p.headerBg,
         borderRadius: BorderRadius.circular(16),
         child: Container(
-          width: 340,
+          width: bannerWidth,
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
@@ -191,8 +213,9 @@ class _ActiveCallMiniBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final screenW = MediaQuery.sizeOf(context).width;
+    final safeTop = MediaQuery.paddingOf(context).top;
     final isNarrow = screenW < 860;
-    final topInset = isNarrow ? 34.0 : 10.0;
+    final topInset = isNarrow ? math.max(34.0, safeTop + 10.0) : 10.0;
     return Positioned(
       top: topInset,
       left: 0,
@@ -310,9 +333,11 @@ class _FullCallStage extends StatelessWidget {
   const _FullCallStage({
     required this.call,
     required this.pipOffset,
+    required this.pinnedTile,
     required this.drawingBoardOpen,
     required this.reactionPickerOpen,
     required this.strokes,
+    required this.onPinTile,
     required this.onToggleDrawingBoard,
     required this.onCloseDrawingBoard,
     required this.onToggleReactionPicker,
@@ -325,9 +350,11 @@ class _FullCallStage extends StatelessWidget {
 
   final CallController call;
   final Offset pipOffset;
+  final _PinnedTile pinnedTile;
   final bool drawingBoardOpen;
   final bool reactionPickerOpen;
   final List<_AnnotationStroke> strokes;
+  final ValueChanged<_PinnedTile> onPinTile;
   final VoidCallback onToggleDrawingBoard;
   final VoidCallback onCloseDrawingBoard;
   final VoidCallback onToggleReactionPicker;
@@ -348,6 +375,60 @@ class _FullCallStage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final size = MediaQuery.sizeOf(context);
+    final isPipMode = size.height < 280 || size.width < 280;
+    if (isPipMode) {
+      final Widget pipBody;
+      if (_hasRemoteVideo) {
+        pipBody = RTCVideoView(
+          call.remoteRenderer,
+          mirror: false,
+          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+        );
+      } else if (_hasLocalCamera) {
+        pipBody = RTCVideoView(
+          call.localRenderer,
+          mirror: false,
+          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+        );
+      } else if (call.screenSharing) {
+        pipBody = RTCVideoView(
+          call.screenRenderer,
+          mirror: false,
+          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+        );
+      } else {
+        final avatarRadius = (math.min(size.width, size.height) * 0.24).clamp(18.0, 40.0);
+        pipBody = Center(
+          child: CircleAvatar(
+            radius: avatarRadius,
+            backgroundColor: p.accent,
+            child: Text(
+              _peerInitial(call.peerName),
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: (avatarRadius * 0.78).clamp(14.0, 30.0),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        );
+      }
+      return Positioned.fill(
+        child: ColoredBox(
+          color: const Color(0xFF0B111A),
+          child: pipBody,
+        ),
+      );
+    }
+
+    final safePadding = MediaQuery.paddingOf(context);
+    final isNarrow = size.width < 860;
+    final isCompact = size.width < 560;
+    final safeTop = isNarrow ? safePadding.top : 0.0;
+    final safeBottom = isNarrow ? safePadding.bottom : 0.0;
+    final stageBottomPad = (isCompact ? 86.0 : 94.0) + safeBottom;
+
     return Positioned.fill(
       child: Material(
         color: const Color(0xF50B111A),
@@ -356,18 +437,35 @@ class _FullCallStage extends StatelessWidget {
             // Adaptive video / screen-share / voice stage
             Positioned.fill(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 62, 16, 94),
+                padding: EdgeInsets.fromLTRB(
+                  isCompact ? 12 : 16,
+                  62 + safeTop,
+                  isCompact ? 12 : 16,
+                  stageBottomPad,
+                ),
                 child: ValueListenableBuilder<RTCVideoValue>(
                   valueListenable: call.remoteRenderer,
                   builder: (context, remoteVal, _) {
                     return ValueListenableBuilder<RTCVideoValue>(
                       valueListenable: call.localRenderer,
                       builder: (context, localVal, _) {
-                        return _buildStage(
-                          context: context,
-                          accent: p.accent,
-                          remoteVal: remoteVal,
-                          localVal: localVal,
+                        return ValueListenableBuilder<RTCVideoValue>(
+                          valueListenable: call.screenRenderer,
+                          builder: (context, localScreenVal, _) {
+                            return ValueListenableBuilder<RTCVideoValue>(
+                              valueListenable: call.remoteScreenRenderer,
+                              builder: (context, remoteScreenVal, _) {
+                                return _buildStage(
+                                  context: context,
+                                  accent: p.accent,
+                                  remoteVal: remoteVal,
+                                  localVal: localVal,
+                                  remoteScreenVal: remoteScreenVal,
+                                  localScreenVal: localScreenVal,
+                                );
+                              },
+                            );
+                          },
                         );
                       },
                     );
@@ -377,7 +475,7 @@ class _FullCallStage extends StatelessWidget {
             ),
             // Top bar: minimize back to chat browsing, layout switcher, network quality, pop out mini window
             Positioned(
-              top: 16,
+              top: 16 + safeTop,
               left: 16,
               right: 16,
               child: LayoutBuilder(
@@ -479,7 +577,7 @@ class _FullCallStage extends StatelessWidget {
             // Non-fatal in-call warning (e.g. screen-share permission error)
             if (call.errorMessage != null && call.phase == CallPhase.connected)
               Positioned(
-                top: 64,
+                top: 64 + safeTop,
                 left: 0,
                 right: 0,
                 child: Center(
@@ -509,7 +607,7 @@ class _FullCallStage extends StatelessWidget {
                   final useContain = localPortrait || call.screenSharing;
                   return Positioned(
                     right: pipOffset.dx,
-                    bottom: 96 + pipOffset.dy,
+                    bottom: 96 + safeBottom + pipOffset.dy,
                     child: GestureDetector(
                       onPanUpdate: (d) => onPipDrag(d.delta),
                       child: Container(
@@ -533,7 +631,7 @@ class _FullCallStage extends StatelessWidget {
                           children: [
                             RTCVideoView(
                               call.localRenderer,
-                              mirror: !call.screenSharing,
+                              mirror: false,
                               objectFit: useContain
                                   ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
                                   : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
@@ -560,7 +658,7 @@ class _FullCallStage extends StatelessWidget {
             if (drawingBoardOpen)
               Positioned.fill(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 62, 16, 94),
+                  padding: EdgeInsets.fromLTRB(16, 62 + safeTop, 16, 94 + safeBottom),
                   child: _AnnotationOverlay(
                     strokes: strokes,
                     accent: p.accent,
@@ -580,7 +678,7 @@ class _FullCallStage extends StatelessWidget {
             // Reaction picker popover above bottom call bar
             if (reactionPickerOpen)
               Positioned(
-                bottom: 88,
+                bottom: 88 + safeBottom,
                 left: 0,
                 right: 0,
                 child: Center(
@@ -589,113 +687,13 @@ class _FullCallStage extends StatelessWidget {
               ),
             // Bottom control bar
             Positioned(
-              bottom: 24,
-              left: 0,
-              right: 0,
+              bottom: (isCompact ? 16.0 : 24.0) + safeBottom,
+              left: 12,
+              right: 12,
               child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xD917212B),
-                    borderRadius: BorderRadius.circular(28),
-                    border: Border.all(color: Colors.white10),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x55000000),
-                        blurRadius: 24,
-                        offset: Offset(0, 8),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _CallControlButton(
-                        icon: call.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                        label: call.micMuted ? 'Unmute' : 'Mute',
-                        active: !call.micMuted,
-                        onTap: call.toggleMic,
-                      ),
-                      const SizedBox(width: 12),
-                      if (call.isVideo) ...[
-                        _CallControlButton(
-                          icon: call.cameraEnabled ? Icons.videocam_rounded : Icons.videocam_off_rounded,
-                          label: 'Camera',
-                          active: call.cameraEnabled,
-                          onTap: call.toggleCamera,
-                        ),
-                        const SizedBox(width: 12),
-                        _CallControlButton(
-                          icon: call.screenSharing ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
-                          label: call.screenSharing ? 'Stop sharing' : 'Share screen',
-                          active: call.screenSharing,
-                          onTap: () => _onScreenShareTap(context, call),
-                        ),
-                        const SizedBox(width: 12),
-                        if (call.videoDevices.length > 1) ...[
-                          PopupMenuButton<String>(
-                            tooltip: 'Switch camera',
-                            icon: const Icon(Icons.cameraswitch_rounded, color: Colors.white),
-                            onSelected: call.switchVideoDevice,
-                            itemBuilder: (_) => [
-                              for (final d in call.videoDevices)
-                                PopupMenuItem(
-                                  value: d.deviceId,
-                                  child: Row(
-                                    children: [
-                                      if (call.selectedVideoInputId == d.deviceId)
-                                        const Padding(
-                                          padding: EdgeInsets.only(right: 8),
-                                          child: Icon(Icons.check_rounded, size: 16),
-                                        ),
-                                      Expanded(
-                                        child: Text(
-                                          d.label.isEmpty ? d.deviceId : d.label,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                      ],
-                      _CallControlButton(
-                        icon: Icons.add_reaction_rounded,
-                        label: 'Send reaction',
-                        active: !reactionPickerOpen,
-                        activeColor: reactionPickerOpen ? p.accent : null,
-                        onTap: onToggleReactionPicker,
-                      ),
-                      const SizedBox(width: 12),
-                      _CallControlButton(
-                        icon: Icons.draw_rounded,
-                        label: drawingBoardOpen ? 'Close drawing board' : 'Drawing board',
-                        active: true,
-                        activeColor: drawingBoardOpen ? p.accent : null,
-                        onTap: onToggleDrawingBoard,
-                      ),
-                      const SizedBox(width: 12),
-                      _CallControlButton(
-                        icon: Icons.tune_rounded,
-                        label: 'Audio, video & window settings',
-                        active: true,
-                        onTap: () => _openDevicePickerPopover(context, call),
-                      ),
-                      const SizedBox(width: 12),
-                      IconButton.filled(
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.redAccent,
-                          padding: const EdgeInsets.all(14),
-                        ),
-                        icon: const Icon(Icons.call_end_rounded, color: Colors.white),
-                        onPressed: call.hangUp,
-                      ),
-                    ],
-                  ),
-                ),
+                child: isCompact
+                    ? _buildCompactControlBar(context, p.accent)
+                    : _buildDesktopControlBar(context, p.accent, size.width - 24),
               ),
             ),
           ],
@@ -704,15 +702,230 @@ class _FullCallStage extends StatelessWidget {
     );
   }
 
-  bool get _hasLocalVideo => (call.isVideo && call.cameraEnabled) || call.screenSharing;
+  Widget _buildCompactControlBar(BuildContext context, Color accent) {
+    final canShare = call.isVideo || call.phase == CallPhase.connected;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xE017212B),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: Colors.white12),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x66000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _CallControlButton(
+            icon: call.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+            label: call.micMuted ? 'Unmute' : 'Mute',
+            active: !call.micMuted,
+            compact: true,
+            onTap: call.toggleMic,
+          ),
+          if (call.isVideo) ...[
+            const SizedBox(width: 8),
+            _CallControlButton(
+              icon: call.cameraEnabled ? Icons.videocam_rounded : Icons.videocam_off_rounded,
+              label: 'Camera',
+              active: call.cameraEnabled,
+              compact: true,
+              onTap: call.toggleCamera,
+            ),
+          ],
+          if (canShare) ...[
+            const SizedBox(width: 8),
+            _CallControlButton(
+              icon: call.screenSharing ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+              label: call.screenSharing ? 'Stop sharing' : 'Share screen',
+              active: true,
+              activeColor: call.screenSharing ? accent : null,
+              compact: true,
+              onTap: () => _onScreenShareTap(context, call),
+            ),
+          ],
+          const SizedBox(width: 8),
+          _CallControlButton(
+            icon: Icons.more_horiz_rounded,
+            label: 'More options',
+            active: true,
+            activeColor: (drawingBoardOpen || reactionPickerOpen) ? accent : null,
+            compact: true,
+            onTap: () => _openCompactMoreSheet(
+              context: context,
+              call: call,
+              accent: accent,
+              drawingBoardOpen: drawingBoardOpen,
+              onPickReaction: onPickReaction,
+              onToggleDrawingBoard: onToggleDrawingBoard,
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 46,
+            height: 46,
+            child: IconButton.filled(
+              style: IconButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                padding: EdgeInsets.zero,
+              ),
+              icon: const Icon(Icons.call_end_rounded, color: Colors.white, size: 22),
+              onPressed: call.hangUp,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopControlBar(BuildContext context, Color accent, double maxWidth) {
+    final canShare = call.isVideo || call.phase == CallPhase.connected;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xD917212B),
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(color: Colors.white10),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x55000000),
+              blurRadius: 24,
+              offset: Offset(0, 8),
+            ),
+          ],
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _CallControlButton(
+                icon: call.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                label: call.micMuted ? 'Unmute' : 'Mute',
+                active: !call.micMuted,
+                onTap: call.toggleMic,
+              ),
+              const SizedBox(width: 12),
+              if (call.isVideo) ...[
+                _CallControlButton(
+                  icon: call.cameraEnabled ? Icons.videocam_rounded : Icons.videocam_off_rounded,
+                  label: 'Camera',
+                  active: call.cameraEnabled,
+                  onTap: call.toggleCamera,
+                ),
+                const SizedBox(width: 12),
+              ],
+              if (canShare) ...[
+                _CallControlButton(
+                  icon: call.screenSharing ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
+                  label: call.screenSharing ? 'Stop sharing' : 'Share screen',
+                  active: true,
+                  activeColor: call.screenSharing ? accent : null,
+                  onTap: () => _onScreenShareTap(context, call),
+                ),
+                const SizedBox(width: 12),
+              ],
+              if (call.isVideo && call.videoDevices.length > 1) ...[
+                PopupMenuButton<String>(
+                  tooltip: 'Switch camera',
+                  icon: const Icon(Icons.cameraswitch_rounded, color: Colors.white),
+                  onSelected: call.switchVideoDevice,
+                  itemBuilder: (_) => [
+                    for (final d in call.videoDevices)
+                      PopupMenuItem(
+                        value: d.deviceId,
+                        child: Row(
+                          children: [
+                            if (call.selectedVideoInputId == d.deviceId)
+                              const Padding(
+                                padding: EdgeInsets.only(right: 8),
+                                child: Icon(Icons.check_rounded, size: 16),
+                              ),
+                            Expanded(
+                              child: Text(
+                                d.label.isEmpty ? d.deviceId : d.label,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(width: 4),
+              ],
+              _CallControlButton(
+                icon: Icons.add_reaction_rounded,
+                label: 'Send reaction',
+                active: !reactionPickerOpen,
+                activeColor: reactionPickerOpen ? accent : null,
+                onTap: onToggleReactionPicker,
+              ),
+              const SizedBox(width: 12),
+              _CallControlButton(
+                icon: Icons.draw_rounded,
+                label: drawingBoardOpen ? 'Close drawing board' : 'Drawing board',
+                active: true,
+                activeColor: drawingBoardOpen ? accent : null,
+                onTap: onToggleDrawingBoard,
+              ),
+              const SizedBox(width: 12),
+              _CallControlButton(
+                icon: Icons.tune_rounded,
+                label: 'Audio, video & window settings',
+                active: true,
+                onTap: () => _openDevicePickerPopover(context, call),
+              ),
+              const SizedBox(width: 12),
+              IconButton.filled(
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.redAccent,
+                  padding: const EdgeInsets.all(14),
+                ),
+                icon: const Icon(Icons.call_end_rounded, color: Colors.white),
+                onPressed: call.hangUp,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool get _hasLocalCamera => call.isVideo && call.cameraEnabled;
+  bool get _hasLocalVideo => _hasLocalCamera || call.screenSharing;
   bool get _hasRemoteVideo => call.hasRemoteStream && (call.isVideo || call.remoteIsScreenSharing);
   bool get _isAnyScreenSharing => call.screenSharing || call.remoteIsScreenSharing;
 
   bool get _shouldShowFloatingPip {
     if (!_hasLocalVideo) return false;
     if (_isAnyScreenSharing) return false;
-    if (call.gridMode == CallGridMode.grid) return false;
-    return true;
+    if (call.gridMode == CallGridMode.spotlight) return true;
+    if (pinnedTile == _PinnedTile.remote) return true;
+    return false;
+  }
+
+  RTCVideoViewObjectFit _smartFit({
+    required double videoAspect,
+    required double tileAspect,
+    bool forceContain = false,
+  }) {
+    if (forceContain) return RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+    if (!_isValidAspect(videoAspect) || !_isValidAspect(tileAspect)) {
+      return RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
+    }
+    final videoPortrait = videoAspect < 0.85;
+    final tilePortrait = tileAspect < 0.9;
+    return videoPortrait == tilePortrait
+        ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+        : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
   }
 
   Widget _buildStage({
@@ -720,88 +933,190 @@ class _FullCallStage extends StatelessWidget {
     required Color accent,
     required RTCVideoValue remoteVal,
     required RTCVideoValue localVal,
+    required RTCVideoValue remoteScreenVal,
+    required RTCVideoValue localScreenVal,
   }) {
     final remotePortrait = _isPortraitAspect(remoteVal.aspectRatio);
     final localPortrait = _isPortraitAspect(localVal.aspectRatio);
     final connected = call.phase == CallPhase.connected;
+    final peerLabel = call.peerName ?? 'Peer';
+    final remoteSpeaking = connected && !call.remoteMuted;
+    final localSpeaking = connected && !call.micMuted;
 
-    // 1. Screen share layout: always promote shared screen to primary stage (Contain, never cropped)
-    // and dock camera tile(s) cleanly alongside (wide) or below (narrow).
+    // 1. Presenting mode (local OR remote): unified Google Meet-style layout
+    // with large rounded presenter stage + side rail (>= 720) or bottom filmstrip (< 720).
+    // Supports dual-video remote webcam AND legacy single-track fallback cleanly.
     if (_isAnyScreenSharing) {
-      final localIsStage = call.screenSharing;
-      final stageTile = _VideoFrameTile(
-        renderer: localIsStage ? call.localRenderer : call.remoteRenderer,
-        mirror: false,
-        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-        label: localIsStage ? 'You are sharing' : '${call.peerName ?? "Peer"} · Screen share',
-        leadingIcon: Icons.present_to_all_rounded,
-        isMuted: localIsStage ? call.micMuted : call.remoteMuted,
-        activeHalo: connected,
-        accent: accent,
-      );
+      final isLocalPresenting = call.screenSharing;
+      final presenterRenderer = isLocalPresenting
+          ? call.screenRenderer
+          : (call.remoteHasSeparateScreenTrack
+              ? call.remoteScreenRenderer
+              : call.remoteRenderer);
+      final presenterVal = isLocalPresenting
+          ? localScreenVal
+          : (call.remoteHasSeparateScreenTrack ? remoteScreenVal : remoteVal);
 
-      final Widget dockTile;
-      if (localIsStage) {
-        dockTile = _hasRemoteVideo
-            ? _VideoFrameTile(
-                renderer: call.remoteRenderer,
+      Widget buildPresenterTile({required bool compact}) {
+        return Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF0A0F16),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: connected ? accent.withValues(alpha: 0.48) : Colors.white12,
+              width: connected ? 1.5 : 1,
+            ),
+            boxShadow: (!compact && connected)
+                ? [
+                    BoxShadow(
+                      color: accent.withValues(alpha: 0.16),
+                      blurRadius: 20,
+                    ),
+                  ]
+                : null,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              RTCVideoView(
+                presenterRenderer,
                 mirror: false,
-                objectFit: remotePortrait
-                    ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                    : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                label: call.peerName ?? 'Peer',
-                isMuted: call.remoteMuted,
-                activeHalo: connected,
-                accent: accent,
-              )
-            : _AvatarTile(
-                peerName: call.peerName ?? 'Call',
-                subtitle: _phaseSubtitle(),
-                accent: accent,
-                isMuted: call.remoteMuted,
-                compact: true,
-              );
-      } else {
-        dockTile = _hasLocalVideo
-            ? _VideoFrameTile(
-                renderer: call.localRenderer,
-                mirror: true,
-                objectFit: localPortrait
-                    ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                    : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                label: 'You',
-                isMuted: call.micMuted,
-                accent: accent,
-              )
-            : _AvatarTile(
-                peerName: 'You',
-                subtitle: call.micMuted ? 'Muted' : 'Mic active',
-                accent: accent,
-                isMuted: call.micMuted,
-                compact: true,
-              );
+                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+              ),
+              Positioned(
+                left: compact ? 8 : 12,
+                top: compact ? 8 : 12,
+                right: compact ? 8 : null,
+                child: _PresenterPill(
+                  label: isLocalPresenting
+                      ? (compact ? 'Your screen' : 'You are presenting')
+                      : (compact ? '$peerLabel · Screen' : '$peerLabel is presenting'),
+                  accent: accent,
+                  compact: compact,
+                  showStop: isLocalPresenting && !compact,
+                  onStop: call.toggleScreenShare,
+                ),
+              ),
+            ],
+          ),
+        );
       }
+
+      final remoteHasWebcam = call.remoteHasSeparateScreenTrack || !call.remoteIsScreenSharing;
+      Widget buildRemoteTile({required bool compact}) {
+        if (remoteHasWebcam && _hasRemoteVideo) {
+          return _ResponsiveVideoTile(
+            renderer: call.remoteRenderer,
+            videoAspect: remoteVal.aspectRatio,
+            mirror: false,
+            label: peerLabel,
+            isMuted: call.remoteMuted,
+            activeHalo: remoteSpeaking,
+            accent: accent,
+            fitBuilder: _smartFit,
+            compact: compact,
+          );
+        }
+        return _AvatarTile(
+          peerName: peerLabel,
+          subtitle: call.remoteIsScreenSharing && !call.remoteHasSeparateScreenTrack
+              ? '$peerLabel (presenting)'
+              : _phaseSubtitle(),
+          accent: accent,
+          isMuted: call.remoteMuted,
+          compact: compact,
+          activeHalo: remoteSpeaking,
+        );
+      }
+
+      Widget buildLocalTile({required bool compact}) {
+        if (_hasLocalCamera) {
+          return _ResponsiveVideoTile(
+            renderer: call.localRenderer,
+            videoAspect: localVal.aspectRatio,
+            mirror: false,
+            label: 'You',
+            isMuted: call.micMuted,
+            activeHalo: localSpeaking,
+            accent: accent,
+            fitBuilder: _smartFit,
+            compact: compact,
+          );
+        }
+        return _AvatarTile(
+          peerName: 'You',
+          subtitle: call.micMuted ? 'Muted' : 'Camera off',
+          accent: accent,
+          isMuted: call.micMuted,
+          compact: compact,
+          activeHalo: localSpeaking,
+        );
+      }
+
+      // Pin / swap focus support: tap any filmstrip tile to promote it.
+      final activePin = pinnedTile == _PinnedTile.none ? _PinnedTile.screen : pinnedTile;
+      final Widget primaryStage = switch (activePin) {
+        _PinnedTile.remote => GestureDetector(
+            onTap: () => onPinTile(_PinnedTile.screen),
+            child: buildRemoteTile(compact: false),
+          ),
+        _PinnedTile.local => GestureDetector(
+            onTap: () => onPinTile(_PinnedTile.screen),
+            child: buildLocalTile(compact: false),
+          ),
+        _ => buildPresenterTile(compact: false),
+      };
+
+      final stripEntries = <({Widget child, double aspect, _PinnedTile id})>[
+        if (activePin != _PinnedTile.screen)
+          (
+            child: buildPresenterTile(compact: true),
+            aspect: _isPortraitAspect(presenterVal.aspectRatio) ? 3 / 4 : 16 / 10,
+            id: _PinnedTile.screen,
+          ),
+        if (activePin != _PinnedTile.remote)
+          (
+            child: buildRemoteTile(compact: true),
+            aspect: (remoteHasWebcam && remotePortrait) ? 3 / 4 : 16 / 10,
+            id: _PinnedTile.remote,
+          ),
+        if (activePin != _PinnedTile.local)
+          (
+            child: buildLocalTile(compact: true),
+            aspect: (_hasLocalCamera && localPortrait) ? 3 / 4 : 16 / 10,
+            id: _PinnedTile.local,
+          ),
+      ];
 
       return LayoutBuilder(
         builder: (_, constraints) {
-          final wide = constraints.maxWidth >= 860;
+          final wide = constraints.maxWidth >= 720;
           if (wide) {
             return Row(
               children: [
-                Expanded(child: stageTile),
+                Expanded(child: primaryStage),
                 const SizedBox(width: 14),
                 SizedBox(
-                  width: 224,
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      AspectRatio(
-                        aspectRatio: localIsStage
-                            ? (remotePortrait ? 3 / 4 : 16 / 10)
-                            : (localPortrait ? 3 / 4 : 16 / 10),
-                        child: dockTile,
+                  width: 228,
+                  child: Center(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (int i = 0; i < stripEntries.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 12),
+                            GestureDetector(
+                              onTap: () => onPinTile(stripEntries[i].id),
+                              child: AspectRatio(
+                                aspectRatio: stripEntries[i].aspect,
+                                child: stripEntries[i].child,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ],
@@ -809,16 +1124,28 @@ class _FullCallStage extends StatelessWidget {
           }
           return Column(
             children: [
-              Expanded(child: stageTile),
+              Expanded(child: primaryStage),
               const SizedBox(height: 12),
               SizedBox(
-                height: 118,
+                height: 112,
                 child: Center(
-                  child: AspectRatio(
-                    aspectRatio: localIsStage
-                        ? (remotePortrait ? 3 / 4 : 16 / 10)
-                        : (localPortrait ? 3 / 4 : 16 / 10),
-                    child: dockTile,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (int i = 0; i < stripEntries.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 10),
+                          GestureDetector(
+                            onTap: () => onPinTile(stripEntries[i].id),
+                            child: AspectRatio(
+                              aspectRatio: stripEntries[i].aspect,
+                              child: stripEntries[i].child,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -828,82 +1155,111 @@ class _FullCallStage extends StatelessWidget {
       );
     }
 
-    // 2. Grid mode: adaptive responsive side-by-side (wide) or stacked (narrow) grid.
-    if (call.gridMode == CallGridMode.grid) {
-      final remoteWidget = _hasRemoteVideo
-          ? _VideoFrameTile(
+    // 2. Spotlight mode (explicit or tap-to-pin on a grid tile).
+    if (call.gridMode == CallGridMode.spotlight || pinnedTile == _PinnedTile.remote) {
+      if (!_hasRemoteVideo) return _buildVoicePlaceholder(accent);
+      return GestureDetector(
+        onTap: pinnedTile == _PinnedTile.remote ? () => onPinTile(_PinnedTile.none) : null,
+        child: _VideoFrameTile(
+          renderer: call.remoteRenderer,
+          mirror: false,
+          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+          label: peerLabel,
+          isMuted: call.remoteMuted,
+          activeHalo: remoteSpeaking,
+          accent: accent,
+        ),
+      );
+    }
+
+    if (pinnedTile == _PinnedTile.local && _hasLocalCamera) {
+      return GestureDetector(
+        onTap: () => onPinTile(_PinnedTile.none),
+        child: _VideoFrameTile(
+          renderer: call.localRenderer,
+          mirror: false,
+          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+          label: 'You',
+          isMuted: call.micMuted,
+          activeHalo: localSpeaking,
+          accent: accent,
+        ),
+      );
+    }
+
+    // 3. Pure voice call with neither camera active (unless explicit Grid mode requested).
+    if (!_hasRemoteVideo && !_hasLocalCamera && call.gridMode != CallGridMode.grid) {
+      return _buildVoicePlaceholder(accent);
+    }
+
+    // 4. Google Meet-style balanced grid mode:
+    // Portrait (width < height) => stacked 1x2 equal rounded cards.
+    // Landscape/desktop (width >= height) => side-by-side 2x1 equal rounded cards.
+    final remoteTile = GestureDetector(
+      onTap: _hasRemoteVideo ? () => onPinTile(_PinnedTile.remote) : null,
+      child: _hasRemoteVideo
+          ? _ResponsiveVideoTile(
               renderer: call.remoteRenderer,
+              videoAspect: remoteVal.aspectRatio,
               mirror: false,
-              objectFit: remotePortrait
-                  ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                  : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-              label: call.peerName ?? 'Peer',
+              label: peerLabel,
               isMuted: call.remoteMuted,
-              activeHalo: connected,
+              activeHalo: remoteSpeaking,
               accent: accent,
+              fitBuilder: _smartFit,
             )
           : _AvatarTile(
-              peerName: call.peerName ?? 'Call',
+              peerName: peerLabel,
               subtitle: _phaseSubtitle(),
               statusDetail: call.statusDetail,
               accent: accent,
               isMuted: call.remoteMuted,
-              activeHalo: connected,
-            );
+              activeHalo: remoteSpeaking,
+            ),
+    );
 
-      if (!_hasLocalVideo) {
-        return remoteWidget;
-      }
+    final localTile = GestureDetector(
+      onTap: _hasLocalCamera ? () => onPinTile(_PinnedTile.local) : null,
+      child: _hasLocalCamera
+          ? _ResponsiveVideoTile(
+              renderer: call.localRenderer,
+              videoAspect: localVal.aspectRatio,
+              mirror: false,
+              label: 'You',
+              isMuted: call.micMuted,
+              activeHalo: localSpeaking,
+              accent: accent,
+              fitBuilder: _smartFit,
+            )
+          : _AvatarTile(
+              peerName: 'You',
+              subtitle: call.micMuted ? 'Muted' : 'Camera off',
+              accent: accent,
+              isMuted: call.micMuted,
+              activeHalo: localSpeaking,
+            ),
+    );
 
-      final localWidget = _VideoFrameTile(
-        renderer: call.localRenderer,
-        mirror: true,
-        objectFit: localPortrait
-            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-        label: 'You',
-        isMuted: call.micMuted,
-        accent: accent,
-      );
-
-      return LayoutBuilder(
-        builder: (_, constraints) {
-          final wide = constraints.maxWidth >= 720;
-          if (wide) {
-            return Row(
-              children: [
-                Expanded(child: remoteWidget),
-                const SizedBox(width: 14),
-                Expanded(child: localWidget),
-              ],
-            );
-          }
-          return Column(
+    return LayoutBuilder(
+      builder: (_, constraints) {
+        final landscape = constraints.maxWidth >= constraints.maxHeight;
+        if (landscape) {
+          return Row(
             children: [
-              Expanded(child: remoteWidget),
-              const SizedBox(height: 14),
-              Expanded(child: localWidget),
+              Expanded(child: remoteTile),
+              const SizedBox(width: 14),
+              Expanded(child: localTile),
             ],
           );
-        },
-      );
-    }
-
-    // 3. No remote video yet: clean voice avatar stage.
-    if (!_hasRemoteVideo) {
-      return _buildVoicePlaceholder(accent);
-    }
-
-    // 4. Smart & Spotlight modes: never crop remote stream (Contain in rounded dark mat frame).
-    // When remote is portrait (< 0.85) or spotlight mode, clearly framed with subtle halo.
-    return _VideoFrameTile(
-      renderer: call.remoteRenderer,
-      mirror: false,
-      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-      label: call.peerName ?? 'Peer',
-      isMuted: call.remoteMuted,
-      activeHalo: connected,
-      accent: accent,
+        }
+        return Column(
+          children: [
+            Expanded(child: remoteTile),
+            const SizedBox(height: 12),
+            Expanded(child: localTile),
+          ],
+        );
+      },
     );
   }
 
@@ -977,6 +1333,133 @@ class _FullCallStage extends StatelessWidget {
   }
 }
 
+class _PresenterPill extends StatelessWidget {
+  const _PresenterPill({
+    required this.label,
+    required this.accent,
+    required this.compact,
+    required this.showStop,
+    required this.onStop,
+  });
+
+  final String label;
+  final Color accent;
+  final bool compact;
+  final bool showStop;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 4 : 6,
+      ),
+      decoration: BoxDecoration(
+        color: const Color(0xCC111923),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white24),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x55000000),
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.present_to_all_rounded, color: accent, size: compact ? 12 : 15),
+          SizedBox(width: compact ? 5 : 7),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: compact ? 10.5 : 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (showStop) ...[
+            const SizedBox(width: 10),
+            Material(
+              color: Colors.redAccent.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(10),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: onStop,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  child: Text(
+                    'Stop',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ResponsiveVideoTile extends StatelessWidget {
+  const _ResponsiveVideoTile({
+    required this.renderer,
+    required this.videoAspect,
+    required this.mirror,
+    required this.label,
+    required this.accent,
+    required this.fitBuilder,
+    this.isMuted = false,
+    this.activeHalo = false,
+    this.compact = false,
+  });
+
+  final RTCVideoRenderer renderer;
+  final double videoAspect;
+  final bool mirror;
+  final String label;
+  final Color accent;
+  final RTCVideoViewObjectFit Function({
+    required double videoAspect,
+    required double tileAspect,
+    bool forceContain,
+  }) fitBuilder;
+  final bool isMuted;
+  final bool activeHalo;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (_, constraints) {
+        final tileAspect =
+            constraints.maxHeight > 0 ? constraints.maxWidth / constraints.maxHeight : 16 / 9;
+        return _VideoFrameTile(
+          renderer: renderer,
+          mirror: mirror,
+          objectFit: fitBuilder(videoAspect: videoAspect, tileAspect: tileAspect),
+          label: label,
+          accent: accent,
+          isMuted: isMuted,
+          activeHalo: activeHalo,
+          compact: compact,
+        );
+      },
+    );
+  }
+}
+
 class _VideoFrameTile extends StatelessWidget {
   const _VideoFrameTile({
     required this.renderer,
@@ -984,9 +1467,9 @@ class _VideoFrameTile extends StatelessWidget {
     required this.objectFit,
     required this.label,
     required this.accent,
-    this.leadingIcon,
     this.isMuted = false,
     this.activeHalo = false,
+    this.compact = false,
   });
 
   final RTCVideoRenderer renderer;
@@ -994,9 +1477,9 @@ class _VideoFrameTile extends StatelessWidget {
   final RTCVideoViewObjectFit objectFit;
   final String label;
   final Color accent;
-  final IconData? leadingIcon;
   final bool isMuted;
   final bool activeHalo;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1005,13 +1488,13 @@ class _VideoFrameTile extends StatelessWidget {
         color: const Color(0xFF0A0F16),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: activeHalo ? accent.withValues(alpha: 0.48) : Colors.white12,
-          width: activeHalo ? 1.5 : 1,
+          color: activeHalo ? accent.withValues(alpha: 0.55) : Colors.white12,
+          width: activeHalo ? 1.6 : 1,
         ),
         boxShadow: activeHalo
             ? [
                 BoxShadow(
-                  color: accent.withValues(alpha: 0.16),
+                  color: accent.withValues(alpha: 0.18),
                   blurRadius: 20,
                   spreadRadius: 0,
                 ),
@@ -1028,15 +1511,15 @@ class _VideoFrameTile extends StatelessWidget {
             objectFit: objectFit,
           ),
           if (isMuted)
-            const Positioned(
-              right: 12,
-              top: 12,
-              child: _MutedBadge(),
+            Positioned(
+              right: compact ? 8 : 12,
+              top: compact ? 8 : 12,
+              child: _MutedBadge(compact: compact),
             ),
           Positioned(
-            left: 12,
-            bottom: 12,
-            child: _TileBadge(label: label, icon: leadingIcon),
+            left: compact ? 8 : 12,
+            bottom: compact ? 8 : 12,
+            child: _TileBadge(label: label),
           ),
         ],
       ),
@@ -1187,10 +1670,9 @@ class _MutedBadge extends StatelessWidget {
 }
 
 class _TileBadge extends StatelessWidget {
-  const _TileBadge({required this.label, this.icon});
+  const _TileBadge({required this.label});
 
   final String label;
-  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -1201,18 +1683,11 @@ class _TileBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: Colors.white12),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, color: Colors.white, size: 12.5),
-            const SizedBox(width: 5),
-          ],
-          Text(
-            label,
-            style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w500),
-          ),
-        ],
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w500),
       ),
     );
   }
@@ -1534,6 +2009,7 @@ class _CallControlButton extends StatelessWidget {
     required this.active,
     required this.onTap,
     this.activeColor,
+    this.compact = false,
   });
 
   final IconData icon;
@@ -1541,20 +2017,192 @@ class _CallControlButton extends StatelessWidget {
   final bool active;
   final VoidCallback onTap;
   final Color? activeColor;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final bg = activeColor ??
         (active ? Colors.white24 : Colors.orangeAccent.withValues(alpha: 0.85));
+    final button = IconButton.filled(
+      style: IconButton.styleFrom(
+        backgroundColor: bg,
+        padding: compact ? EdgeInsets.zero : const EdgeInsets.all(12),
+      ),
+      icon: Icon(icon, color: Colors.white, size: compact ? 20 : 20),
+      onPressed: onTap,
+    );
     return Tooltip(
       message: label,
-      child: IconButton.filled(
-        style: IconButton.styleFrom(
-          backgroundColor: bg,
-          padding: const EdgeInsets.all(12),
+      child: compact
+          ? SizedBox(width: 44, height: 44, child: button)
+          : button,
+    );
+  }
+}
+
+Future<void> _openCompactMoreSheet({
+  required BuildContext context,
+  required CallController call,
+  required Color accent,
+  required bool drawingBoardOpen,
+  required ValueChanged<String> onPickReaction,
+  required VoidCallback onToggleDrawingBoard,
+}) async {
+  unawaited(call.refreshDevices());
+  await showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (sheetCtx) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          child: Material(
+            color: const Color(0xF5141D27),
+            borderRadius: BorderRadius.circular(24),
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: Colors.white12),
+              ),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+              child: ListenableBuilder(
+                listenable: call,
+                builder: (_, _) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      // Quick reaction row
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            for (final emoji in _callReactionEmojis)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(18),
+                                onTap: () {
+                                  Navigator.of(sheetCtx).pop();
+                                  onPickReaction(emoji);
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      if (call.isVideo && call.videoDevices.length > 1)
+                        _MoreSheetRow(
+                          icon: Icons.cameraswitch_rounded,
+                          label: 'Switch camera',
+                          onTap: () {
+                            final devices = call.videoDevices;
+                            final curIdx = devices.indexWhere(
+                              (d) => d.deviceId == call.selectedVideoInputId,
+                            );
+                            final next = devices[(curIdx + 1) % devices.length];
+                            Navigator.of(sheetCtx).pop();
+                            unawaited(call.switchVideoDevice(next.deviceId));
+                          },
+                        ),
+                      _MoreSheetRow(
+                        icon: Icons.volume_up_rounded,
+                        label: 'Speaker / Audio output',
+                        onTap: () {
+                          Navigator.of(sheetCtx).pop();
+                          unawaited(_openDevicePickerPopover(context, call));
+                        },
+                      ),
+                      _MoreSheetRow(
+                        icon: Icons.draw_rounded,
+                        label: drawingBoardOpen ? 'Close drawing board' : 'Drawing board',
+                        accent: drawingBoardOpen ? accent : null,
+                        onTap: () {
+                          Navigator.of(sheetCtx).pop();
+                          onToggleDrawingBoard();
+                        },
+                      ),
+                      _MoreSheetRow(
+                        icon: Icons.tune_rounded,
+                        label: 'Call info & settings',
+                        onTap: () {
+                          Navigator.of(sheetCtx).pop();
+                          unawaited(_openDevicePickerPopover(context, call));
+                        },
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
         ),
-        icon: Icon(icon, color: Colors.white, size: 20),
-        onPressed: onTap,
+      );
+    },
+  );
+}
+
+class _MoreSheetRow extends StatelessWidget {
+  const _MoreSheetRow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.accent,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: (accent ?? Colors.white).withValues(alpha: accent != null ? 0.22 : 0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, color: Colors.white, size: 18),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: Colors.white38, size: 18),
+          ],
+        ),
       ),
     );
   }
@@ -2089,7 +2737,7 @@ class _AnnotationPainter extends CustomPainter {
 }
 
 Future<void> _onScreenShareTap(BuildContext context, CallController call) async {
-  if (call.screenSharing) {
+  if (call.screenSharing || !(Platform.isMacOS || Platform.isWindows || Platform.isLinux)) {
     await call.toggleScreenShare();
     return;
   }

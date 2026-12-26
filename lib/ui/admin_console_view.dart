@@ -1027,8 +1027,8 @@ class _AdminConsoleViewState extends State<AdminConsoleView> {
     final roomCount = _snapshot.rooms.length;
     final hasCounts = userCount > 0 || roomCount > 0;
 
-    final kpiCards = <Widget>[
-      AdminStatCard(
+    final kpiCards = <_KpiCardSpec>[
+      _KpiCardSpec(
         icon: Icons.tag_rounded,
         label: _tr('Version', 'نسخه'),
         value: version ?? '—',
@@ -1041,7 +1041,7 @@ class _AdminConsoleViewState extends State<AdminConsoleView> {
             ? () => _sendBareCommand('--version')
             : () => setState(() => _selectedTab = _AdminTab.logs),
       ),
-      AdminStatCard(
+      _KpiCardSpec(
         icon: uptime != null ? Icons.schedule_rounded : Icons.tune_rounded,
         label: uptime != null
             ? _tr('Uptime', 'زمان فعالیت')
@@ -1059,7 +1059,7 @@ class _AdminConsoleViewState extends State<AdminConsoleView> {
             ? () => _sendBareCommand('show-config')
             : () => setState(() => _selectedTab = _AdminTab.logs),
       ),
-      AdminStatCard(
+      _KpiCardSpec(
         icon: Icons.memory_rounded,
         label: _tr('Memory Usage', 'حافظه مصرفی'),
         value: memory != null ? _formatMb(memory.totalMb) : '—',
@@ -1080,7 +1080,7 @@ class _AdminConsoleViewState extends State<AdminConsoleView> {
             ? () => _sendBareCommand('memory-usage')
             : () => setState(() => _selectedTab = _AdminTab.logs),
       ),
-      AdminStatCard(
+      _KpiCardSpec(
         icon: Icons.hub_rounded,
         label: _tr('Accounts & Rooms', 'حساب‌ها و اتاق‌ها'),
         value: hasCounts ? '$userCount / $roomCount' : '—',
@@ -1117,15 +1117,29 @@ class _AdminConsoleViewState extends State<AdminConsoleView> {
         LayoutBuilder(
           builder: (context, constraints) {
             final maxW = constraints.maxWidth;
-            const gap = 14.0;
-            final cols = maxW >= 980 ? 4 : (maxW >= 480 ? 2 : 1);
+            final gap = maxW < 480 ? 10.0 : 14.0;
+            final cols = maxW >= 980 ? 4 : 2;
             final cardW = (maxW - gap * (cols - 1)) / cols;
+            final compact = cardW < 190;
             return Wrap(
               spacing: gap,
               runSpacing: gap,
               children: [
                 for (final card in kpiCards)
-                  SizedBox(width: cardW, child: card),
+                  SizedBox(
+                    width: cardW,
+                    child: compact
+                        ? _CompactKpiCard(spec: card)
+                        : AdminStatCard(
+                            icon: card.icon,
+                            label: card.label,
+                            value: card.value,
+                            subtitle: card.subtitle,
+                            badge: card.badge,
+                            accentColor: card.accentColor,
+                            onTap: card.onTap,
+                          ),
+                  ),
               ],
             );
           },
@@ -7293,4 +7307,167 @@ Future<void> _showFrostedActionSheet({
       );
     },
   );
+}
+
+class _KpiCardSpec {
+  const _KpiCardSpec({
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.subtitle,
+    this.badge,
+    this.accentColor,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final String? subtitle;
+  final String? badge;
+  final Color? accentColor;
+  final VoidCallback? onTap;
+}
+
+class _CompactKpiCard extends StatelessWidget {
+  const _CompactKpiCard({required this.spec});
+
+  final _KpiCardSpec spec;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = _isDarkPalette(context, p);
+    final fg = isDark ? const Color(0xFFF0F4F8) : const Color(0xFF141B22);
+    final secondaryFg = Color.alphaBlend(
+      fg.withValues(alpha: 0.25),
+      p.mutedText,
+    );
+    final accent = spec.accentColor ?? p.accent;
+    final interactive = spec.onTap != null;
+
+    Widget card = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 11),
+      decoration: BoxDecoration(
+        color: p.surfaceElevated,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: p.divider),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: isDark ? 0.18 : 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: accent.withValues(alpha: isDark ? 0.24 : 0.18),
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Icon(spec.icon, size: 14, color: accent),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  spec.label.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.35,
+                    color: p.mutedText,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              spec.value,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                height: 1.08,
+                letterSpacing: -0.35,
+                color: fg,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          if ((spec.subtitle != null && spec.subtitle!.isNotEmpty) ||
+              (spec.badge != null && spec.badge!.isNotEmpty)) ...[
+            const SizedBox(height: 5),
+            Row(
+              children: [
+                if (spec.subtitle != null && spec.subtitle!.isNotEmpty)
+                  Expanded(
+                    child: Text(
+                      spec.subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: secondaryFg,
+                      ),
+                    ),
+                  )
+                else
+                  const Spacer(),
+                if (spec.badge != null && spec.badge!.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: isDark ? 0.18 : 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        spec.badge!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w600,
+                          color: accent,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+
+    if (interactive) {
+      card = Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: spec.onTap,
+          child: card,
+        ),
+      );
+    }
+
+    return card;
+  }
 }

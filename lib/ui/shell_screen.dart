@@ -1,15 +1,20 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 
 import '../core/theme.dart';
 import '../services/call_controller.dart';
+import '../services/call_history_store.dart';
 import '../services/models.dart';
 import '../state/app_controller.dart';
 import 'call_overlay.dart';
 import 'chat_list_pane.dart';
+import 'mobile/mobile_shell.dart';
 import 'new_chat_dialog.dart';
 import 'saved_messages_view.dart';
 import 'settings_view.dart';
@@ -296,6 +301,13 @@ class _ShellScreenState extends State<ShellScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      return MobileShell(
+        controller: widget.controller,
+        callController: widget.callController,
+      );
+    }
+
     final c = widget.controller;
     final room = c.selectedRoom;
     final s = c.strings;
@@ -467,6 +479,24 @@ class _ShellScreenState extends State<ShellScreen> {
                           : () => setState(() => _drawerExprOpen = false),
                     );
 
+                    void startVoiceCall(RoomSummary r) {
+                      widget.callController?.startCall(
+                        targetRoomId: r.id,
+                        targetPeerName: r.displayName,
+                        video: false,
+                        isGroupCall: !r.isDirect,
+                      );
+                    }
+
+                    void startVideoCall(RoomSummary r) {
+                      widget.callController?.startCall(
+                        targetRoomId: r.id,
+                        targetPeerName: r.displayName,
+                        video: true,
+                        isGroupCall: !r.isDirect,
+                      );
+                    }
+
                     final centerChatOrProfile = c.showingSavedMessages
                         ? KeyedSubtree(
                             key: const ValueKey('saved-messages-view'),
@@ -571,25 +601,17 @@ class _ShellScreenState extends State<ShellScreen> {
                                       onOpenUserProfile: _openUserProfileById,
                                       onToggleExpressions: () => _toggleExpressionsForTier(tier),
                                       onRegisterEmojiInserter: (fn) => _emojiInserter = fn,
+                                      onOpenPrivacySettings: () =>
+                                          _openSettings(category: SettingsCategory.privacy),
+                                      onStartVoiceCall: widget.callController != null
+                                          ? startVoiceCall
+                                          : null,
+                                      onStartVideoCall: widget.callController != null
+                                          ? startVideoCall
+                                          : null,
                                     ),
                                   ),
                           );
-
-                    void startVoiceCall(RoomSummary r) {
-                      widget.callController?.startCall(
-                        targetRoomId: r.id,
-                        targetPeerName: r.displayName,
-                        video: false,
-                      );
-                    }
-
-                    void startVideoCall(RoomSummary r) {
-                      widget.callController?.startCall(
-                        targetRoomId: r.id,
-                        targetPeerName: r.displayName,
-                        video: true,
-                      );
-                    }
 
                     final dropOverlay = ValueListenableBuilder<
                         ({bool visible, int count, bool hasMedia, double? dropYFraction})>(
@@ -833,9 +855,16 @@ class _CallsListPane extends StatelessWidget {
   final double width;
   final Widget? bottomOverlay;
 
+  bool _isGroupRoom(String roomId) {
+    final room = controller.allRooms.where((r) => r.id == roomId).firstOrNull;
+    return room != null && !room.isDirect;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isRtl = controller.strings.isRtl;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final dmRooms = controller.allRooms.where((r) => !r.isAdminRoom && !r.isInvite).toList();
 
     return Container(
@@ -845,86 +874,186 @@ class _CallsListPane extends StatelessWidget {
         children: [
           Column(
             children: [
-              const SizedBox(
+              SizedBox(
                 height: 48,
                 child: Center(
                   child: Text(
-                    'Calls',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                    isRtl ? 'تماس‌ها' : 'Calls',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                 ),
               ),
               Divider(height: 1, color: p.divider),
               Expanded(
-                child: dmRooms.isEmpty
-                    ? Center(
+                child: ListenableBuilder(
+                  listenable: controller.callHistoryStore,
+                  builder: (context, _) {
+                    final recentCalls = controller.callHistoryStore.entries;
+                    if (recentCalls.isEmpty && dmRooms.isEmpty) {
+                      return Center(
                         child: Text(
-                          'No contacts available to call',
+                          isRtl
+                              ? 'مخاطبی برای تماس موجود نیست'
+                              : 'No contacts available to call',
                           style: TextStyle(fontSize: 12.5, color: p.mutedText),
                         ),
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(8, 8, 8, 86),
-                        itemCount: dmRooms.length,
-                        itemBuilder: (_, i) {
-                          final r = dmRooms[i];
-                          return ListTile(
-                            dense: true,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                            leading: BriskAvatar(
-                              initials: r.initials,
-                              color: p.accent,
-                              size: 38,
-                              imageBytes: controller.cachedAvatarBytes(r.avatarUrl),
-                              imageKey: r.avatarUrl,
-                              imageLoader: r.avatarUrl != null
-                                  ? () => controller.getAvatarBytes(r.avatarUrl!)
-                                  : null,
+                      );
+                    }
+                    return CustomScrollView(
+                      slivers: [
+                        if (recentCalls.isNotEmpty) ...[
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+                            sliver: SliverToBoxAdapter(
+                              child: Text(
+                                isRtl ? 'تماس‌های اخیر' : 'RECENT CALLS',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: isRtl ? 0 : 0.65,
+                                  color: p.mutedText,
+                                ),
+                              ),
                             ),
-                            title: Text(
-                              r.displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              8,
+                              0,
+                              8,
+                              dmRooms.isEmpty ? 86 : 10,
                             ),
-                            subtitle: Text(
-                              r.isDirect ? 'Direct call' : 'Group room',
-                              style: TextStyle(fontSize: 11, color: p.mutedText),
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  visualDensity: VisualDensity.compact,
-                                  tooltip: 'Voice call',
-                                  icon: Icon(Icons.call_outlined, size: 18, color: p.accent),
-                                  onPressed: callController == null
+                            sliver: SliverList.separated(
+                              itemCount: recentCalls.length,
+                              separatorBuilder: (_, _) => Divider(
+                                height: 1,
+                                indent: 56,
+                                endIndent: 8,
+                                color: p.divider.withValues(alpha: 0.6),
+                              ),
+                              itemBuilder: (_, i) {
+                                final entry = recentCalls[i];
+                                final isGroup = _isGroupRoom(entry.roomId);
+                                return _DesktopRecentCallRow(
+                                  key: ValueKey('desktop-recent-call-${entry.id}'),
+                                  entry: entry,
+                                  isRtl: isRtl,
+                                  isDark: isDark,
+                                  onRedial: callController == null
                                       ? null
                                       : () => callController!.startCall(
-                                            targetRoomId: r.id,
-                                            targetPeerName: r.displayName,
+                                            targetRoomId: entry.roomId,
+                                            targetPeerName: entry.peerName,
+                                            video: entry.isVideo,
+                                            isGroupCall: isGroup,
+                                          ),
+                                  onRedialVoice: callController == null
+                                      ? null
+                                      : () => callController!.startCall(
+                                            targetRoomId: entry.roomId,
+                                            targetPeerName: entry.peerName,
                                             video: false,
-                                            isGroupCall: !r.isDirect,
+                                            isGroupCall: isGroup,
                                           ),
-                                ),
-                                IconButton(
-                                  visualDensity: VisualDensity.compact,
-                                  tooltip: 'Video call',
-                                  icon: Icon(Icons.videocam_outlined, size: 19, color: p.accent),
-                                  onPressed: callController == null
+                                  onRedialVideo: callController == null
                                       ? null
                                       : () => callController!.startCall(
-                                            targetRoomId: r.id,
-                                            targetPeerName: r.displayName,
+                                            targetRoomId: entry.roomId,
+                                            targetPeerName: entry.peerName,
                                             video: true,
-                                            isGroupCall: !r.isDirect,
+                                            isGroupCall: isGroup,
                                           ),
-                                ),
-                              ],
+                                );
+                              },
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        ],
+                        if (dmRooms.isNotEmpty) ...[
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+                            sliver: SliverToBoxAdapter(
+                              child: Text(
+                                isRtl ? 'مخاطبین' : 'CONTACTS',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: isRtl ? 0 : 0.65,
+                                  color: p.mutedText,
+                                ),
+                              ),
+                            ),
+                          ),
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(8, 0, 8, 86),
+                            sliver: SliverList.builder(
+                              itemCount: dmRooms.length,
+                              itemBuilder: (_, i) {
+                                final r = dmRooms[i];
+                                return ListTile(
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  leading: BriskAvatar(
+                                    initials: r.initials,
+                                    color: p.accent,
+                                    size: 38,
+                                    imageBytes: controller.cachedAvatarBytes(r.avatarUrl),
+                                    imageKey: r.avatarUrl,
+                                    imageLoader: r.avatarUrl != null
+                                        ? () => controller.getAvatarBytes(r.avatarUrl!)
+                                        : null,
+                                  ),
+                                  title: Text(
+                                    r.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                  ),
+                                  subtitle: Text(
+                                    r.isDirect
+                                        ? (isRtl ? 'تماس مستقیم' : 'Direct call')
+                                        : (isRtl ? 'تماس گروهی' : 'Group room'),
+                                    style: TextStyle(fontSize: 11, color: p.mutedText),
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        tooltip: isRtl ? 'تماس صوتی' : 'Voice call',
+                                        icon: Icon(Icons.call_outlined, size: 18, color: p.accent),
+                                        onPressed: callController == null
+                                            ? null
+                                            : () => callController!.startCall(
+                                                  targetRoomId: r.id,
+                                                  targetPeerName: r.displayName,
+                                                  video: false,
+                                                  isGroupCall: !r.isDirect,
+                                                ),
+                                      ),
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        tooltip: isRtl ? 'تماس تصویری' : 'Video call',
+                                        icon: Icon(Icons.videocam_outlined, size: 19, color: p.accent),
+                                        onPressed: callController == null
+                                            ? null
+                                            : () => callController!.startCall(
+                                                  targetRoomId: r.id,
+                                                  targetPeerName: r.displayName,
+                                                  video: true,
+                                                  isGroupCall: !r.isDirect,
+                                                ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
               ),
             ],
           ),
@@ -936,6 +1065,202 @@ class _CallsListPane extends StatelessWidget {
               child: Center(child: bottomOverlay!),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _DesktopRecentCallRow extends StatelessWidget {
+  const _DesktopRecentCallRow({
+    super.key,
+    required this.entry,
+    required this.isRtl,
+    required this.isDark,
+    this.onRedial,
+    this.onRedialVoice,
+    this.onRedialVideo,
+  });
+
+  final CallHistoryEntry entry;
+  final bool isRtl;
+  final bool isDark;
+  final VoidCallback? onRedial;
+  final VoidCallback? onRedialVoice;
+  final VoidCallback? onRedialVideo;
+
+  static final DateFormat _timeFmt = DateFormat('HH:mm');
+  static final DateFormat _weekdayFmt = DateFormat('EEE');
+  static final DateFormat _monthDayFmt = DateFormat('MMM d');
+  static final DateFormat _fullDateFmt = DateFormat('y/M/d');
+
+  static String _formatDuration(int totalSeconds) {
+    final m = totalSeconds ~/ 60;
+    final s = totalSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  static String _formatTimestamp(int timestampMs, {required bool isRtl}) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(dt.year, dt.month, dt.day);
+    final diffDays = today.difference(day).inDays;
+
+    if (diffDays <= 0) return _timeFmt.format(dt);
+    if (diffDays == 1) return isRtl ? 'دیروز' : 'Yesterday';
+    if (diffDays < 7) return _weekdayFmt.format(dt);
+    if (dt.year == now.year) return _monthDayFmt.format(dt);
+    return _fullDateFmt.format(dt);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final fg = isDark ? Colors.white : const Color(0xFF141B22);
+    final isMissed = entry.outcome == CallOutcome.missed;
+    final isDeclined = entry.outcome == CallOutcome.declined;
+
+    final Color arrowColor;
+    final IconData arrowIcon;
+    final String outcomeLabel;
+
+    if (isMissed) {
+      arrowColor = const Color(0xFFFF453A);
+      arrowIcon = Icons.call_missed_rounded;
+      outcomeLabel = isRtl ? 'بی‌پاسخ' : 'Missed';
+    } else if (isDeclined) {
+      arrowColor = const Color(0xFFFF453A);
+      arrowIcon = entry.direction == CallDirection.incoming
+          ? Icons.call_missed_rounded
+          : Icons.call_missed_outgoing_rounded;
+      outcomeLabel = isRtl ? 'رد شده' : 'Declined';
+    } else if (entry.outcome == CallOutcome.cancelled) {
+      arrowColor = const Color(0xFF4F8FF7);
+      arrowIcon = Icons.call_made_rounded;
+      outcomeLabel = isRtl ? 'لغو شده' : 'Cancelled';
+    } else if (entry.direction == CallDirection.incoming) {
+      arrowColor = const Color(0xFF34C759);
+      arrowIcon = Icons.call_received_rounded;
+      outcomeLabel = isRtl ? 'ورودی' : 'Incoming';
+    } else {
+      arrowColor = const Color(0xFF4F8FF7);
+      arrowIcon = Icons.call_made_rounded;
+      outcomeLabel = isRtl ? 'خروجی' : 'Outgoing';
+    }
+
+    final typeLabel = entry.isVideo
+        ? (isRtl ? 'تصویری' : 'Video')
+        : (isRtl ? 'صوتی' : 'Voice');
+    final durationLabel =
+        (entry.outcome == CallOutcome.answered && entry.durationSeconds > 0)
+            ? ' · ${_formatDuration(entry.durationSeconds)}'
+            : '';
+    final peerLabel = entry.peerName.trim().isNotEmpty
+        ? entry.peerName.trim()
+        : entry.peerUserId;
+
+    return InkWell(
+      onTap: onRedial,
+      borderRadius: BorderRadius.circular(10),
+      hoverColor: p.hoverChat,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: arrowColor.withValues(alpha: isDark ? 0.16 : 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(arrowIcon, size: 18, color: arrowColor),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          peerLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: isMissed ? arrowColor : fg,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _formatTimestamp(entry.timestampMs, isRtl: isRtl),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: p.mutedText,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Icon(
+                        entry.isVideo
+                            ? Icons.videocam_rounded
+                            : Icons.call_rounded,
+                        size: 12.5,
+                        color: isMissed ? arrowColor : p.mutedText,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          '$typeLabel · $outcomeLabel$durationLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isMissed
+                                ? arrowColor.withValues(alpha: 0.9)
+                                : p.mutedText,
+                            fontWeight: isMissed ? FontWeight.w500 : FontWeight.w400,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: isRtl ? 'تماس صوتی' : 'Voice call',
+              icon: Icon(
+                Icons.call_outlined,
+                size: 17,
+                color: onRedialVoice != null ? p.accent : p.mutedText,
+              ),
+              onPressed: onRedialVoice,
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: isRtl ? 'تماس تصویری' : 'Video call',
+              icon: Icon(
+                Icons.videocam_outlined,
+                size: 18,
+                color: onRedialVideo != null ? p.accent : p.mutedText,
+              ),
+              onPressed: onRedialVideo,
+            ),
+          ],
+        ),
       ),
     );
   }

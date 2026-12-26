@@ -126,16 +126,19 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
             ),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final narrow = constraints.maxWidth < 460;
-                final outerPad = narrow ? 16.0 : 24.0;
-                final cardPad = narrow ? 20.0 : 28.0;
+            SafeArea(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final narrow = constraints.maxWidth < 460;
+                  final outerPad = narrow ? 16.0 : 24.0;
+                  final cardPad = narrow ? 20.0 : 28.0;
 
-                return Center(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.all(outerPad),
-                    child: ConstrainedBox(
+                  return Center(
+                    child: SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: EdgeInsets.all(outerPad),
+                      child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 416),
                       child: Container(
                         padding: EdgeInsets.all(cardPad),
@@ -242,7 +245,6 @@ class _LoginScreenState extends State<LoginScreen> {
                                           enabled: !busy,
                                           decoration: InputDecoration(
                                             labelText: s.homeserverLabel,
-                                            hintText: 'https://matrix.example.com',
                                             prefixIcon: const Icon(Icons.dns_rounded, size: 18),
                                           ),
                                         ),
@@ -420,9 +422,10 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                     ),
-                  ),
-                );
-              },
+                    ),
+                  );
+                },
+              ),
             ),
           ],
         ),

@@ -1369,7 +1369,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       localContainer.isHidden = true
       localContainer.translatesAutoresizingMaskIntoConstraints = false
 
-      let localVidView = MiniSampleBufferVideoView(mirrored: true)
+      let localVidView = MiniSampleBufferVideoView(mirrored: false)
       localVidView.translatesAutoresizingMaskIntoConstraints = false
       localContainer.addSubview(localVidView)
 

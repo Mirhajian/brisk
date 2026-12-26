@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -181,6 +183,7 @@ class InlineSettingsWorkspace extends StatelessWidget {
     this.initialCategory = SettingsCategory.appearance,
     this.sidebarWidth = 304,
     this.onClose,
+    this.onRegisterBackHandler,
     this.bottomOverlay,
   });
 
@@ -188,6 +191,7 @@ class InlineSettingsWorkspace extends StatelessWidget {
   final SettingsCategory initialCategory;
   final double sidebarWidth;
   final VoidCallback? onClose;
+  final ValueChanged<bool Function()?>? onRegisterBackHandler;
   final Widget? bottomOverlay;
 
   @override
@@ -198,6 +202,7 @@ class InlineSettingsWorkspace extends StatelessWidget {
       inline: true,
       inlineSidebarWidth: sidebarWidth,
       onClose: onClose,
+      onRegisterBackHandler: onRegisterBackHandler,
       bottomOverlay: bottomOverlay,
     );
   }
@@ -210,6 +215,7 @@ class _SettingsDialog extends StatefulWidget {
     this.inline = false,
     this.inlineSidebarWidth = 304,
     this.onClose,
+    this.onRegisterBackHandler,
     this.bottomOverlay,
   });
 
@@ -218,6 +224,7 @@ class _SettingsDialog extends StatefulWidget {
   final bool inline;
   final double inlineSidebarWidth;
   final VoidCallback? onClose;
+  final ValueChanged<bool Function()?>? onRegisterBackHandler;
   final Widget? bottomOverlay;
 
   @override
@@ -233,10 +240,28 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   List<MatrixDeviceSession>? _cachedDevices;
   String? _cachedDevicesSessionKey;
 
+  bool _handleBack() {
+    if (_narrowShowDetail) {
+      setState(() => _narrowShowDetail = false);
+      return true;
+    }
+    return false;
+  }
+
+  void _handleOpenEncryptionSettings() {
+    if (!mounted) return;
+    setState(() {
+      _category = SettingsCategory.privacy;
+      _narrowShowDetail = true;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     _category = widget.initialCategory;
+    widget.onRegisterBackHandler?.call(_handleBack);
+    widget.controller.onOpenEncryptionSettings ??= _handleOpenEncryptionSettings;
   }
 
   @override
@@ -244,6 +269,17 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialCategory != widget.initialCategory) {
       _category = widget.initialCategory;
+    }
+    if (oldWidget.onRegisterBackHandler != widget.onRegisterBackHandler) {
+      oldWidget.onRegisterBackHandler?.call(null);
+      widget.onRegisterBackHandler?.call(_handleBack);
+    }
+    if (oldWidget.controller != widget.controller) {
+      if (oldWidget.controller.onOpenEncryptionSettings ==
+          _handleOpenEncryptionSettings) {
+        oldWidget.controller.onOpenEncryptionSettings = null;
+      }
+      widget.controller.onOpenEncryptionSettings ??= _handleOpenEncryptionSettings;
     }
   }
   bool _refreshingEncryption = false;
@@ -263,6 +299,11 @@ class _SettingsDialogState extends State<_SettingsDialog> {
 
   @override
   void dispose() {
+    widget.onRegisterBackHandler?.call(null);
+    if (widget.controller.onOpenEncryptionSettings ==
+        _handleOpenEncryptionSettings) {
+      widget.controller.onOpenEncryptionSettings = null;
+    }
     _settingsSearchCtrl.dispose();
     _profileNameCtrl.dispose();
     _profileBioCtrl.dispose();
@@ -2879,6 +2920,15 @@ class _SettingsDialogState extends State<_SettingsDialog> {
           ),
         ),
         const SizedBox(height: 18),
+        _EncryptionBackupCard(
+          controller: c,
+          palette: p,
+          isDark: isDark,
+          strings: s,
+          onShowSnack: _showSnack,
+          onCopyText: _copyText,
+        ),
+        const SizedBox(height: 18),
         _SectionHeader(title: s.isRtl ? 'معماری ذخیره‌سازی امن' : 'LOCAL STORAGE SECURITY', palette: p, isRtl: s.isRtl),
         const SizedBox(height: 8),
         _SettingsCard(
@@ -2890,10 +2940,20 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             children: [
               _BulletInfoRow(
                 icon: Icons.key_rounded,
-                title: s.isRtl ? 'نگهداری امن کلید در macOS Keychain' : 'macOS Keychain protection',
+                title: s.isRtl
+                    ? (!kIsWeb && Platform.isAndroid
+                        ? 'نگهداری امن کلید در Android Keystore'
+                        : 'نگهداری امن کلید در macOS Keychain')
+                    : (!kIsWeb && Platform.isAndroid
+                        ? 'Android Keystore protection'
+                        : 'macOS Keychain protection'),
                 body: s.isRtl
-                    ? 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در Keychain سیستم ذخیره می‌شوند.'
-                    : 'Your session credentials and database passphrase are stored securely inside the macOS Keychain.',
+                    ? (!kIsWeb && Platform.isAndroid
+                        ? 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در Android Keystore ذخیره می‌شوند.'
+                        : 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در Keychain سیستم ذخیره می‌شوند.')
+                    : (!kIsWeb && Platform.isAndroid
+                        ? 'Your session credentials and database passphrase are stored securely inside the Android Keystore.'
+                        : 'Your session credentials and database passphrase are stored securely inside the macOS Keychain.'),
                 palette: p,
                 isDark: isDark,
               ),
@@ -6316,6 +6376,8 @@ class _AppLockSettingsCard extends StatelessWidget {
     final p = palette;
     final s = strings;
     final lock = controller.appLockService;
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    final storageLabel = isAndroid ? 'Android Keystore' : 'macOS Keychain';
 
     return ListenableBuilder(
       listenable: lock,
@@ -6342,28 +6404,28 @@ class _AppLockSettingsCard extends StatelessWidget {
               isDark: isDark,
               child: Column(
                 children: [
-                  ListTile(
-                    leading: _LeadingIconBadge(
-                      icon: lock.isEnabled ? Icons.lock_rounded : Icons.lock_open_rounded,
-                      color: lock.isEnabled ? const Color(0xFF2EA67D) : p.accent,
-                      palette: p,
-                      isDark: isDark,
-                    ),
-                    title: Text(
-                      lock.isEnabled
-                          ? (s.isRtl ? 'قفل برنامه فعال است' : 'Passcode lock enabled')
-                          : (s.isRtl ? 'قفل برنامه غیرفعال است' : 'Passcode lock disabled'),
-                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      s.isRtl
-                          ? 'پین/رمز عبور امن در macOS Keychain ذخیره می‌شود'
-                          : 'Stored securely in macOS Keychain',
-                      style: TextStyle(fontSize: 11.5, color: p.mutedText),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final compact = constraints.maxWidth < 540;
+                      final iconBadge = _LeadingIconBadge(
+                        icon: lock.isEnabled ? Icons.lock_rounded : Icons.lock_open_rounded,
+                        color: lock.isEnabled ? const Color(0xFF2EA67D) : p.accent,
+                        palette: p,
+                        isDark: isDark,
+                      );
+                      final titleWidget = Text(
+                        lock.isEnabled
+                            ? (s.isRtl ? 'قفل برنامه فعال است' : 'Passcode lock enabled')
+                            : (s.isRtl ? 'قفل برنامه غیرفعال است' : 'Passcode lock disabled'),
+                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                      );
+                      final subtitleWidget = Text(
+                        s.isRtl
+                            ? 'پین/رمز عبور امن در $storageLabel ذخیره می‌شود'
+                            : 'Stored securely in $storageLabel',
+                        style: TextStyle(fontSize: 11.5, color: p.mutedText),
+                      );
+                      final actionButtons = <Widget>[
                         if (lock.isEnabled) ...[
                           TextButton(
                             onPressed: () {
@@ -6406,8 +6468,51 @@ class _AppLockSettingsCard extends StatelessWidget {
                                 : (s.isRtl ? 'تنظیم رمز' : 'Set Passcode'),
                           ),
                         ),
-                      ],
-                    ),
+                      ];
+
+                      if (compact) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  iconBadge,
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        titleWidget,
+                                        const SizedBox(height: 2),
+                                        subtitleWidget,
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: actionButtons,
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+
+                      return ListTile(
+                        leading: iconBadge,
+                        title: titleWidget,
+                        subtitle: subtitleWidget,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: actionButtons,
+                        ),
+                      );
+                    },
                   ),
                   if (lock.isEnabled) ...[
                     _SettingsDivider(isDark: isDark),
@@ -6419,15 +6524,29 @@ class _AppLockSettingsCard extends StatelessWidget {
                         isDark: isDark,
                       ),
                       title: Text(
-                        s.isRtl ? 'بازگشایی با Touch ID' : 'Unlock with Touch ID',
+                        isAndroid
+                            ? (s.isRtl
+                                ? 'بازگشایی با اثر انگشت / چهره'
+                                : 'Unlock with Fingerprint / Face')
+                            : (s.isRtl ? 'بازگشایی با Touch ID' : 'Unlock with Touch ID'),
                         style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
                       ),
                       subtitle: Text(
                         lock.biometricsAvailable
-                            ? (s.isRtl ? 'استفاده از اثر انگشت مک' : 'Use macOS Touch ID fingerprint')
-                            : (s.isRtl
-                                ? 'Touch ID در این دستگاه در دسترس نیست'
-                                : 'Touch ID unavailable on this device'),
+                            ? (isAndroid
+                                ? (s.isRtl
+                                    ? 'استفاده از بیومتریک دستگاه'
+                                    : 'Use device biometrics')
+                                : (s.isRtl
+                                    ? 'استفاده از اثر انگشت مک'
+                                    : 'Use macOS Touch ID fingerprint'))
+                            : (isAndroid
+                                ? (s.isRtl
+                                    ? 'بیومتریک در این دستگاه در دسترس نیست'
+                                    : 'Biometrics unavailable on this device')
+                                : (s.isRtl
+                                    ? 'Touch ID در این دستگاه در دسترس نیست'
+                                    : 'Touch ID unavailable on this device')),
                         style: TextStyle(fontSize: 11.5, color: p.mutedText),
                       ),
                       value: lock.useTouchId && lock.biometricsAvailable,
@@ -6496,4 +6615,860 @@ class _AppLockSettingsCard extends StatelessWidget {
       },
     );
   }
+}
+
+enum _BackupAction { enable, restore, exportKeys, importKeys }
+
+class _EncryptionBackupCard extends StatefulWidget {
+  const _EncryptionBackupCard({
+    required this.controller,
+    required this.palette,
+    required this.isDark,
+    required this.strings,
+    required this.onShowSnack,
+    required this.onCopyText,
+  });
+
+  final AppController controller;
+  final BriskPalette palette;
+  final bool isDark;
+  final AppStrings strings;
+  final void Function(String message, {IconData icon}) onShowSnack;
+  final Future<void> Function(String value, String label) onCopyText;
+
+  @override
+  State<_EncryptionBackupCard> createState() => _EncryptionBackupCardState();
+}
+
+class _EncryptionBackupCardState extends State<_EncryptionBackupCard> {
+  _BackupAction? _busyAction;
+
+  static const _kKeyFileTypeGroup = XTypeGroup(
+    label: 'Matrix key backup',
+    extensions: ['txt', 'keys'],
+  );
+
+  bool get _isBusy => _busyAction != null;
+
+  String _cleanBackupError(Object error) {
+    var msg = error.toString().trim();
+    if (msg.startsWith('AnyhowException(') && msg.endsWith(')')) {
+      msg = msg.substring('AnyhowException('.length, msg.length - 1).trim();
+    }
+    return msg;
+  }
+
+  Future<void> _showBackupErrorDialog({
+    required String title,
+    required Object error,
+  }) async {
+    final s = widget.strings;
+    final p = widget.palette;
+    final isDark = widget.isDark;
+    final fg = isDark ? Colors.white : const Color(0xFF1A1F24);
+    var message = _cleanBackupError(error);
+    String? badgeLabel;
+    final knownPrefixes = <String, String>{
+      'BACKUP_EXISTS_ON_SERVER:':
+          s.isRtl ? 'پشتیبان موجود است' : 'Backup Exists on Server',
+      'NO_SECRET_STORAGE:':
+          s.isRtl ? 'کلید بازیابی تنظیم نشده' : 'No Secret Storage',
+      'MISSING_SECRET_STORAGE_KEY:':
+          s.isRtl ? 'اطلاعات کلید ناقص است' : 'Missing Key Info',
+      'INVALID_RECOVERY_KEY:':
+          s.isRtl ? 'کلید بازیابی نامعتبر' : 'Invalid Recovery Key',
+      'INCONSISTENT_BACKUP_KEY:':
+          s.isRtl ? 'کلید پشتیبان ناسازگار' : 'Backup Key Mismatch',
+      'MISSING_BACKUP_KEY:':
+          s.isRtl ? 'کلید پشتیبان یافت نشد' : 'Backup Key Missing',
+      'BACKUP_KEY_NOT_LOADED:':
+          s.isRtl ? 'پشتیبان فعال نشد' : 'Backup Not Activated',
+      'SECRET_IMPORT_FAILED:':
+          s.isRtl ? 'ورود کلید ناموفق بود' : 'Secret Import Failed',
+    };
+    for (final entry in knownPrefixes.entries) {
+      if (message.startsWith(entry.key)) {
+        badgeLabel = entry.value;
+        message = message.substring(entry.key.length).trim();
+        break;
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: s.direction,
+        child: AlertDialog(
+          backgroundColor: p.sidebarBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: p.divider),
+          ),
+          title: Row(
+            children: [
+              const Icon(
+                Icons.error_outline_rounded,
+                color: Color(0xFFE0626E),
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (badgeLabel != null) ...[
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE0626E)
+                              .withValues(alpha: isDark ? 0.16 : 0.10),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: const Color(0xFFE0626E)
+                                .withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Text(
+                          badgeLabel,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFFE0626E),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.black.withValues(alpha: 0.25)
+                          : Colors.black.withValues(alpha: 0.04),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: p.divider),
+                    ),
+                    child: SelectableText(
+                      message,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.5,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () => widget.onCopyText(
+                message,
+                s.isRtl ? 'جزئیات خطا' : 'Error details',
+              ),
+              icon: const Icon(Icons.copy_rounded, size: 16),
+              label: Text(s.isRtl ? 'کپی' : 'Copy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(s.isRtl ? 'باشه' : 'OK'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onEnableKeyBackup() async {
+    if (_isBusy) return;
+    final s = widget.strings;
+    setState(() => _busyAction = _BackupAction.enable);
+    try {
+      final recoveryKey = await widget.controller.enableKeyBackup();
+      if (!mounted) return;
+      if (recoveryKey.trim().isEmpty) {
+        widget.onShowSnack(
+          s.isRtl
+              ? 'پشتیبان کلید فعال شد، اما کلید بازیابی برگردانده نشد'
+              : 'Key backup enabled, but no recovery key was returned',
+          icon: Icons.warning_amber_rounded,
+        );
+        return;
+      }
+      await _showRecoveryKeyDialog(recoveryKey);
+    } catch (e) {
+      if (!mounted) return;
+      await _showBackupErrorDialog(
+        title: s.isRtl
+            ? 'فعال‌سازی پشتیبان کلید ناموفق بود'
+            : 'Failed to Enable Key Backup',
+        error: e,
+      );
+    } finally {
+      if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  Future<void> _showRecoveryKeyDialog(String recoveryKey) async {
+    final s = widget.strings;
+    final p = widget.palette;
+    final isDark = widget.isDark;
+    final fg = isDark ? Colors.white : const Color(0xFF1A1F24);
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Directionality(
+        textDirection: s.direction,
+        child: AlertDialog(
+          backgroundColor: p.sidebarBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: p.divider),
+          ),
+          title: Row(
+            children: [
+              Icon(Icons.key_rounded, color: p.accent, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  s.isRtl ? 'کلید بازیابی شما' : 'Your Recovery Key',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: fg),
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE59738).withValues(alpha: isDark ? 0.14 : 0.10),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: const Color(0xFFE59738).withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.warning_amber_rounded, size: 17, color: Color(0xFFE59738)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          s.isRtl
+                              ? 'این کلید را در جای امنی ذخیره کنید. برای بازیابی پیام‌های رمزگذاری‌شده روی دستگاه‌های جدید به آن نیاز دارید.'
+                              : 'Save this key somewhere safe. You will need it to restore encrypted messages on new devices.',
+                          style: TextStyle(fontSize: 12, height: 1.4, color: fg),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.black.withValues(alpha: 0.28)
+                        : Colors.black.withValues(alpha: 0.045),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.divider),
+                  ),
+                  child: Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: SelectableText(
+                      recoveryKey,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'monospace',
+                        height: 1.45,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () => widget.onCopyText(
+                recoveryKey,
+                s.isRtl ? 'کلید بازیابی' : 'Recovery key',
+              ),
+              icon: const Icon(Icons.copy_rounded, size: 16),
+              label: Text(s.isRtl ? 'کپی کلید' : 'Copy key'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(s.isRtl ? 'ذخیره کردم' : 'I saved it'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onRestoreKeyBackup() async {
+    if (_isBusy) return;
+    final s = widget.strings;
+    final key = await _promptRecoveryKeyDialog();
+    if (key == null || key.trim().isEmpty || !mounted) return;
+
+    setState(() => _busyAction = _BackupAction.restore);
+    try {
+      final ok = await widget.controller.restoreKeyBackup(key.trim());
+      if (!mounted) return;
+      if (ok) {
+        widget.onShowSnack(
+          s.isRtl
+              ? 'پشتیبان کلید بازیابی شد و گفتگوها به‌روزرسانی شدند'
+              : 'Key backup restored and chats refreshed',
+          icon: Icons.verified_user_outlined,
+        );
+      } else {
+        await _showBackupErrorDialog(
+          title: s.isRtl ? 'پشتیبان کلید یافت نشد' : 'No Key Backup Found',
+          error: s.isRtl
+              ? 'کلید بازیابی فضای ذخیره امن را باز کرد، اما هیچ پشتیبان کلید اتاقی روی سرور برای این حساب یافت نشد.'
+              : 'Your recovery key unlocked secret storage, but no server-side room key backup was found on this account.',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      await _showBackupErrorDialog(
+        title: s.isRtl
+            ? 'بازیابی کلیدها ناموفق بود'
+            : 'Failed to Restore Key Backup',
+        error: e,
+      );
+    } finally {
+      if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  Future<String?> _promptRecoveryKeyDialog() async {
+    final s = widget.strings;
+    final p = widget.palette;
+    final fg = widget.isDark ? Colors.white : const Color(0xFF1A1F24);
+    final ctrl = TextEditingController();
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => Directionality(
+          textDirection: s.direction,
+          child: AlertDialog(
+            backgroundColor: p.sidebarBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: p.divider),
+            ),
+            title: Text(
+              s.isRtl ? 'بازیابی با کلید بازیابی' : 'Restore with Recovery Key',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: fg),
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    s.isRtl
+                        ? 'کلید بازیابی خود را با یا بدون فاصله، یا عبارت عبور پشتیبان را وارد کنید تا پیام‌های قدیمی دانلود و رمزگشایی شوند.'
+                        : 'Paste your recovery key with or without spaces, or your backup passphrase.',
+                    style: TextStyle(fontSize: 12.5, height: 1.4, color: p.mutedText),
+                  ),
+                  const SizedBox(height: 12),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: TextField(
+                      controller: ctrl,
+                      autofocus: true,
+                      maxLines: 3,
+                      minLines: 2,
+                      style: TextStyle(fontSize: 13, fontFamily: 'monospace', color: fg),
+                      decoration: InputDecoration(
+                        hintText: 'EsTc ...',
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(s.cancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+                child: Text(s.isRtl ? 'بازیابی' : 'Restore'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      ctrl.dispose();
+    }
+  }
+
+  Future<String?> _promptPassphraseDialog({
+    required String title,
+    required String description,
+    required String confirmLabel,
+    bool confirmTwice = false,
+  }) async {
+    final s = widget.strings;
+    final p = widget.palette;
+    final fg = widget.isDark ? Colors.white : const Color(0xFF1A1F24);
+    final passCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    var obscure = true;
+    String? errorText;
+
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => Directionality(
+            textDirection: s.direction,
+            child: AlertDialog(
+              backgroundColor: p.sidebarBg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: p.divider),
+              ),
+              title: Text(
+                title,
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: fg),
+              ),
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      description,
+                      style: TextStyle(fontSize: 12.5, height: 1.4, color: p.mutedText),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: passCtrl,
+                      autofocus: true,
+                      obscureText: obscure,
+                      style: TextStyle(fontSize: 13.5, color: fg),
+                      decoration: InputDecoration(
+                        labelText: s.isRtl ? 'عبارت عبور' : 'Passphrase',
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                            size: 18,
+                          ),
+                          onPressed: () => setDialogState(() => obscure = !obscure),
+                        ),
+                      ),
+                    ),
+                    if (confirmTwice) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: confirmCtrl,
+                        obscureText: obscure,
+                        style: TextStyle(fontSize: 13.5, color: fg),
+                        decoration: InputDecoration(
+                          labelText: s.isRtl ? 'تکرار عبارت عبور' : 'Confirm passphrase',
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (errorText != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorText!,
+                        style: const TextStyle(fontSize: 12, color: Color(0xFFE0626E)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: Text(s.cancel),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    final pw = passCtrl.text;
+                    if (pw.trim().isEmpty) {
+                      setDialogState(() {
+                        errorText = s.isRtl
+                            ? 'عبارت عبور نمی‌تواند خالی باشد'
+                            : 'Passphrase cannot be empty';
+                      });
+                      return;
+                    }
+                    if (confirmTwice && pw != confirmCtrl.text) {
+                      setDialogState(() {
+                        errorText = s.isRtl
+                            ? 'عبارت‌های عبور مطابقت ندارند'
+                            : 'Passphrases do not match';
+                      });
+                      return;
+                    }
+                    Navigator.of(ctx).pop(pw);
+                  },
+                  child: Text(confirmLabel),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      passCtrl.dispose();
+      confirmCtrl.dispose();
+    }
+  }
+
+  Future<void> _onExportRoomKeys() async {
+    if (_isBusy) return;
+    final s = widget.strings;
+    final passphrase = await _promptPassphraseDialog(
+      title: s.isRtl ? 'خروجی گرفتن از کلیدهای اتاق' : 'Export Room Keys',
+      description: s.isRtl
+          ? 'یک عبارت عبور برای رمزنگاری فایل Megolm انتخاب کنید.'
+          : 'Choose a passphrase to encrypt your exported Megolm key file.',
+      confirmLabel: s.isRtl ? 'ادامه' : 'Continue',
+      confirmTwice: true,
+    );
+    if (passphrase == null || !mounted) return;
+
+    final location = await getSaveLocation(
+      suggestedName: 'brisk-room-keys.txt',
+      acceptedTypeGroups: const [_kKeyFileTypeGroup],
+    );
+    if (location == null || !mounted) return;
+
+    setState(() => _busyAction = _BackupAction.exportKeys);
+    try {
+      await widget.controller.exportRoomKeys(
+        path: location.path,
+        passphrase: passphrase,
+      );
+      if (!mounted) return;
+      widget.onShowSnack(
+        s.isRtl ? 'فایل کلیدهای اتاق با موفقیت ذخیره شد' : 'Room keys exported successfully',
+        icon: Icons.check_circle_outline_rounded,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      await _showBackupErrorDialog(
+        title: s.isRtl
+            ? 'خروجی کلیدهای اتاق ناموفق بود'
+            : 'Failed to Export Room Keys',
+        error: e,
+      );
+    } finally {
+      if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  Future<void> _onImportRoomKeys() async {
+    if (_isBusy) return;
+    final s = widget.strings;
+    final file = await openFile(
+      acceptedTypeGroups: const [_kKeyFileTypeGroup],
+    );
+    if (file == null || !mounted) return;
+
+    final passphrase = await _promptPassphraseDialog(
+      title: s.isRtl ? 'ورود کلیدهای اتاق' : 'Import Room Keys',
+      description: s.isRtl
+          ? 'عبارت عبور فایل کلید انتخاب‌شده را وارد کنید.'
+          : 'Enter the passphrase used to encrypt the selected key file.',
+      confirmLabel: s.isRtl ? 'ورود کلیدها' : 'Import',
+    );
+    if (passphrase == null || !mounted) return;
+
+    setState(() => _busyAction = _BackupAction.importKeys);
+    try {
+      final count = await widget.controller.importRoomKeys(
+        path: file.path,
+        passphrase: passphrase,
+      );
+      if (!mounted) return;
+      widget.onShowSnack(
+        s.isRtl
+            ? '$count کلید اتاق با موفقیت وارد شد'
+            : 'Imported $count room ${count == 1 ? 'key' : 'keys'}',
+        icon: Icons.check_circle_outline_rounded,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      await _showBackupErrorDialog(
+        title: s.isRtl
+            ? 'ورود کلیدهای اتاق ناموفق بود'
+            : 'Failed to Import Room Keys',
+        error: e,
+      );
+    } finally {
+      if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final isDark = widget.isDark;
+    final s = widget.strings;
+    final primaryText = isDark ? Colors.white : const Color(0xFF1A1F24);
+
+    final actions = <_BackupActionSpec>[
+      _BackupActionSpec(
+        action: _BackupAction.enable,
+        icon: Icons.cloud_upload_outlined,
+        label: s.isRtl ? 'فعال‌سازی پشتیبان کلید' : 'Enable Key Backup',
+        accent: p.accent,
+        primary: true,
+        onPressed: _onEnableKeyBackup,
+      ),
+      _BackupActionSpec(
+        action: _BackupAction.restore,
+        icon: Icons.vpn_key_outlined,
+        label: s.isRtl ? 'بازیابی با کلید بازیابی' : 'Restore with Recovery Key',
+        accent: const Color(0xFF2EA67D),
+        primary: false,
+        onPressed: _onRestoreKeyBackup,
+      ),
+      _BackupActionSpec(
+        action: _BackupAction.exportKeys,
+        icon: Icons.download_rounded,
+        label: s.isRtl ? 'خروجی کلیدهای اتاق' : 'Export Room Keys',
+        accent: const Color(0xFF6B7FF2),
+        primary: false,
+        onPressed: _onExportRoomKeys,
+      ),
+      _BackupActionSpec(
+        action: _BackupAction.importKeys,
+        icon: Icons.upload_file_rounded,
+        label: s.isRtl ? 'ورود کلیدهای اتاق' : 'Import Room Keys',
+        accent: const Color(0xFFE59738),
+        primary: false,
+        onPressed: _onImportRoomKeys,
+      ),
+    ];
+
+    Widget buildButton(_BackupActionSpec spec) {
+      final loading = _busyAction == spec.action;
+      final iconWidget = loading
+          ? SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: spec.primary ? Colors.white : spec.accent,
+              ),
+            )
+          : Icon(spec.icon, size: 16);
+
+      if (spec.primary) {
+        return SizedBox(
+          height: 40,
+          child: FilledButton.icon(
+            onPressed: _isBusy ? null : spec.onPressed,
+            icon: iconWidget,
+            label: Text(
+              spec.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: spec.accent,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        );
+      }
+
+      return SizedBox(
+        height: 40,
+        child: FilledButton.tonalIcon(
+          onPressed: _isBusy ? null : spec.onPressed,
+          icon: iconWidget,
+          label: Text(
+            spec.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+          style: FilledButton.styleFrom(
+            foregroundColor: primaryText,
+            backgroundColor: spec.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(
+                color: spec.accent.withValues(alpha: isDark ? 0.28 : 0.20),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SectionHeader(
+          title: s.isRtl ? 'رمزنگاری و تاریخچه گفتگو' : 'ENCRYPTION & CHAT HISTORY',
+          palette: p,
+          isRtl: s.isRtl,
+        ),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          palette: p,
+          isDark: isDark,
+          padding: const EdgeInsets.all(15),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _LeadingIconBadge(
+                    icon: Icons.enhanced_encryption_outlined,
+                    color: p.accent,
+                    palette: p,
+                    isDark: isDark,
+                    size: 32,
+                    iconSize: 17,
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.isRtl
+                              ? 'پشتیبان کلید و انتقال امن پیام‌ها'
+                              : 'Key backup & portable Megolm keys',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: primaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          s.isRtl
+                              ? 'از کلیدهای رمزنگاری خود پشتیبان بگیرید تا پیام‌های قدیمی روی همه دستگاه‌های شما قابل خواندن بمانند.'
+                              : 'Back up your encryption keys or export an encrypted Megolm file so older messages stay readable across devices.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.4,
+                            color: p.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final stacked = constraints.maxWidth < 540;
+                  if (stacked) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = 0; i < actions.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 8),
+                          buildButton(actions[i]),
+                        ],
+                      ],
+                    );
+                  }
+                  const gap = 10.0;
+                  final halfW = (constraints.maxWidth - gap) / 2;
+                  return Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      for (final spec in actions)
+                        SizedBox(width: halfW, child: buildButton(spec)),
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _BackupActionSpec {
+  const _BackupActionSpec({
+    required this.action,
+    required this.icon,
+    required this.label,
+    required this.accent,
+    required this.primary,
+    required this.onPressed,
+  });
+
+  final _BackupAction action;
+  final IconData icon;
+  final String label;
+  final Color accent;
+  final bool primary;
+  final VoidCallback onPressed;
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -41,6 +42,7 @@ Future<void> main() async {
     ringtoneProvider: () => controller.callRingtone,
     soundEnabledProvider: () => controller.soundEnabled,
     notificationsEnabledProvider: () => controller.notificationsEnabled,
+    onCallRecorded: (e) => unawaited(controller.callHistoryStore.recordEntry(e)),
     hideNotificationsProvider: () =>
         controller.appLockService.isLocked &&
         controller.appLockService.hideNotificationsWhenLocked,

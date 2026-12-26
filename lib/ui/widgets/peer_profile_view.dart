@@ -1,5 +1,7 @@
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' hide TextDirection;
@@ -339,10 +341,12 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   Widget _buildHeader(BriskPalette p, AppStrings s, RoomSummary room, Color primaryText) {
+    final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+    final topSafe = isMobile ? MediaQuery.paddingOf(context).top : 0.0;
     final extraTop = widget.reserveTrafficLightSpace ? 28.0 : 0.0;
     return Container(
-      height: 58 + extraTop,
-      padding: EdgeInsets.fromLTRB(12, extraTop, 12, 0),
+      height: 58 + extraTop + topSafe,
+      padding: EdgeInsets.fromLTRB(12, extraTop + topSafe, 12, 0),
       decoration: BoxDecoration(
         color: p.headerBg,
         border: Border(bottom: BorderSide(color: p.divider)),
@@ -371,30 +375,33 @@ class _PeerProfileViewState extends State<PeerProfileView> {
             ),
           ),
           const SizedBox(width: 8),
-          Tooltip(
-            message: '${s.close} (Esc)',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(7),
-              onTap: widget.onBack,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: p.surfaceElevated,
-                  borderRadius: BorderRadius.circular(7),
-                  border: Border.all(color: p.divider),
-                ),
-                child: Text(
-                  'Esc',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    color: p.mutedText,
-                    letterSpacing: 0.2,
+          if (!isMobile)
+            Tooltip(
+              message: '${s.close} (Esc)',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(7),
+                onTap: widget.onBack,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: p.surfaceElevated,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: p.divider),
+                  ),
+                  child: Text(
+                    'Esc',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.mutedText,
+                      letterSpacing: 0.2,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            )
+          else
+            const SizedBox(width: 48),
         ],
       ),
     );

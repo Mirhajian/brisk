@@ -389,6 +389,29 @@ class _ChatListPaneState extends State<ChatListPane> {
                                   ),
                                 ),
                               ),
+                              ListenableBuilder(
+                                listenable: c.appLockService,
+                                builder: (_, _) {
+                                  if (!c.appLockService.isEnabled) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return PressScale(
+                                    enabled: animate,
+                                    onTap: c.appLockService.lockNow,
+                                    child: Tooltip(
+                                      message: s.isRtl ? 'قفل برنامه' : 'Lock Brisk',
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(6),
+                                        child: Icon(
+                                          Icons.lock_outline_rounded,
+                                          size: 18,
+                                          color: p.accent,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
                               PressScale(
                                 enabled: animate,
                                 onTap: () => showNewChatDialog(context, c),

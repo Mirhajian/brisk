@@ -309,6 +309,28 @@ class FakeMatrixService implements MatrixService {
       ];
 
   @override
+  Future<String> enableKeyBackup({String? passphrase}) async => '';
+
+  @override
+  Future<bool> restoreKeyBackup(String recoveryKey) async => false;
+
+  @override
+  Future<void> exportRoomKeys({
+    required String path,
+    required String passphrase,
+  }) async {}
+
+  @override
+  Future<int> importRoomKeys({
+    required String path,
+    required String passphrase,
+  }) async =>
+      0;
+
+  @override
+  Future<void> downloadRoomKeys(String roomId) async {}
+
+  @override
   Future<EncryptionStatus> getEncryptionStatus() async => const EncryptionStatus(
         userId: '@me:example.com',
         deviceId: 'TESTDEV',
@@ -793,7 +815,7 @@ void main() {
       storePathResolver: () async => '/tmp/brisk-test-opt',
     );
     await ctrl.login(
-      homeserverUrl: 'https://matrix.example.com',
+      homeserverUrl: 'https://example.com',
       username: 'me',
       password: 'pw',
     );
@@ -881,7 +903,7 @@ void main() {
       storePathResolver: () async => '/tmp/brisk-test-skel',
     );
     await ctrl.login(
-      homeserverUrl: 'https://matrix.example.com',
+      homeserverUrl: 'https://example.com',
       username: 'me',
       password: 'pw',
     );
@@ -1057,7 +1079,7 @@ void main() {
     addTearDown(controller.dispose);
     await controller.initialize();
     await controller.login(
-      homeserverUrl: 'https://matrix.example.com',
+      homeserverUrl: 'https://example.com',
       username: 'alex',
       password: 'secret',
     );
@@ -1166,7 +1188,7 @@ void main() {
     controller.setAnimationsEnabled(false);
     addTearDown(controller.dispose);
     await controller.login(
-      homeserverUrl: 'https://matrix.example.com',
+      homeserverUrl: 'https://example.com',
       username: 'alex',
       password: 'secret',
     );

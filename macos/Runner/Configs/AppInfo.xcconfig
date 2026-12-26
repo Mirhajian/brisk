@@ -11,4 +11,4 @@ PRODUCT_NAME = Brisk
 PRODUCT_BUNDLE_IDENTIFIER = io.github.mirhajian.brisk
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 Brisk Contributors. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 Brisk contributors. All rights reserved.

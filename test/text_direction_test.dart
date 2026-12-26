@@ -23,7 +23,7 @@ void main() {
         TextDirection.rtl,
       );
       expect(
-        BidiDetector.detect('https://matrix.example.com پیام تست'),
+        BidiDetector.detect('https://example.com پیام تست'),
         TextDirection.rtl,
       );
     });
