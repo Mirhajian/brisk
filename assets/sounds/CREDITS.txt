@@ -1,0 +1,26 @@
+Brisk Bundled Audio Credits
+===========================
+
+All bundled notification tones, call ringtones, and ringback audio are 100%
+original synthesized PCM assets generated locally
+using pure Python standard-library synthesis (`math`, `struct`, `wave`, `array`).
+Zero external samples, recordings, or third-party copyrighted audio.
+
+Format: 44100 Hz, 16-bit signed mono PCM WAV
+Processing: Soft two-pole low-pass warmth filter (1650–2800 Hz), damped
+Schroeder-style diffuse room reverb, raised-cosine zero-click fade-in
+(6–12 ms) and fade-out (95–120 ms), peak normalized around -5.7 dBFS (0.52).
+
+Notification tones (0.90s–1.40s):
+- notif_chime.wav    (1.25s) — Warm two-note Rhodes/celesta interval (F4 -> C5)
+- notif_drop.wav     (0.95s) — Calm deep wooden kalimba / resonant water-drop bloom
+- notif_marimba.wav  (1.15s) — Warm felt-mallet marimba fifth (G4 -> D5)
+- notif_glass.wav    (1.40s) — Serene singing-bowl / glass harmonica chime (A4 beating pair)
+- notif_pulse.wav    (1.10s) — Mellow arpeggiated warm electric-piano triad (D4 -> F#4 -> A4)
+- notif_pebble.wav   (0.90s) — Calm muted acoustic double-tap (warm wood resonance)
+
+Looping call ringtones & ringback:
+- ringtone_warm_marimba.wav (3.60s) — Warm felt-mallet Cmaj9 marimba phrase
+- ringtone_soft_harp.wav    (3.60s) — Airy Fmaj7 acoustic harp phrase
+- ringtone_calm_pad.wav     (4.00s) — Slow breathing electric-piano chord swell (Cmaj7 -> Fmaj7)
+- ringback_gentle.wav       (3.20s) — Gentle muted outgoing ringback tone (-8.0 dBFS peak)
