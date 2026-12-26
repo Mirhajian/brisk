@@ -1,8 +1,9 @@
 import 'dart:async' show Timer;
-import 'dart:io' show File;
+import 'dart:io' show File, Platform;
 import 'dart:ui' show ImageFilter;
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
@@ -1207,6 +1208,12 @@ class _TimelinePaneState extends State<TimelinePane> {
     final pinnedMsg = room.pinnedEventIds.isNotEmpty
         ? c.findMessageById(room.id, room.pinnedEventIds.last)
         : null;
+    final isMacOS = !kIsWeb && Platform.isMacOS;
+    final useCtrlShortcuts = !kIsWeb && (Platform.isWindows || Platform.isLinux);
+    final searchInChatLabel =
+        useCtrlShortcuts ? s.searchInChat.replaceAll('⌘', 'Ctrl+') : s.searchInChat;
+    final needsTrafficLightInset =
+        isMacOS && (widget.showBackButton || widget.reserveTrafficLightSpace);
     final headerAvatarColor = room.isAdminRoom ? const Color(0xFFE88D38) : _avatarBase(room.id);
 
     return CallbackShortcuts(
@@ -1224,13 +1231,15 @@ class _TimelinePaneState extends State<TimelinePane> {
           GestureDetector(
             behavior: HitTestBehavior.translucent,
             onPanStart: (_) {
-              _windowChannel.invokeMethod<void>('startDrag').catchError((_) {});
+              if (isMacOS) {
+                _windowChannel.invokeMethod<void>('startDrag').catchError((_) {});
+              }
             },
             child: Container(
-            height: (widget.showBackButton || widget.reserveTrafficLightSpace) ? 84 : 58,
+            height: needsTrafficLightInset ? 84 : 58,
             padding: EdgeInsets.fromLTRB(
               12,
-              (widget.showBackButton || widget.reserveTrafficLightSpace) ? 30 : 6,
+              needsTrafficLightInset ? 30 : 6,
               10,
               0,
             ),
@@ -1495,7 +1504,7 @@ class _TimelinePaneState extends State<TimelinePane> {
                 ],
                 if (!room.isAdminRoom || !isConsoleOpen)
                   IconButton(
-                    tooltip: s.searchInChat,
+                    tooltip: searchInChatLabel,
                     style: IconButton.styleFrom(
                       hoverColor: p.hoverChat,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -1528,7 +1537,7 @@ class _TimelinePaneState extends State<TimelinePane> {
                         onChanged: c.setInChatSearchQuery,
                         style: const TextStyle(fontSize: 12.5),
                         decoration: InputDecoration(
-                          hintText: s.searchInChat,
+                          hintText: searchInChatLabel,
                           prefixIcon: const Icon(Icons.search_rounded, size: 16),
                           suffixIcon: IconButton(
                             padding: EdgeInsets.zero,

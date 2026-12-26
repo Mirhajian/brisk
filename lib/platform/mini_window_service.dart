@@ -7,7 +7,8 @@ enum MiniWindowAction { toggleMute, toggleCamera, hangUp, returnToApp, toggleAlw
 /// macOS uses a single-engine native Swift `NSPanel` (`canJoinAllSpaces`,
 /// `fullScreenAuxiliary`, corner snapping, remembered position, zero extra
 /// Flutter engine overhead). Android uses native system PiP plus a foreground
-/// call service over the same `io.github.mirhajian.brisk/mini_panel` channel.
+/// call service over the same `io.github.mirhajian.brisk/mini_panel` channel. Windows
+/// uses the same channel when provided by the native runner.
 abstract class MiniWindowService {
   void setActionHandler(void Function(MiniWindowAction action) handler);
   Future<void> showMiniWindow({
@@ -33,10 +34,13 @@ class MethodChannelMiniWindowService implements MiniWindowService {
   void Function(MiniWindowAction action)? _handler;
 
   MethodChannelMiniWindowService() {
-    if (Platform.isMacOS || Platform.isAndroid) {
+    if (Platform.isMacOS || Platform.isAndroid || Platform.isWindows) {
       _channel.setMethodCallHandler(_onNativeCall);
     }
   }
+
+  static bool get _supported =>
+      Platform.isMacOS || Platform.isAndroid || Platform.isWindows;
 
   @override
   void setActionHandler(void Function(MiniWindowAction action) handler) {
@@ -69,14 +73,18 @@ class MethodChannelMiniWindowService implements MiniWindowService {
     required bool cameraOn,
     required bool alwaysOnTop,
   }) async {
-    if (!(Platform.isMacOS || Platform.isAndroid)) return;
-    await _channel.invokeMethod<void>('showMini', {
-      'title': title,
-      'subtitle': subtitle,
-      'micMuted': micMuted,
-      'cameraOn': cameraOn,
-      'alwaysOnTop': alwaysOnTop,
-    });
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<void>('showMini', {
+        'title': title,
+        'subtitle': subtitle,
+        'micMuted': micMuted,
+        'cameraOn': cameraOn,
+        'alwaysOnTop': alwaysOnTop,
+      });
+    } on MissingPluginException {
+      // Safe fallback when native mini window handler is unavailable.
+    }
   }
 
   @override
@@ -87,26 +95,38 @@ class MethodChannelMiniWindowService implements MiniWindowService {
     required bool cameraOn,
     required bool alwaysOnTop,
   }) async {
-    if (!(Platform.isMacOS || Platform.isAndroid)) return;
-    await _channel.invokeMethod<void>('updateMini', {
-      'title': title,
-      'subtitle': subtitle,
-      'micMuted': micMuted,
-      'cameraOn': cameraOn,
-      'alwaysOnTop': alwaysOnTop,
-    });
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<void>('updateMini', {
+        'title': title,
+        'subtitle': subtitle,
+        'micMuted': micMuted,
+        'cameraOn': cameraOn,
+        'alwaysOnTop': alwaysOnTop,
+      });
+    } on MissingPluginException {
+      // Safe fallback when native mini window handler is unavailable.
+    }
   }
 
   @override
   Future<void> hideMiniWindow() async {
-    if (!(Platform.isMacOS || Platform.isAndroid)) return;
-    await _channel.invokeMethod<void>('hideMini');
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<void>('hideMini');
+    } on MissingPluginException {
+      // Safe fallback when native mini window handler is unavailable.
+    }
   }
 
   @override
   Future<void> setAlwaysOnTop(bool enabled) async {
-    if (!(Platform.isMacOS || Platform.isAndroid)) return;
-    await _channel.invokeMethod<void>('setAlwaysOnTop', {'enabled': enabled});
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<void>('setAlwaysOnTop', {'enabled': enabled});
+    } on MissingPluginException {
+      // Safe fallback when native mini window handler is unavailable.
+    }
   }
 }
 

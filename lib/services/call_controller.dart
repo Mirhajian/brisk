@@ -783,6 +783,21 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     if (!video) {
       return navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
     }
+    if (Platform.isWindows) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          'audio': true,
+          'video': {
+            'width': {'ideal': 1280},
+            'height': {'ideal': 720},
+            'frameRate': {'ideal': 30},
+          },
+        });
+      } catch (e) {
+        debugPrint('[BRISK_CALL] getUserMedia Windows 720p30 failed ($e), falling back to default');
+        return navigator.mediaDevices.getUserMedia({'audio': true, 'video': true});
+      }
+    }
     // Use macOS native mandatory format keys because flutter_webrtc's darwin
     // parser ignores numeric `ideal` maps (which fell back to 640x480 @ 0fps).
     try {
@@ -1173,6 +1188,9 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     if (Platform.isMacOS) {
       return 'Check System Settings → Privacy & Security → Screen Recording.';
     }
+    if (Platform.isWindows) {
+      return 'Check Windows screen capture settings.';
+    }
     return 'Check screen capture permission.';
   }
 
@@ -1390,17 +1408,25 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     try {
-      // flutter_webrtc darwin expects plain String `deviceId` + mandatory keys.
+      final Map<String, dynamic> videoConstraints = Platform.isWindows
+          ? {
+              'deviceId': {'exact': deviceId},
+              'width': {'ideal': 1280},
+              'height': {'ideal': 720},
+              'frameRate': {'ideal': 30},
+            }
+          : {
+              // flutter_webrtc darwin expects plain String `deviceId` + mandatory keys.
+              'deviceId': deviceId,
+              'mandatory': {
+                'minWidth': '1280',
+                'minHeight': '720',
+                'minFrameRate': '30',
+              },
+              'optional': [],
+            };
       final stream = await navigator.mediaDevices.getUserMedia({
-        'video': {
-          'deviceId': deviceId,
-          'mandatory': {
-            'minWidth': '1280',
-            'minHeight': '720',
-            'minFrameRate': '30',
-          },
-          'optional': [],
-        },
+        'video': videoConstraints,
         'audio': false,
       });
       final newTrack = stream.getVideoTracks().firstOrNull;

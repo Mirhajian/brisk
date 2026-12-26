@@ -237,6 +237,10 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   final _devicesService = DevicesService();
 
+  bool get _isNonMacDesktop =>
+      !kIsWeb && (Platform.isWindows || Platform.isLinux);
+  bool get _reserveTopInset => !_isNonMacDesktop;
+
   late SettingsCategory _category;
   bool _narrowShowDetail = false;
   List<MatrixDeviceSession>? _cachedDevices;
@@ -754,7 +758,12 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                                   children: [
                                     Container(
                                       color: p.sidebarBg,
-                                      padding: const EdgeInsets.fromLTRB(8, 32, 8, 8),
+                                      padding: EdgeInsets.fromLTRB(
+                                        8,
+                                        _reserveTopInset ? 32 : 8,
+                                        8,
+                                        8,
+                                      ),
                                       child: Row(
                                         children: [
                                           IconButton(
@@ -809,7 +818,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                                           s,
                                           isDark,
                                           onCloseOverride: widget.onClose,
-                                          showTopSafeArea: true,
+                                          showTopSafeArea: _reserveTopInset,
                                         ),
                                         Divider(height: 1, thickness: 1, color: p.divider),
                                         Expanded(
@@ -1078,7 +1087,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             openNarrowDetail: openNarrowDetail,
           ),
         ),
-      if (matchesQuery(s.isRtl ? 'حریم خصوصی و امنیت' : 'Privacy & Security', 'privacy lock passcode touch id e2ee last seen'))
+      if (matchesQuery(s.isRtl ? 'حریم خصوصی و امنیت' : 'Privacy & Security', 'privacy lock passcode touch id windows hello e2ee last seen'))
         settingsRow(
           icon: Icons.lock_rounded,
           badgeColor: const Color(0xFF0A84FF),
@@ -1180,7 +1189,12 @@ class _SettingsDialogState extends State<_SettingsDialog> {
         children: [
           if (!openNarrowDetail)
             Padding(
-              padding: EdgeInsets.fromLTRB(12, fillWidth ? 32 : 14, 12, 8),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                fillWidth ? (_reserveTopInset ? 32 : 10) : 14,
+                12,
+                8,
+              ),
               child: Row(
                 children: [
                   IconButton(
@@ -1647,7 +1661,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                     shadows: const [],
                     padding: EdgeInsets.fromLTRB(
                       22,
-                      (widget.inline && s.isRtl) ? 32 : 12,
+                      (widget.inline && s.isRtl && _reserveTopInset) ? 32 : 12,
                       14,
                       12,
                     ),
@@ -2364,86 +2378,88 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             );
           },
         ),
-        const SizedBox(height: 18),
-        _SectionHeader(
-          title: s.isRtl ? 'آیکون برنامه (شیشه مایع)' : 'APP ICON',
-          palette: p,
-          isRtl: s.isRtl,
-        ),
-        const SizedBox(height: 8),
-        _SettingsCard(
-          palette: p,
-          isDark: isDark,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              for (final spec in const [
-                ('glass_light', 'Glass', 'شیشه روشن'),
-                ('glass_dark', 'Midnight', 'نیمه‌شب'),
-                ('azure', 'Azure', 'لاجوردی'),
-                ('clear', 'Clear', 'شفاف'),
-                ('obsidian', 'Obsidian', 'گرافیت'),
-                ('aurora', 'Aurora', 'شفق'),
-              ])
-                Builder(
-                  builder: (_) {
-                    final selected = c.appIconStyle == spec.$1;
-                    return MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: () {
-                          c.setAppIconStyle(spec.$1);
-                          _showSnack(
-                            s.isRtl
-                                ? 'آیکون برنامه تغییر کرد'
-                                : 'App icon updated to ${spec.$2}',
-                          );
-                        },
-                        child: SizedBox(
-                          width: 72,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 160),
-                                padding: const EdgeInsets.all(3),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(17),
-                                  border: Border.all(
-                                    color: selected ? p.accent : Colors.transparent,
-                                    width: 2.2,
+        if (!_isNonMacDesktop) ...[
+          const SizedBox(height: 18),
+          _SectionHeader(
+            title: s.isRtl ? 'آیکون برنامه (شیشه مایع)' : 'APP ICON',
+            palette: p,
+            isRtl: s.isRtl,
+          ),
+          const SizedBox(height: 8),
+          _SettingsCard(
+            palette: p,
+            isDark: isDark,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final spec in const [
+                  ('glass_light', 'Glass', 'شیشه روشن'),
+                  ('glass_dark', 'Midnight', 'نیمه‌شب'),
+                  ('azure', 'Azure', 'لاجوردی'),
+                  ('clear', 'Clear', 'شفاف'),
+                  ('obsidian', 'Obsidian', 'گرافیت'),
+                  ('aurora', 'Aurora', 'شفق'),
+                ])
+                  Builder(
+                    builder: (_) {
+                      final selected = c.appIconStyle == spec.$1;
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () {
+                            c.setAppIconStyle(spec.$1);
+                            _showSnack(
+                              s.isRtl
+                                  ? 'آیکون برنامه تغییر کرد'
+                                  : 'App icon updated to ${spec.$2}',
+                            );
+                          },
+                          child: SizedBox(
+                            width: 72,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  padding: const EdgeInsets.all(3),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(17),
+                                    border: Border.all(
+                                      color: selected ? p.accent : Colors.transparent,
+                                      width: 2.2,
+                                    ),
+                                  ),
+                                  child: Image.asset(
+                                    'assets/icons/brisk_${spec.$1}.png',
+                                    width: 58,
+                                    height: 58,
+                                    fit: BoxFit.contain,
                                   ),
                                 ),
-                                child: Image.asset(
-                                  'assets/icons/brisk_${spec.$1}.png',
-                                  width: 58,
-                                  height: 58,
-                                  fit: BoxFit.contain,
+                                const SizedBox(height: 4),
+                                Text(
+                                  s.isRtl ? spec.$3 : spec.$2,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                    color: selected ? p.accent : p.mutedText,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                s.isRtl ? spec.$3 : spec.$2,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                                  color: selected ? p.accent : p.mutedText,
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-            ],
+                      );
+                    },
+                  ),
+              ],
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 18),
         _SectionHeader(title: s.isRtl ? 'رنگ تاکیدی' : 'ACCENT COLOR', palette: p, isRtl: s.isRtl),
         const SizedBox(height: 8),
@@ -2584,14 +2600,20 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   // ---------------------------------------------------------------------------
   Widget _buildChatPane(BriskPalette p, AppStrings s, bool isDark) {
     final c = widget.controller;
+    final mod = _isNonMacDesktop ? 'Ctrl+' : '⌘';
     final shortcuts = <(String, String)>[
-      ('⌘K', s.isRtl ? 'جستجو در فهرست گفتگوها' : 'Focus chat search'),
-      ('⌘F', s.isRtl ? 'جستجو در گفتگوی فعلی' : 'Search in current chat'),
-      ('⌘N', s.isRtl ? 'شروع گفتگوی جدید' : 'Start new chat'),
-      ('⌘I', s.isRtl ? 'نمایش یا پنهان‌کردن پنل اطلاعات' : 'Toggle room info panel'),
-      ('⌘,', s.isRtl ? 'بازکردن تنظیمات' : 'Open Settings'),
+      ('${mod}K', s.isRtl ? 'جستجو در فهرست گفتگوها' : 'Focus chat search'),
+      ('${mod}F', s.isRtl ? 'جستجو در گفتگوی فعلی' : 'Search in current chat'),
+      ('${mod}N', s.isRtl ? 'شروع گفتگوی جدید' : 'Start new chat'),
+      ('${mod}I', s.isRtl ? 'نمایش یا پنهان‌کردن پنل اطلاعات' : 'Toggle room info panel'),
+      ('$mod,', s.isRtl ? 'بازکردن تنظیمات' : 'Open Settings'),
       ('Esc', s.isRtl ? 'بستن جستجو، پاسخ یا پنجره' : 'Close dialog, search, or reply'),
     ];
+    final sendOnEnterHint = _isNonMacDesktop
+        ? (s.isRtl
+            ? 'وقتی خاموش است، ارسال با Ctrl+Enter انجام می‌شود.'
+            : 'When off, press Ctrl+Enter to send.')
+        : s.sendOnCmdEnterHint;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2604,7 +2626,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
           child: _SwitchRow(
             icon: Icons.keyboard_return_rounded,
             title: s.sendOnEnterLabel,
-            subtitle: s.sendOnCmdEnterHint,
+            subtitle: sendOnEnterHint,
             value: c.sendOnEnter,
             palette: p,
             isDark: isDark,
@@ -2945,17 +2967,33 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 title: s.isRtl
                     ? (!kIsWeb && Platform.isAndroid
                         ? 'نگهداری امن کلید در Android Keystore'
-                        : 'نگهداری امن کلید در macOS Keychain')
+                        : (!kIsWeb && Platform.isWindows
+                            ? 'نگهداری امن کلید در Windows Credential Manager'
+                            : (!kIsWeb && Platform.isIOS
+                                ? 'نگهداری امن کلید در iOS Keychain'
+                                : 'نگهداری امن کلید در macOS Keychain')))
                     : (!kIsWeb && Platform.isAndroid
                         ? 'Android Keystore protection'
-                        : 'macOS Keychain protection'),
+                        : (!kIsWeb && Platform.isWindows
+                            ? 'Windows Credential Manager protection'
+                            : (!kIsWeb && Platform.isIOS
+                                ? 'iOS Keychain protection'
+                                : 'macOS Keychain protection'))),
                 body: s.isRtl
                     ? (!kIsWeb && Platform.isAndroid
                         ? 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در Android Keystore ذخیره می‌شوند.'
-                        : 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در Keychain سیستم ذخیره می‌شوند.')
+                        : (!kIsWeb && Platform.isWindows
+                            ? 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در Windows Credential Manager ذخیره می‌شوند.'
+                            : (!kIsWeb && Platform.isIOS
+                                ? 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در iOS Keychain ذخیره می‌شوند.'
+                                : 'نشست شما و رمز عبور پایگاه داده محلی به‌صورت امن در Keychain سیستم ذخیره می‌شوند.')))
                     : (!kIsWeb && Platform.isAndroid
                         ? 'Your session credentials and database passphrase are stored securely inside the Android Keystore.'
-                        : 'Your session credentials and database passphrase are stored securely inside the macOS Keychain.'),
+                        : (!kIsWeb && Platform.isWindows
+                            ? 'Your session credentials and database passphrase are stored securely inside Windows Credential Manager.'
+                            : (!kIsWeb && Platform.isIOS
+                                ? 'Your session credentials and database passphrase are stored securely inside the iOS Keychain.'
+                                : 'Your session credentials and database passphrase are stored securely inside the macOS Keychain.'))),
                 palette: p,
                 isDark: isDark,
               ),
@@ -3007,8 +3045,12 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 icon: Icons.memory_rounded,
                 title: s.isRtl ? 'کدگذاری و رمزگشایی سخت‌افزاری' : 'Hardware encode & decode',
                 body: s.isRtl
-                    ? 'از شتاب سخت‌افزاری WebRTC برای تماس‌های صوتی و تصویری کم‌مصرف روی macOS استفاده می‌شود.'
-                    : 'Leverages native WebRTC hardware acceleration on macOS for smooth, low-CPU calls.',
+                    ? (!kIsWeb && Platform.isWindows
+                        ? 'از شتاب سخت‌افزاری WebRTC برای تماس‌های صوتی و تصویری کم‌مصرف روی ویندوز استفاده می‌شود.'
+                        : 'از شتاب سخت‌افزاری WebRTC برای تماس‌های صوتی و تصویری کم‌مصرف روی macOS استفاده می‌شود.')
+                    : (!kIsWeb && Platform.isWindows
+                        ? 'Leverages native WebRTC hardware acceleration on Windows for smooth, low-CPU calls.'
+                        : 'Leverages native WebRTC hardware acceleration on macOS for smooth, low-CPU calls.'),
                 palette: p,
                 isDark: isDark,
               ),
@@ -3353,7 +3395,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 10),
-              _ValuePill(text: 'v1.1.1+3', palette: p),
+              _ValuePill(text: 'v1.2.0+4', palette: p),
             ],
           ),
         ),
@@ -4467,7 +4509,13 @@ class _LiveChatPreview extends StatelessWidget {
                     children: [
                       Flexible(
                         child: Text(
-                          strings.isRtl ? 'سریع، خوانا و سبک روی macOS.' : 'Fast, crisp, and light on macOS.',
+                          !kIsWeb && Platform.isWindows
+                              ? (strings.isRtl
+                                  ? 'سریع، خوانا و سبک روی ویندوز.'
+                                  : 'Fast, crisp, and light on Windows.')
+                              : (strings.isRtl
+                                  ? 'سریع، خوانا و سبک روی macOS.'
+                                  : 'Fast, crisp, and light on macOS.'),
                           style: TextStyle(fontSize: fontSize, color: palette.outgoingText, height: 1.3),
                         ),
                       ),
@@ -6478,10 +6526,13 @@ class _AppLockSettingsCard extends StatelessWidget {
     final lock = controller.appLockService;
     final isMobile = _isMobile;
     final isAndroid = !kIsWeb && Platform.isAndroid;
+    final isWindows = !kIsWeb && Platform.isWindows;
     final isIos = !kIsWeb && Platform.isIOS;
     final storageLabel = isAndroid
         ? 'Android Keystore'
-        : (isIos ? 'iOS Keychain' : 'macOS Keychain');
+        : (isWindows
+            ? 'Windows Credential Manager'
+            : (isIos ? 'iOS Keychain' : 'macOS Keychain'));
 
     return ListenableBuilder(
       listenable: lock,
@@ -6500,7 +6551,9 @@ class _AppLockSettingsCard extends StatelessWidget {
             _SectionHeader(
               title: isMobile
                   ? (s.isRtl ? 'قفل پین و اثر انگشت' : 'PIN LOCK & BIOMETRICS')
-                  : (s.isRtl ? 'قفل برنامه و اثر انگشت' : 'APP LOCK & PASSCODE'),
+                  : (isWindows && !lock.biometricsAvailable
+                      ? (s.isRtl ? 'قفل برنامه و رمز عبور' : 'APP LOCK & PASSCODE')
+                      : (s.isRtl ? 'قفل برنامه و اثر انگشت' : 'APP LOCK & PASSCODE')),
               palette: p,
               isRtl: s.isRtl,
             ),
@@ -6646,45 +6699,59 @@ class _AppLockSettingsCard extends StatelessWidget {
                     },
                   ),
                   if (lock.isEnabled) ...[
-                    _SettingsDivider(isDark: isDark),
-                    SwitchListTile(
-                      secondary: _LeadingIconBadge(
-                        icon: Icons.fingerprint_rounded,
-                        color: p.accent,
-                        palette: p,
-                        isDark: isDark,
+                    if (!isWindows || lock.biometricsAvailable) ...[
+                      _SettingsDivider(isDark: isDark),
+                      SwitchListTile(
+                        secondary: _LeadingIconBadge(
+                          icon: Icons.fingerprint_rounded,
+                          color: p.accent,
+                          palette: p,
+                          isDark: isDark,
+                        ),
+                        title: Text(
+                          isMobile
+                              ? (s.isRtl
+                                  ? 'بازگشایی با اثر انگشت / چهره'
+                                  : 'Unlock with Fingerprint / Face')
+                              : (isWindows
+                                  ? (s.isRtl
+                                      ? 'بازگشایی با Windows Hello'
+                                      : 'Unlock with Windows Hello')
+                                  : (s.isRtl ? 'بازگشایی با Touch ID' : 'Unlock with Touch ID')),
+                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+                        ),
+                        subtitle: Text(
+                          lock.biometricsAvailable
+                              ? (isMobile
+                                  ? (s.isRtl
+                                      ? 'استفاده از بیومتریک دستگاه'
+                                      : 'Use device biometrics')
+                                  : (isWindows
+                                      ? (s.isRtl
+                                          ? 'استفاده از Windows Hello'
+                                          : 'Use Windows Hello biometrics')
+                                      : (s.isRtl
+                                          ? 'استفاده از اثر انگشت مک'
+                                          : 'Use macOS Touch ID fingerprint')))
+                              : (isMobile
+                                  ? (s.isRtl
+                                      ? 'بیومتریک در این دستگاه در دسترس نیست'
+                                      : 'Biometrics unavailable on this device')
+                                  : (isWindows
+                                      ? (s.isRtl
+                                          ? 'Windows Hello در این دستگاه در دسترس نیست'
+                                          : 'Windows Hello unavailable on this device')
+                                      : (s.isRtl
+                                          ? 'Touch ID در این دستگاه در دسترس نیست'
+                                          : 'Touch ID unavailable on this device'))),
+                          style: TextStyle(fontSize: 11.5, color: p.mutedText),
+                        ),
+                        value: lock.useTouchId && lock.biometricsAvailable,
+                        onChanged: lock.biometricsAvailable
+                            ? (v) => lock.setUseTouchId(v)
+                            : null,
                       ),
-                      title: Text(
-                        isMobile
-                            ? (s.isRtl
-                                ? 'بازگشایی با اثر انگشت / چهره'
-                                : 'Unlock with Fingerprint / Face')
-                            : (s.isRtl ? 'بازگشایی با Touch ID' : 'Unlock with Touch ID'),
-                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
-                      ),
-                      subtitle: Text(
-                        lock.biometricsAvailable
-                            ? (isMobile
-                                ? (s.isRtl
-                                    ? 'استفاده از بیومتریک دستگاه'
-                                    : 'Use device biometrics')
-                                : (s.isRtl
-                                    ? 'استفاده از اثر انگشت مک'
-                                    : 'Use macOS Touch ID fingerprint'))
-                            : (isMobile
-                                ? (s.isRtl
-                                    ? 'بیومتریک در این دستگاه در دسترس نیست'
-                                    : 'Biometrics unavailable on this device')
-                                : (s.isRtl
-                                    ? 'Touch ID در این دستگاه در دسترس نیست'
-                                    : 'Touch ID unavailable on this device')),
-                        style: TextStyle(fontSize: 11.5, color: p.mutedText),
-                      ),
-                      value: lock.useTouchId && lock.biometricsAvailable,
-                      onChanged: lock.biometricsAvailable
-                          ? (v) => lock.setUseTouchId(v)
-                          : null,
-                    ),
+                    ],
                     _SettingsDivider(isDark: isDark),
                     SwitchListTile(
                       secondary: _LeadingIconBadge(

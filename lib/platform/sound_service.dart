@@ -81,12 +81,12 @@ enum BriskRingtone {
   }
 }
 
-/// Native audio playback bridge backed by `io.github.mirhajian.brisk/native` on macOS
-/// and Android.
+/// Native audio playback bridge backed by `io.github.mirhajian.brisk/native` on macOS,
+/// Android, and Windows.
 ///
 /// Plays crisp bundled PCM WAV notification chimes and looping incoming/outgoing
-/// call audio natively (`NSSound` on macOS, platform audio on Android) without
-/// pulling in third-party audio dependencies.
+/// call audio natively (`NSSound` on macOS, platform audio on Android/Windows)
+/// without pulling in third-party audio dependencies.
 class SoundService {
   static const _channel = MethodChannel('io.github.mirhajian.brisk/native');
   static const _ringbackAsset = 'ringback_gentle';
@@ -98,11 +98,13 @@ class SoundService {
     final asset = sound.assetName;
     if (asset == null) return;
     try {
-      if (!(Platform.isMacOS || Platform.isAndroid)) return;
+      if (!(Platform.isMacOS || Platform.isAndroid || Platform.isWindows)) return;
       await _channel.invokeMethod<void>('playSound', {
         'assetName': asset,
         'loop': false,
       });
+    } on MissingPluginException {
+      // Safe fallback when native sound handler is unavailable.
     } catch (_) {
       // Safe fallback in unit tests or unsupported environments.
     }
@@ -111,11 +113,13 @@ class SoundService {
   /// Starts looping the selected incoming call ringtone.
   Future<void> startRingtone(BriskRingtone tone) async {
     try {
-      if (!(Platform.isMacOS || Platform.isAndroid)) return;
+      if (!(Platform.isMacOS || Platform.isAndroid || Platform.isWindows)) return;
       await _channel.invokeMethod<void>('playSound', {
         'assetName': tone.assetName,
         'loop': true,
       });
+    } on MissingPluginException {
+      // Safe fallback when native sound handler is unavailable.
     } catch (_) {
       // Safe fallback in unit tests or unsupported environments.
     }
@@ -124,11 +128,13 @@ class SoundService {
   /// Starts looping the gentle outgoing call ringback tone.
   Future<void> startRingback() async {
     try {
-      if (!(Platform.isMacOS || Platform.isAndroid)) return;
+      if (!(Platform.isMacOS || Platform.isAndroid || Platform.isWindows)) return;
       await _channel.invokeMethod<void>('playSound', {
         'assetName': _ringbackAsset,
         'loop': true,
       });
+    } on MissingPluginException {
+      // Safe fallback when native sound handler is unavailable.
     } catch (_) {
       // Safe fallback in unit tests or unsupported environments.
     }
@@ -137,8 +143,10 @@ class SoundService {
   /// Stops any active looping ringtone or ringback audio.
   Future<void> stopCallAudio() async {
     try {
-      if (!(Platform.isMacOS || Platform.isAndroid)) return;
+      if (!(Platform.isMacOS || Platform.isAndroid || Platform.isWindows)) return;
       await _channel.invokeMethod<void>('stopSound');
+    } on MissingPluginException {
+      // Safe fallback when native sound handler is unavailable.
     } catch (_) {
       // Safe fallback in unit tests or unsupported environments.
     }

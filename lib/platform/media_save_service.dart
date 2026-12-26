@@ -195,7 +195,8 @@ class MediaSaveService {
 
   /// Writes [bytes] straight into the user's Downloads folder (falling back to
   /// [saveAs] if the Downloads directory cannot be resolved). On Android, uses
-  /// scoped `MediaStore.Downloads` via the native channel.
+  /// scoped `MediaStore.Downloads` via the native channel. On Windows, uses
+  /// the native `saveToDownloads` handler with fallback to [saveAs].
   static Future<String?> saveToDownloads(
     BuildContext context, {
     required Uint8List bytes,
@@ -229,6 +230,38 @@ class MediaSaveService {
         }
       } catch (_) {
         // Fall back cleanly if the native MediaStore handler is unavailable.
+      }
+      if (!context.mounted) return null;
+      return saveAs(context, bytes: bytes, filename: suggested, isRtl: isRtl);
+    }
+    if (Platform.isWindows) {
+      try {
+        final saved = await _nativeChannel.invokeMethod<String>(
+          'saveToDownloads',
+          {
+            'bytes': bytes,
+            'filename': suggested,
+            'mimeType': _guessMimeType(suggested),
+          },
+        );
+        if (saved != null && saved.isNotEmpty) {
+          if (context.mounted) {
+            final name = saved.split(RegExp(r'[\\/]')).last;
+            _toast(
+              context,
+              isRtl
+                  ? 'در Downloads ذخیره شد: $name'
+                  : 'Saved to Downloads: $name',
+            );
+          }
+          return saved;
+        }
+      } on MissingPluginException {
+        // Fall back to the native Save dialog via file_selector.
+      } on FileSystemException {
+        // Fall back to the native Save dialog via file_selector.
+      } on PlatformException {
+        // Fall back to the native Save dialog via file_selector.
       }
       if (!context.mounted) return null;
       return saveAs(context, bytes: bytes, filename: suggested, isRtl: isRtl);

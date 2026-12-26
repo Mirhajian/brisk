@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' hide TextDirection;
@@ -84,7 +87,9 @@ class _ChatListPaneState extends State<ChatListPane> {
   }
 
   void _startWindowDrag() {
-    _windowChannel.invokeMethod<void>('startDrag').catchError((_) {});
+    if (!kIsWeb && Platform.isMacOS) {
+      _windowChannel.invokeMethod<void>('startDrag').catchError((_) {});
+    }
   }
 
   Future<void> _showRoomContextMenu(
@@ -271,6 +276,13 @@ class _ChatListPaneState extends State<ChatListPane> {
     final c = widget.controller;
     final s = c.strings;
     final p = context.palette;
+    final isMacOS = !kIsWeb && Platform.isMacOS;
+    final useCtrlShortcuts = !kIsWeb && (Platform.isWindows || Platform.isLinux);
+    final useTopSafeArea = isMacOS && widget.showTopSafeArea;
+    final newChatTooltip =
+        useCtrlShortcuts ? s.newChat.replaceAll('⌘', 'Ctrl+') : s.newChat;
+    final searchChatsHint =
+        useCtrlShortcuts ? s.searchChats.replaceAll('⌘', 'Ctrl+') : s.searchChats;
     final rooms = c.filteredRooms;
     final trimmedQuery = c.searchQuery.trim();
     final lowerQuery = trimmedQuery.toLowerCase();
@@ -308,11 +320,11 @@ class _ChatListPaneState extends State<ChatListPane> {
                 behavior: HitTestBehavior.translucent,
                 onPanStart: (_) => _startWindowDrag(),
                 child: SizedBox(
-                  height: widget.showTopSafeArea ? 76 : 48,
+                  height: useTopSafeArea ? 76 : 48,
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
                       12,
-                      widget.showTopSafeArea ? 32 : 8,
+                      useTopSafeArea ? 32 : 8,
                       8,
                       4,
                     ),
@@ -424,7 +436,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                                 enabled: animate,
                                 onTap: () => showNewChatDialog(context, c),
                                 child: Tooltip(
-                                  message: s.newChat,
+                                  message: newChatTooltip,
                                   child: Padding(
                                     padding: const EdgeInsets.all(6),
                                     child: BriskComposeGlyph(
@@ -452,7 +464,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                     onChanged: _onSearchChanged,
                     style: const TextStyle(fontSize: 13),
                     decoration: InputDecoration(
-                      hintText: s.searchChats,
+                      hintText: searchChatsHint,
                       hintStyle: TextStyle(fontSize: 13, color: p.mutedText),
                       prefixIcon: Icon(Icons.search_rounded, size: 17, color: p.mutedText),
                       suffixIcon: c.searchQuery.isNotEmpty

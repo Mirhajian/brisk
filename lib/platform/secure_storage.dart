@@ -35,6 +35,7 @@ class KeychainSecureStorage implements SecureStorage {
                 accessibility: KeychainAccessibility.first_unlock,
                 usesDataProtectionKeychain: false,
               ),
+              wOptions: WindowsOptions(),
             );
 
   final FlutterSecureStorage _storage;

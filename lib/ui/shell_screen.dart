@@ -308,6 +308,7 @@ class _ShellScreenState extends State<ShellScreen> {
       );
     }
 
+    final isMacOS = !kIsWeb && Platform.isMacOS;
     final c = widget.controller;
     final room = c.selectedRoom;
     final s = c.strings;
@@ -455,7 +456,7 @@ class _ShellScreenState extends State<ShellScreen> {
                         !c.showingSavedMessages && room != null && room.isAdminRoom && !room.isInvite && c.adminConsoleMode && !_showPeerProfile;
                     final expressionWidget = ExpressionPanel(
                       animationsEnabled: animate,
-                      reserveTrafficLightSpace: isRtl && tier == _LayoutTier.wide,
+                      reserveTrafficLightSpace: isMacOS && isRtl && tier == _LayoutTier.wide,
                       onSelectEmoji: (emoji) {
                         _closeProfile();
                         _emojiInserter?.call(emoji);
@@ -511,8 +512,9 @@ class _ShellScreenState extends State<ShellScreen> {
                                 bubbleRadius: c.bubbleRadius,
                                 animationsEnabled: animate,
                                 showBackButton: tier == _LayoutTier.compact,
-                                reserveTrafficLightSpace: tier == _LayoutTier.compact ||
-                                    (isRtl && (tier != _LayoutTier.wide || !_showExpressionPanel)),
+                                reserveTrafficLightSpace: isMacOS &&
+                                    (tier == _LayoutTier.compact ||
+                                        (isRtl && (tier != _LayoutTier.wide || !_showExpressionPanel))),
                                 onMentionTap: _openUserProfileById,
                                 mentionResolver: c.resolveMentionPreview,
                                 onClose: tier == _LayoutTier.compact
@@ -585,11 +587,12 @@ class _ShellScreenState extends State<ShellScreen> {
                                             : null,
                                         memberPresences: c.presenceStore.profiles,
                                         lastSeenPrivacy: c.presenceStore.lastSeenPrivacy,
-                                        reserveTrafficLightSpace: tier == _LayoutTier.compact ||
-                                            (isRtl &&
-                                                (tier != _LayoutTier.wide ||
-                                                    !_showExpressionPanel ||
-                                                    isAdminConsoleVisible)),
+                                        reserveTrafficLightSpace: isMacOS &&
+                                            (tier == _LayoutTier.compact ||
+                                                (isRtl &&
+                                                    (tier != _LayoutTier.wide ||
+                                                        !_showExpressionPanel ||
+                                                        isAdminConsoleVisible))),
                                         onMemberTap: _openUserProfileById,
                                       ),
                                     ),
@@ -601,7 +604,8 @@ class _ShellScreenState extends State<ShellScreen> {
                                         controller: c,
                                         callController: widget.callController,
                                         showBackButton: tier == _LayoutTier.compact,
-                                        reserveTrafficLightSpace: isRtl &&
+                                        reserveTrafficLightSpace: isMacOS &&
+                                            isRtl &&
                                             (tier != _LayoutTier.wide ||
                                                 !_showExpressionPanel ||
                                                 isAdminConsoleVisible),
@@ -683,7 +687,7 @@ class _ShellScreenState extends State<ShellScreen> {
                                               child: ChatListPane(
                                                 controller: c,
                                                 widthOverride: width,
-                                                showTopSafeArea: true,
+                                                showTopSafeArea: isMacOS,
                                                 bottomOverlay: navPill,
                                                 onOpenSecuritySettings: () =>
                                                     _openSettings(category: SettingsCategory.privacy),
@@ -715,6 +719,7 @@ class _ShellScreenState extends State<ShellScreen> {
                                 child: FolderRail(
                                   controller: c,
                                   hasAdminRoom: c.hasAdminRoom,
+                                  showTopSafeArea: isMacOS,
                                   onSelectFolder: _selectFolder,
                                   onOpenSettings: () =>
                                       _openSettings(category: SettingsCategory.folders),

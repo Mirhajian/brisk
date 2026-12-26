@@ -20,6 +20,13 @@ Future<void> _initRustLib() async {
       await RustLib.init(externalLibrary: ExternalLibrary.open(bundled));
       return;
     }
+  } else if (Platform.isWindows) {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final bundled = '$exeDir${Platform.pathSeparator}brisk_matrix_core.dll';
+    if (File(bundled).existsSync()) {
+      await RustLib.init(externalLibrary: ExternalLibrary.open(bundled));
+      return;
+    }
   }
   await RustLib.init();
 }
