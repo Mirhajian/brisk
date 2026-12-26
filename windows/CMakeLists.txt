@@ -91,21 +91,24 @@ endif()
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+   OPTIONAL
    COMPONENT Runtime)
 
 # Copy the Rust Matrix core DLL beside the executable when present.
 set(BRISK_RUST_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../rust/target")
-install(CODE "
-  foreach(_brisk_dll
-      \"${BRISK_RUST_TARGET_DIR}/release/brisk_matrix_core.dll\"
-      \"${BRISK_RUST_TARGET_DIR}/x86_64-pc-windows-msvc/release/brisk_matrix_core.dll\"
-      \"${BRISK_RUST_TARGET_DIR}/aarch64-pc-windows-msvc/release/brisk_matrix_core.dll\")
-    if(EXISTS \"\${_brisk_dll}\")
-      file(COPY \"\${_brisk_dll}\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}\")
-      break()
-    endif()
-  endforeach()
-  " COMPONENT Runtime)
+if(EXISTS "${BRISK_RUST_TARGET_DIR}/x86_64-pc-windows-msvc/release/brisk_matrix_core.dll")
+  install(FILES "${BRISK_RUST_TARGET_DIR}/x86_64-pc-windows-msvc/release/brisk_matrix_core.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${BRISK_RUST_TARGET_DIR}/aarch64-pc-windows-msvc/release/brisk_matrix_core.dll")
+  install(FILES "${BRISK_RUST_TARGET_DIR}/aarch64-pc-windows-msvc/release/brisk_matrix_core.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${BRISK_RUST_TARGET_DIR}/release/brisk_matrix_core.dll")
+  install(FILES "${BRISK_RUST_TARGET_DIR}/release/brisk_matrix_core.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
 
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
