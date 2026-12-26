@@ -1,3 +1,4 @@
+import 'dart:collection' show LinkedHashMap;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -44,6 +45,20 @@ class BriskDeliveryTick extends StatelessWidget {
       DeliveryStatus.delivered || DeliveryStatus.read => 'double',
       DeliveryStatus.failed => 'failed',
     };
+
+    if (!animate) {
+      return SizedBox.fromSize(
+        size: footprint,
+        child: CustomPaint(
+          key: ValueKey(glyphKey),
+          size: footprint,
+          painter: _DeliveryGlyphPainter(
+            status: status,
+            color: targetColor,
+          ),
+        ),
+      );
+    }
 
     return SizedBox.fromSize(
       size: footprint,
@@ -771,12 +786,53 @@ class BriskAvatar extends StatefulWidget {
 }
 
 class _BriskAvatarState extends State<BriskAvatar> {
+  static const int _maxMemoryImageCache = 256;
+  static final LinkedHashMap<String, MemoryImage> _keyedImageCache =
+      LinkedHashMap<String, MemoryImage>();
+
+  static MemoryImage _obtainMemoryImage(String? key, Uint8List bytes) {
+    if (key != null && key.isNotEmpty) {
+      final existing = _keyedImageCache.remove(key);
+      if (existing != null && identical(existing.bytes, bytes)) {
+        _keyedImageCache[key] = existing;
+        return existing;
+      }
+      final created = MemoryImage(bytes);
+      if (_keyedImageCache.length >= _maxMemoryImageCache) {
+        _keyedImageCache.remove(_keyedImageCache.keys.first);
+      }
+      _keyedImageCache[key] = created;
+      return created;
+    }
+    return MemoryImage(bytes);
+  }
+
   Uint8List? _loadedBytes;
   bool _isLoading = false;
   int _loadGeneration = 0;
+  Uint8List? _cachedProviderBytes;
+  String? _cachedProviderKey;
+  int? _cachedProviderCachePx;
+  ImageProvider? _cachedProvider;
 
   bool get _hasDirectBytes =>
       widget.imageBytes != null && widget.imageBytes!.isNotEmpty;
+
+  ImageProvider _resolveImageProvider(Uint8List bytes, int cachePx) {
+    if (identical(_cachedProviderBytes, bytes) &&
+        _cachedProviderKey == widget.imageKey &&
+        _cachedProviderCachePx == cachePx &&
+        _cachedProvider != null) {
+      return _cachedProvider!;
+    }
+    final memImage = _obtainMemoryImage(widget.imageKey, bytes);
+    final provider = ResizeImage.resizeIfNeeded(cachePx, cachePx, memImage);
+    _cachedProviderBytes = bytes;
+    _cachedProviderKey = widget.imageKey;
+    _cachedProviderCachePx = cachePx;
+    _cachedProvider = provider;
+    return provider;
+  }
 
   @override
   void initState() {
@@ -841,14 +897,16 @@ class _BriskAvatarState extends State<BriskAvatar> {
     loader().then((bytes) {
       if (!mounted || generation != _loadGeneration) return;
       final valid = bytes != null && bytes.isNotEmpty ? bytes : null;
+      _isLoading = false;
+      if (identical(valid, _loadedBytes)) return;
       setState(() {
-        _isLoading = false;
         _loadedBytes = valid;
       });
     }).catchError((_) {
       if (!mounted || generation != _loadGeneration) return;
+      _isLoading = false;
+      if (_loadedBytes == null) return;
       setState(() {
-        _isLoading = false;
         _loadedBytes = null;
       });
     });
@@ -874,24 +932,43 @@ class _BriskAvatarState extends State<BriskAvatar> {
       width: 0.75,
     );
 
-    final fallbackContent = Center(
-      child: widget.child ??
-          Text(
-            widget.initials,
-            maxLines: 1,
-            overflow: TextOverflow.clip,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: resolvedFontSize,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.3,
-              height: 1.0,
-            ),
-          ),
-    );
+    Widget buildFallback() => Center(
+          child: widget.child ??
+              Text(
+                widget.initials,
+                maxLines: 1,
+                overflow: TextOverflow.clip,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: resolvedFontSize,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                  height: 1.0,
+                ),
+              ),
+        );
 
     final effectiveBytes = _hasDirectBytes ? widget.imageBytes : _loadedBytes;
     final hasImage = effectiveBytes != null && effectiveBytes.isNotEmpty;
+
+    Widget content;
+    if (hasImage) {
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final cachePx = (size * dpr).round().clamp(32, 256);
+      content = ClipOval(
+        child: Image(
+          image: _resolveImageProvider(effectiveBytes, cachePx),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, _, _) => buildFallback(),
+        ),
+      );
+    } else {
+      content = buildFallback();
+    }
 
     final circle = Container(
       width: size,
@@ -909,18 +986,7 @@ class _BriskAvatarState extends State<BriskAvatar> {
         border: border,
       ),
       alignment: Alignment.center,
-      child: hasImage
-          ? ClipOval(
-              child: Image.memory(
-                effectiveBytes,
-                width: size,
-                height: size,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => fallbackContent,
-              ),
-            )
-          : fallbackContent,
+      child: content,
     );
 
     if (!widget.showStatusDot) return circle;

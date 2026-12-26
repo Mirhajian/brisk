@@ -87,6 +87,7 @@ class AppController extends ChangeNotifier {
   static const MethodChannel _nativeAppChannel = MethodChannel('io.github.mirhajian.brisk/native');
 
   Future<void> setAppIconStyle(String style) async {
+    if (appIconStyle == style) return;
     appIconStyle = style;
     notifyListeners();
     unawaited(_savePref((p) => p.setString('app_icon_style', style)));
@@ -111,9 +112,24 @@ class AppController extends ChangeNotifier {
   int _selectRoomGen = 0;
   final Map<String, String> _draftsByRoom = {};
   final Map<String, Uint8List> _mediaCache = {};
+  final Map<String, Future<Uint8List?>> _inFlightMedia = {};
+  final Map<String, DateTime> _failedMediaAt = {};
   final Map<String, Uint8List> _avatarCache = {};
+  final Map<String, Future<Uint8List?>> _inFlightAvatars = {};
+  final Map<String, DateTime> _failedAvatarAt = {};
+  static const int _maxMediaCacheEntries = 48;
+  static const int _maxAvatarCacheEntries = 96;
+  static const int _maxFailedCacheEntries = 256;
+  static const Duration _failedFetchCooldown = Duration(minutes: 2);
   final Set<String> _mutedRoomIds = {};
   final Set<String> _pinnedRoomIds = {};
+
+  // Derived room caches (invalidated by _invalidateRoomDerivedCaches).
+  List<RoomSummary>? _filteredRoomsCache;
+  Map<String, RoomSummary>? _roomsByIdCache;
+  Map<ChatFolder, int>? _unreadByFolderCache;
+  int? _totalUnreadCache;
+  bool? _hasAdminRoomCache;
   final Set<ChatFolder> visibleFolders = {
     ChatFolder.all,
     ChatFolder.dms,
@@ -196,7 +212,9 @@ class AppController extends ChangeNotifier {
   int get mediaCacheCount => _mediaCache.length;
 
   void clearMediaCache() {
+    if (_mediaCache.isEmpty && _failedMediaAt.isEmpty) return;
     _mediaCache.clear();
+    _failedMediaAt.clear();
     notifyListeners();
   }
 
@@ -204,10 +222,70 @@ class AppController extends ChangeNotifier {
 
   static final RegExp _urlRegex = RegExp(r'https?://[^\s<>()]+');
 
-  int get totalUnreadCount => _allRooms.fold<int>(
-        0,
-        (sum, r) => sum + (isMuted(r.id) ? 0 : r.unreadCount),
-      );
+  void _invalidateRoomDerivedCaches() {
+    _filteredRoomsCache = null;
+    _roomsByIdCache = null;
+    _unreadByFolderCache = null;
+    _totalUnreadCache = null;
+    _hasAdminRoomCache = null;
+  }
+
+  void _setAllRooms(List<RoomSummary> rooms) {
+    _allRooms = rooms;
+    _invalidateRoomDerivedCaches();
+  }
+
+  void _onMessagesMutated() {
+    if (searchQuery.trim().isNotEmpty) {
+      _filteredRoomsCache = null;
+    }
+  }
+
+  Map<String, RoomSummary> get _roomsById {
+    final existing = _roomsByIdCache;
+    if (existing != null) return existing;
+    final map = <String, RoomSummary>{
+      for (final r in _allRooms) r.id: r,
+    };
+    _roomsByIdCache = map;
+    return map;
+  }
+
+  void _ensureFolderMetricsCache() {
+    if (_unreadByFolderCache != null) return;
+    final counts = <ChatFolder, int>{
+      ChatFolder.all: 0,
+      ChatFolder.unread: 0,
+      ChatFolder.dms: 0,
+      ChatFolder.groups: 0,
+      ChatFolder.admin: 0,
+    };
+    var hasAdmin = false;
+    var totalUnread = 0;
+    for (final r in _allRooms) {
+      if (r.isAdminRoom) hasAdmin = true;
+      final unread = r.unreadCount;
+      if (unread <= 0 || isMuted(r.id)) continue;
+      totalUnread += unread;
+      counts[ChatFolder.all] = counts[ChatFolder.all]! + unread;
+      counts[ChatFolder.unread] = counts[ChatFolder.unread]! + unread;
+      if (r.isDirect) {
+        counts[ChatFolder.dms] = counts[ChatFolder.dms]! + unread;
+      } else if (r.isAdminRoom) {
+        counts[ChatFolder.admin] = counts[ChatFolder.admin]! + unread;
+      } else {
+        counts[ChatFolder.groups] = counts[ChatFolder.groups]! + unread;
+      }
+    }
+    _unreadByFolderCache = counts;
+    _totalUnreadCache = totalUnread;
+    _hasAdminRoomCache = hasAdmin;
+  }
+
+  int get totalUnreadCount {
+    _ensureFolderMetricsCache();
+    return _totalUnreadCache!;
+  }
 
   List<ChatMessage> get sharedMediaMessages => currentMessages
       .where((m) => m.mediaKind == 'image' && m.mediaSourceJson != null)
@@ -236,8 +314,12 @@ class AppController extends ChangeNotifier {
   StreamSubscription<TypingUpdateEvent>? _typingSub;
   StreamSubscription<PresenceUpdateEvent>? _presenceSub;
   Timer? _typingTimer;
+  String? _typingRoomId;
 
-  bool get hasAdminRoom => _allRooms.any((r) => r.isAdminRoom);
+  bool get hasAdminRoom {
+    _ensureFolderMetricsCache();
+    return _hasAdminRoomCache!;
+  }
 
   List<UserDirectoryEntry> userSearchResults = const [];
   bool isSearchingUsers = false;
@@ -251,6 +333,9 @@ class AppController extends ChangeNotifier {
   List<RoomSummary> get allRooms => _allRooms;
 
   List<RoomSummary> get filteredRooms {
+    final cached = _filteredRoomsCache;
+    if (cached != null) return cached;
+
     final q = searchQuery.trim().toLowerCase();
     final filtered = _allRooms.where((r) {
       if (q.isNotEmpty) {
@@ -279,15 +364,15 @@ class AppController extends ChangeNotifier {
       if (a.isInvite != b.isInvite) return a.isInvite ? -1 : 1;
       return (b.lastTimestampMs ?? 0).compareTo(a.lastTimestampMs ?? 0);
     });
-    return filtered;
+    final unmodifiable = List<RoomSummary>.unmodifiable(filtered);
+    _filteredRoomsCache = unmodifiable;
+    return unmodifiable;
   }
 
   RoomSummary? get selectedRoom {
-    if (selectedRoomId == null) return null;
-    for (final r in _allRooms) {
-      if (r.id == selectedRoomId) return r;
-    }
-    return null;
+    final id = selectedRoomId;
+    if (id == null) return null;
+    return _roomsById[id];
   }
 
   bool get isLoadingCurrentRoom {
@@ -313,6 +398,7 @@ class AppController extends ChangeNotifier {
     try {
       final msgs = await matrixService.loadMessages(target, limit: nextLimit);
       _messagesByRoom[target] = msgs;
+      _onMessagesMutated();
       _loadedRooms.add(target);
       return (msgs.length - prevCount).clamp(0, 500);
     } catch (_) {
@@ -363,6 +449,7 @@ class AppController extends ChangeNotifier {
     } else {
       _pinnedRoomIds.add(roomId);
     }
+    _filteredRoomsCache = null;
     notifyListeners();
     unawaited(_savePref((p) => p.setStringList('pinned_rooms', _pinnedRoomIds.toList())));
   }
@@ -443,14 +530,17 @@ class AppController extends ChangeNotifier {
         await matrixService.markRead(roomId: roomId, eventId: loaded.last.id).catchError((_) {});
       }
     }
-    _allRooms = await matrixService.loadRooms().catchError((_) => _allRooms);
+    final nextRooms = await matrixService.loadRooms().catchError((_) => _allRooms);
+    if (_roomsListEqual(_allRooms, nextRooms)) return;
+    _setAllRooms(nextRooms);
     notifyListeners();
   }
 
   Future<void> leaveRoom(String roomId) async {
     await matrixService.declineInvite(roomId);
-    _allRooms = await matrixService.loadRooms();
+    _setAllRooms(await matrixService.loadRooms());
     _messagesByRoom.remove(roomId);
+    _onMessagesMutated();
     _membersByRoom.remove(roomId);
     _draftsByRoom.remove(roomId);
     if (selectedRoomId == roomId) {
@@ -465,6 +555,8 @@ class AppController extends ChangeNotifier {
     } else {
       _mutedRoomIds.add(roomId);
     }
+    _unreadByFolderCache = null;
+    _totalUnreadCache = null;
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -477,11 +569,20 @@ class AppController extends ChangeNotifier {
   void updateDraft(String roomId, String text) {
     _draftsByRoom[roomId] = text;
     if (text.trim().isNotEmpty) {
+      final alreadyTyping = _typingRoomId == roomId && (_typingTimer?.isActive ?? false);
       _typingTimer?.cancel();
-      unawaited(matrixService.sendTyping(roomId: roomId, typing: true).catchError((_) {}));
+      _typingRoomId = roomId;
+      if (!alreadyTyping) {
+        unawaited(matrixService.sendTyping(roomId: roomId, typing: true).catchError((_) {}));
+      }
       _typingTimer = Timer(const Duration(seconds: 4), () {
+        if (_typingRoomId == roomId) _typingRoomId = null;
         unawaited(matrixService.sendTyping(roomId: roomId, typing: false).catchError((_) {}));
       });
+    } else if (_typingRoomId == roomId) {
+      _typingTimer?.cancel();
+      _typingRoomId = null;
+      unawaited(matrixService.sendTyping(roomId: roomId, typing: false).catchError((_) {}));
     }
   }
 
@@ -592,6 +693,7 @@ class AppController extends ChangeNotifier {
       if (muted != null) _mutedRoomIds.addAll(muted);
       final pinned = prefs.getStringList('pinned_rooms');
       if (pinned != null) _pinnedRoomIds.addAll(pinned);
+      if (muted != null || pinned != null) _invalidateRoomDerivedCaches();
       final savedFolders = prefs.getStringList('visible_folders');
       if (savedFolders != null && savedFolders.isNotEmpty) {
         visibleFolders
@@ -652,6 +754,7 @@ class AppController extends ChangeNotifier {
       await secureStorage.saveAccount(info);
       accounts = await secureStorage.readAccounts();
       session = info;
+      _invalidateRoomDerivedCaches();
       isAddingAccount = false;
       _clearRoomState();
       unawaited(savedMessagesStore.switchAccount(info.userId));
@@ -695,6 +798,7 @@ class AppController extends ChangeNotifier {
       await secureStorage.saveAccount(info);
       accounts = await secureStorage.readAccounts();
       session = info;
+      _invalidateRoomDerivedCaches();
       isAddingAccount = false;
       _clearRoomState();
       unawaited(savedMessagesStore.switchAccount(info.userId));
@@ -713,7 +817,7 @@ class AppController extends ChangeNotifier {
   Future<void> _afterLogin() async {
     await matrixService.startSync();
     final rooms = await matrixService.loadRooms();
-    _allRooms = rooms;
+    _setAllRooms(rooms);
     sendError = null;
     unawaited(refreshEncryptionStatus());
     unawaited(refreshMyProfile());
@@ -735,10 +839,15 @@ class AppController extends ChangeNotifier {
     try {
       final p = await matrixService.getMyProfile();
       if (p != null) {
+        final prev = myProfile;
+        final changed = prev == null ||
+            prev.userId != p.userId ||
+            prev.displayName != p.displayName ||
+            prev.avatarUrl != p.avatarUrl;
         myProfile = p;
         _profilesByAccount[p.userId] = p;
         _syncBackgroundWatcher();
-        notifyListeners();
+        if (changed) notifyListeners();
       }
     } catch (_) {}
   }
@@ -750,14 +859,22 @@ class AppController extends ChangeNotifier {
 
   Future<void> updateMyAvatar({required String filePath, required String mimeType}) async {
     final mxc = await matrixService.setMyAvatar(filePath: filePath, mimeType: mimeType);
-    if (mxc != null) _avatarCache.remove(mxc);
+    if (mxc != null) {
+      _avatarCache.remove(mxc);
+      _inFlightAvatars.remove(mxc);
+      _failedAvatarAt.remove(mxc);
+    }
     await refreshMyProfile();
   }
 
   Future<void> removeMyAvatar() async {
     final oldMxc = myProfile?.avatarUrl;
     await matrixService.removeMyAvatar();
-    if (oldMxc != null) _avatarCache.remove(oldMxc);
+    if (oldMxc != null) {
+      _avatarCache.remove(oldMxc);
+      _inFlightAvatars.remove(oldMxc);
+      _failedAvatarAt.remove(oldMxc);
+    }
     await refreshMyProfile();
   }
 
@@ -766,21 +883,65 @@ class AppController extends ChangeNotifier {
     return _avatarCache[mxcUrl];
   }
 
-  Future<Uint8List?> getAvatarBytes(String mxcUrl) async {
-    if (mxcUrl.isEmpty) return null;
-    final cached = _avatarCache[mxcUrl];
-    if (cached != null) return cached;
-    try {
-      final bytes = await matrixService.downloadAvatarBytes(mxcUrl);
-      if (bytes == null || bytes.isEmpty) return null;
-      if (_avatarCache.length > 64) {
-        _avatarCache.remove(_avatarCache.keys.first);
-      }
-      _avatarCache[mxcUrl] = bytes;
-      return bytes;
-    } catch (_) {
-      return null;
+  void _putBoundedCache<K, V>(Map<K, V> cache, K key, V value, int maxEntries) {
+    cache.remove(key);
+    while (cache.length >= maxEntries) {
+      cache.remove(cache.keys.first);
     }
+    cache[key] = value;
+  }
+
+  bool _isInFailureCooldown(Map<String, DateTime> failedMap, String key) {
+    final failedAt = failedMap[key];
+    if (failedAt == null) return false;
+    if (DateTime.now().difference(failedAt) < _failedFetchCooldown) {
+      return true;
+    }
+    failedMap.remove(key);
+    return false;
+  }
+
+  Future<Uint8List?> getAvatarBytes(String mxcUrl) {
+    if (mxcUrl.isEmpty) return Future.value(null);
+    final cached = _avatarCache[mxcUrl];
+    if (cached != null) {
+      // Promote to MRU.
+      _avatarCache.remove(mxcUrl);
+      _avatarCache[mxcUrl] = cached;
+      return Future.value(cached);
+    }
+    final inFlight = _inFlightAvatars[mxcUrl];
+    if (inFlight != null) return inFlight;
+    if (_isInFailureCooldown(_failedAvatarAt, mxcUrl)) {
+      return Future.value(null);
+    }
+
+    final gen = _accountGen;
+    late final Future<Uint8List?> future;
+    future = () async {
+      try {
+        final bytes = await matrixService.downloadAvatarBytes(mxcUrl);
+        if (gen != _accountGen) return null;
+        if (bytes == null || bytes.isEmpty) {
+          _putBoundedCache(_failedAvatarAt, mxcUrl, DateTime.now(), _maxFailedCacheEntries);
+          return null;
+        }
+        _failedAvatarAt.remove(mxcUrl);
+        _putBoundedCache(_avatarCache, mxcUrl, bytes, _maxAvatarCacheEntries);
+        return bytes;
+      } catch (_) {
+        if (gen == _accountGen) {
+          _putBoundedCache(_failedAvatarAt, mxcUrl, DateTime.now(), _maxFailedCacheEntries);
+        }
+        return null;
+      } finally {
+        if (identical(_inFlightAvatars[mxcUrl], future)) {
+          _inFlightAvatars.remove(mxcUrl);
+        }
+      }
+    }();
+    _inFlightAvatars[mxcUrl] = future;
+    return future;
   }
 
   void setRightPanelMode(RightPanelMode mode) {
@@ -794,7 +955,10 @@ class AppController extends ChangeNotifier {
     if (folder == ChatFolder.all) return;
     if (visibleFolders.contains(folder)) {
       visibleFolders.remove(folder);
-      if (activeFolder == folder) activeFolder = ChatFolder.all;
+      if (activeFolder == folder) {
+        activeFolder = ChatFolder.all;
+        _filteredRoomsCache = null;
+      }
     } else {
       visibleFolders.add(folder);
     }
@@ -806,8 +970,16 @@ class AppController extends ChangeNotifier {
 
   Future<void> refreshEncryptionStatus() async {
     try {
-      encryptionStatus = await matrixService.getEncryptionStatus();
-      notifyListeners();
+      final next = await matrixService.getEncryptionStatus();
+      final prev = encryptionStatus;
+      final changed = prev == null ||
+          prev.userId != next.userId ||
+          prev.deviceId != next.deviceId ||
+          prev.recoveryState != next.recoveryState ||
+          prev.backupState != next.backupState ||
+          prev.isCrossSigningReady != next.isCrossSigningReady;
+      encryptionStatus = next;
+      if (changed) notifyListeners();
     } catch (_) {}
   }
 
@@ -866,7 +1038,12 @@ class AppController extends ChangeNotifier {
     try {
       final limit = _historyLimitByRoom[roomId] ?? 120;
       final msgs = await matrixService.loadMessages(roomId, limit: limit);
+      final prevMsgs = _messagesByRoom[roomId];
+      if (prevMsgs != null && _messagesListEqual(prevMsgs, msgs) && _loadedRooms.contains(roomId)) {
+        return;
+      }
       _messagesByRoom[roomId] = msgs;
+      _onMessagesMutated();
       _loadedRooms.add(roomId);
       notifyListeners();
     } catch (_) {}
@@ -890,19 +1067,28 @@ class AppController extends ChangeNotifier {
     _msgSub = matrixService.roomMessagesStream(roomId).listen((msgs) {
       if (gen != _selectRoomGen || selectedRoomId != roomId) return;
       final prevMsgs = _messagesByRoom[roomId] ?? const [];
-      final prevIds = <String>{for (final m in prevMsgs) m.id};
-      final prevMaxTs = prevMsgs.isEmpty
-          ? 0
-          : prevMsgs.fold<int>(
+      final wasLoaded = _loadedRooms.contains(roomId);
+      final wasLoading = _loadingRooms.contains(roomId);
+      if (wasLoaded && !wasLoading && _messagesListEqual(prevMsgs, msgs)) {
+        hasInitialRoomSnapshot = true;
+        return;
+      }
+      final prevIds = hasInitialRoomSnapshot
+          ? <String>{for (final m in prevMsgs) m.id}
+          : const <String>{};
+      final prevMaxTs = (hasInitialRoomSnapshot && prevMsgs.isNotEmpty)
+          ? prevMsgs.fold<int>(
               0,
               (maxTs, m) => m.timestampMs > maxTs ? m.timestampMs : maxTs,
-            );
+            )
+          : 0;
       _messagesByRoom[roomId] = msgs;
+      _onMessagesMutated();
       _loadedRooms.add(roomId);
       _loadingRooms.remove(roomId);
       _markLatestReadIfVisible(roomId, msgs);
       if (hasInitialRoomSnapshot && !isSwitchingAccount && session != null) {
-        final room = _allRooms.where((r) => r.id == roomId).firstOrNull;
+        final room = _roomsById[roomId];
         if (room != null && !isMuted(roomId) && notificationsEnabled) {
           for (final msg in msgs) {
             if (msg.isOwn ||
@@ -922,25 +1108,32 @@ class AppController extends ChangeNotifier {
 
     try {
       final msgs = await matrixService.loadMessages(roomId, limit: 120);
+      final prevMsgs = _messagesByRoom[roomId];
+      final msgsChanged = prevMsgs == null || !_messagesListEqual(prevMsgs, msgs);
+      final stateChanged = !_loadedRooms.contains(roomId) || _loadingRooms.contains(roomId);
       _messagesByRoom[roomId] = msgs;
+      if (msgsChanged) _onMessagesMutated();
       _loadedRooms.add(roomId);
       _loadingRooms.remove(roomId);
       hasInitialRoomSnapshot = true;
       if (gen != _selectRoomGen || selectedRoomId != roomId) return;
       _markLatestReadIfVisible(roomId, msgs);
-      notifyListeners();
+      if (msgsChanged || stateChanged) notifyListeners();
 
       final members = await matrixService.loadRoomMembers(roomId).catchError((_) => <RoomMember>[]);
       if (gen != _selectRoomGen || selectedRoomId != roomId) return;
-      _membersByRoom[roomId] = members;
-      notifyListeners();
+      final prevMembers = _membersByRoom[roomId];
+      if (prevMembers == null || !_membersListEqual(prevMembers, members)) {
+        _membersByRoom[roomId] = members;
+        notifyListeners();
+      }
     } catch (e) {
       _loadingRooms.remove(roomId);
       if (gen != _selectRoomGen || selectedRoomId != roomId) return;
       final errText = e.toString().toLowerCase();
       // Gracefully clear stale room selection when switching accounts.
       if (errText.contains('room not found')) {
-        if (!_allRooms.any((r) => r.id == roomId)) {
+        if (!_roomsById.containsKey(roomId)) {
           selectedRoomId = filteredRooms.isNotEmpty ? filteredRooms.first.id : null;
         }
         sendError = null;
@@ -960,6 +1153,7 @@ class AppController extends ChangeNotifier {
             final retryMsgs = await matrixService.loadMessages(roomId, limit: 120);
             if (gen != _selectRoomGen || selectedRoomId != roomId) return;
             _messagesByRoom[roomId] = retryMsgs;
+            _onMessagesMutated();
             _loadedRooms.add(roomId);
             sendError = null;
             notifyListeners();
@@ -1010,6 +1204,7 @@ class AppController extends ChangeNotifier {
     replyingTo = null;
     _draftsByRoom[room.id] = '';
     _typingTimer?.cancel();
+    _typingRoomId = null;
 
     // Keep optimistic local message separate so background sync never wipes it while sending.
     final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
@@ -1268,7 +1463,7 @@ class AppController extends ChangeNotifier {
       } else {
         await matrixService.pinMessage(roomId: room.id, eventId: msg.id);
       }
-      _allRooms = await matrixService.loadRooms();
+      _setAllRooms(await matrixService.loadRooms());
       notifyListeners();
     } catch (e) {
       sendError = e.toString();
@@ -1547,24 +1742,52 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<Uint8List?> getMediaBytes(String mediaSourceJson) async {
+  Future<Uint8List?> getMediaBytes(String mediaSourceJson) {
+    if (mediaSourceJson.isEmpty) return Future.value(null);
     final cached = _mediaCache[mediaSourceJson];
-    if (cached != null) return cached;
-    try {
-      final bytes = await matrixService.downloadMediaBytes(mediaSourceJson);
-      if (_mediaCache.length > 48) {
-        _mediaCache.remove(_mediaCache.keys.first);
-      }
-      _mediaCache[mediaSourceJson] = bytes;
-      return bytes;
-    } catch (_) {
-      return null;
+    if (cached != null) {
+      // Promote to MRU.
+      _mediaCache.remove(mediaSourceJson);
+      _mediaCache[mediaSourceJson] = cached;
+      return Future.value(cached);
     }
+    final inFlight = _inFlightMedia[mediaSourceJson];
+    if (inFlight != null) return inFlight;
+    if (_isInFailureCooldown(_failedMediaAt, mediaSourceJson)) {
+      return Future.value(null);
+    }
+
+    final gen = _accountGen;
+    late final Future<Uint8List?> future;
+    future = () async {
+      try {
+        final bytes = await matrixService.downloadMediaBytes(mediaSourceJson);
+        if (gen != _accountGen) return null;
+        if (bytes.isEmpty) {
+          _putBoundedCache(_failedMediaAt, mediaSourceJson, DateTime.now(), _maxFailedCacheEntries);
+          return null;
+        }
+        _failedMediaAt.remove(mediaSourceJson);
+        _putBoundedCache(_mediaCache, mediaSourceJson, bytes, _maxMediaCacheEntries);
+        return bytes;
+      } catch (_) {
+        if (gen == _accountGen) {
+          _putBoundedCache(_failedMediaAt, mediaSourceJson, DateTime.now(), _maxFailedCacheEntries);
+        }
+        return null;
+      } finally {
+        if (identical(_inFlightMedia[mediaSourceJson], future)) {
+          _inFlightMedia.remove(mediaSourceJson);
+        }
+      }
+    }();
+    _inFlightMedia[mediaSourceJson] = future;
+    return future;
   }
 
   Future<void> createDm(String userId) async {
     final roomId = await matrixService.createDm(userId);
-    _allRooms = await matrixService.loadRooms();
+    _setAllRooms(await matrixService.loadRooms());
     await selectRoom(roomId);
   }
 
@@ -1580,25 +1803,25 @@ class AppController extends ChangeNotifier {
       encrypted: encrypted,
       inviteUsers: inviteUsers,
     );
-    _allRooms = await matrixService.loadRooms();
+    _setAllRooms(await matrixService.loadRooms());
     await selectRoom(roomId);
   }
 
   Future<void> joinRoom(String roomIdOrAlias) async {
     final roomId = await matrixService.joinRoom(roomIdOrAlias);
-    _allRooms = await matrixService.loadRooms();
+    _setAllRooms(await matrixService.loadRooms());
     await selectRoom(roomId);
   }
 
   Future<void> acceptInvite(String roomId) async {
     await matrixService.acceptInvite(roomId);
-    _allRooms = await matrixService.loadRooms();
+    _setAllRooms(await matrixService.loadRooms());
     await selectRoom(roomId);
   }
 
   Future<void> declineInvite(String roomId) async {
     await matrixService.declineInvite(roomId);
-    _allRooms = await matrixService.loadRooms();
+    _setAllRooms(await matrixService.loadRooms());
     if (selectedRoomId == roomId) {
       selectedRoomId = filteredRooms.isNotEmpty ? filteredRooms.first.id : null;
     }
@@ -1606,12 +1829,14 @@ class AppController extends ChangeNotifier {
   }
 
   void setNotifSound(BriskNotifSound next) {
+    if (notifSound == next) return;
     notifSound = next;
     notifyListeners();
     unawaited(_savePref((p) => p.setString('notif_sound', next.name)));
   }
 
   void setCallRingtone(BriskRingtone next) {
+    if (callRingtone == next) return;
     callRingtone = next;
     notifyListeners();
     unawaited(_savePref((p) => p.setString('call_ringtone', next.name)));
@@ -1679,7 +1904,7 @@ class AppController extends ChangeNotifier {
     sendError = null;
 
     if (snap == null) {
-      _allRooms = const [];
+      _setAllRooms(const []);
       _messagesByRoom.clear();
       _membersByRoom.clear();
       _loadedRooms.clear();
@@ -1689,7 +1914,7 @@ class AppController extends ChangeNotifier {
       return false;
     }
 
-    _allRooms = List<RoomSummary>.from(snap.rooms);
+    _setAllRooms(List<RoomSummary>.from(snap.rooms));
     _messagesByRoom
       ..clear()
       ..addAll({
@@ -1730,10 +1955,15 @@ class AppController extends ChangeNotifier {
     _recentRoomStreamNotifs.clear();
     _recentMsgStreamNotifs.clear();
     _avatarCache.clear();
+    _inFlightAvatars.clear();
+    _failedAvatarAt.clear();
     _mediaCache.clear();
+    _inFlightMedia.clear();
+    _failedMediaAt.clear();
     userSearchResults = const [];
     isSearchingUsers = false;
     session = target;
+    _invalidateRoomDerivedCaches();
     authPhase = hasCache ? AuthPhase.loggedIn : AuthPhase.checking;
     // Isolate Saved Messages, Call History & Presence spaces immediately before any UI frame.
     unawaited(savedMessagesStore.switchAccount(target.userId));
@@ -1795,7 +2025,7 @@ class AppController extends ChangeNotifier {
 
   void _clearRoomState() {
     _selectRoomGen++;
-    _allRooms = const [];
+    _setAllRooms(const []);
     _messagesByRoom.clear();
     _optimisticByRoom.clear();
     _uploadProgressByLocalId.clear();
@@ -1808,7 +2038,11 @@ class AppController extends ChangeNotifier {
     _historyLimitByRoom.clear();
     _draftsByRoom.clear();
     _mediaCache.clear();
+    _inFlightMedia.clear();
+    _failedMediaAt.clear();
     _avatarCache.clear();
+    _inFlightAvatars.clear();
+    _failedAvatarAt.clear();
     _lastUnreadByRoom.clear();
     _lastMarkedEventByRoom.clear();
     _scrolledUpByRoom.clear();
@@ -1825,6 +2059,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> logout() async {
     _typingTimer?.cancel();
+    _typingRoomId = null;
     _backgroundWatcher.stop();
     await _msgSub?.cancel();
     _msgSub = null;
@@ -1835,6 +2070,7 @@ class AppController extends ChangeNotifier {
     accounts = await secureStorage.readAccounts();
     _clearRoomState();
     session = null;
+    _invalidateRoomDerivedCaches();
     encryptionStatus = null;
     syncState = SyncConnectionState.disconnected;
     if (oldUserId != null && accounts.isNotEmpty) {
@@ -1849,12 +2085,16 @@ class AppController extends ChangeNotifier {
   }
 
   void setFolder(ChatFolder folder) {
+    if (activeFolder == folder) return;
     activeFolder = folder;
+    _filteredRoomsCache = null;
     notifyListeners();
   }
 
   void setSearchQuery(String query) {
+    if (searchQuery == query) return;
     searchQuery = query;
+    _filteredRoomsCache = null;
     notifyListeners();
   }
 
@@ -1865,6 +2105,7 @@ class AppController extends ChangeNotifier {
   }
 
   void setInChatSearchQuery(String query) {
+    if (inChatSearchQuery == query) return;
     inChatSearchQuery = query;
     notifyListeners();
   }
@@ -1882,16 +2123,10 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  int unreadCountForFolder(ChatFolder folder) => _allRooms.where((r) {
-        if (isMuted(r.id) || r.unreadCount <= 0) return false;
-        return switch (folder) {
-          ChatFolder.all => true,
-          ChatFolder.unread => true,
-          ChatFolder.dms => r.isDirect,
-          ChatFolder.groups => !r.isDirect && !r.isAdminRoom,
-          ChatFolder.admin => r.isAdminRoom,
-        };
-      }).fold<int>(0, (sum, r) => sum + r.unreadCount);
+  int unreadCountForFolder(ChatFolder folder) {
+    _ensureFolderMetricsCache();
+    return _unreadByFolderCache![folder] ?? 0;
+  }
 
   void setSidebarSection(AppSidebarSection section) {
     if (sidebarSection == section) return;
@@ -1958,6 +2193,7 @@ class AppController extends ChangeNotifier {
 
   void setMessageFontSize(double next) {
     final clamped = next.clamp(11.5, 18.0);
+    if (messageFontSize == clamped) return;
     messageFontSize = clamped;
     notifyListeners();
     unawaited(_savePref((p) => p.setDouble('msg_font_size', clamped)));
@@ -1965,36 +2201,42 @@ class AppController extends ChangeNotifier {
 
   void setBubbleRadius(double next) {
     final clamped = next.clamp(6.0, 22.0);
+    if (bubbleRadius == clamped) return;
     bubbleRadius = clamped;
     notifyListeners();
     unawaited(_savePref((p) => p.setDouble('bubble_radius', clamped)));
   }
 
   void setCompactRows(bool value) {
+    if (compactRows == value) return;
     compactRows = value;
     notifyListeners();
     unawaited(_savePref((p) => p.setBool('compact_rows', value)));
   }
 
   void setAnimationsEnabled(bool value) {
+    if (animationsEnabled == value) return;
     animationsEnabled = value;
     notifyListeners();
     unawaited(_savePref((p) => p.setBool('animations_enabled', value)));
   }
 
   void setSendOnEnter(bool value) {
+    if (sendOnEnter == value) return;
     sendOnEnter = value;
     notifyListeners();
     unawaited(_savePref((p) => p.setBool('send_on_enter', value)));
   }
 
   void setNotificationsEnabled(bool value) {
+    if (notificationsEnabled == value) return;
     notificationsEnabled = value;
     notifyListeners();
     unawaited(_savePref((p) => p.setBool('notifications_enabled', value)));
   }
 
   void setSoundEnabled(bool value) {
+    if (soundEnabled == value) return;
     soundEnabled = value;
     notifyListeners();
     unawaited(_savePref((p) => p.setBool('sound_enabled', value)));
@@ -2005,12 +2247,14 @@ class AppController extends ChangeNotifier {
   }
 
   void setAccent(BriskAccent next) {
+    if (accent == next) return;
     accent = next;
     notifyListeners();
     unawaited(_savePref((p) => p.setString('accent', next.name)));
   }
 
   void setWallpaper(ChatWallpaper next) {
+    if (wallpaper == next) return;
     wallpaper = next;
     notifyListeners();
     unawaited(_savePref((p) => p.setString('wallpaper', next.name)));
@@ -2022,13 +2266,136 @@ class AppController extends ChangeNotifier {
     unawaited(_savePref((p) => p.setString('lang', language.name)));
   }
 
+  static bool _stringListsEqual(List<String> a, List<String> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _roomsListEqual(List<RoomSummary> a, List<RoomSummary> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.displayName != y.displayName ||
+          x.lastMessage != y.lastMessage ||
+          x.unreadCount != y.unreadCount ||
+          x.isDirect != y.isDirect ||
+          x.isEncrypted != y.isEncrypted ||
+          x.isAdminRoom != y.isAdminRoom ||
+          x.isPinned != y.isPinned ||
+          x.isInvite != y.isInvite ||
+          x.memberCount != y.memberCount ||
+          x.lastTimestampMs != y.lastTimestampMs ||
+          x.canonicalAlias != y.canonicalAlias ||
+          x.topic != y.topic ||
+          x.avatarUrl != y.avatarUrl ||
+          !_stringListsEqual(x.pinnedEventIds, y.pinnedEventIds)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _reactionsEqual(List<ReactionCount> a, List<ReactionCount> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].key != b[i].key ||
+          a[i].count != b[i].count ||
+          a[i].reactedByMe != b[i].reactedByMe) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _messagesListEqual(List<ChatMessage> a, List<ChatMessage> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.roomId != y.roomId ||
+          x.senderId != y.senderId ||
+          x.senderName != y.senderName ||
+          x.body != y.body ||
+          x.timestampMs != y.timestampMs ||
+          x.isOwn != y.isOwn ||
+          x.deliveryStatus != y.deliveryStatus ||
+          x.isNotice != y.isNotice ||
+          x.isEdited != y.isEdited ||
+          x.replyToEventId != y.replyToEventId ||
+          x.mediaKind != y.mediaKind ||
+          x.mediaFilename != y.mediaFilename ||
+          x.mediaSourceJson != y.mediaSourceJson ||
+          x.forwardedFromSender != y.forwardedFromSender ||
+          x.forwardedFromRoom != y.forwardedFromRoom ||
+          !_reactionsEqual(x.reactions, y.reactions)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _membersListEqual(List<RoomMember> a, List<RoomMember> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.userId != y.userId ||
+          x.displayName != y.displayName ||
+          x.powerLevel != y.powerLevel ||
+          x.role != y.role ||
+          x.avatarUrl != y.avatarUrl) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static List<String> _normalizeTypingIds(List<String> raw) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final id in raw) {
+      final t = id.trim();
+      if (t.isNotEmpty && seen.add(t)) out.add(t);
+    }
+    return out;
+  }
+
+  bool _presenceChangeIsMeaningful({
+    required UserPresenceInfo? prev,
+    required OnlineState nextState,
+    required DateTime? nextLastActiveAt,
+    required String? nextStatusMsg,
+  }) {
+    if (prev == null) return true;
+    if (prev.state != nextState) return true;
+    if (nextStatusMsg != null && prev.statusText != nextStatusMsg) return true;
+    if (nextState != OnlineState.online && nextLastActiveAt != null) {
+      if (prev.lastActiveAt == null) return true;
+      if (prev.lastActiveAt!.difference(nextLastActiveAt).inSeconds.abs() >= 30) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _bindGlobalStreams() {
     _syncSub?.cancel();
     _syncSub = matrixService.syncStateStream.listen((state) {
+      final nextUpdating = state == SyncConnectionState.syncing ? false : isUpdating;
+      if (syncState == state && isUpdating == nextUpdating) return;
       syncState = state;
-      if (state == SyncConnectionState.syncing) {
-        isUpdating = false;
-      }
+      isUpdating = nextUpdating;
       notifyListeners();
     });
 
@@ -2067,10 +2434,13 @@ class AppController extends ChangeNotifier {
           );
         }
       }
-      _allRooms = rooms;
+      final roomsChanged = !_roomsListEqual(_allRooms, rooms);
+      if (roomsChanged) {
+        _setAllRooms(rooms);
+      }
       if (selectedRoomId == null && filteredRooms.isNotEmpty) {
         unawaited(selectRoom(filteredRooms.first.id));
-      } else {
+      } else if (roomsChanged) {
         notifyListeners();
       }
     });
@@ -2078,8 +2448,12 @@ class AppController extends ChangeNotifier {
     _typingSub?.cancel();
     _typingSub = matrixService.typingStream.listen((event) {
       if (isSwitchingAccount) return;
+      final prev = presenceStore.typingUsersForRoom(event.roomId);
+      final next = _normalizeTypingIds(event.userIds);
+      final changed = !_stringListsEqual(prev, next);
+      // Always refresh PresenceStore so its auto-expiry timer stays current.
       presenceStore.setTypingUsers(event.roomId, event.userIds);
-      notifyListeners();
+      if (changed) notifyListeners();
     });
 
     _presenceSub?.cancel();
@@ -2093,6 +2467,15 @@ class AppController extends ChangeNotifier {
       final lastActiveAt = event.lastActiveAgoMs != null
           ? DateTime.now().subtract(Duration(milliseconds: event.lastActiveAgoMs!))
           : null;
+      final prev = presenceStore.profileFor(event.userId);
+      if (!_presenceChangeIsMeaningful(
+        prev: prev,
+        nextState: state,
+        nextLastActiveAt: lastActiveAt,
+        nextStatusMsg: event.statusMsg,
+      )) {
+        return;
+      }
       presenceStore.updatePresence(
         userId: event.userId,
         state: state,
@@ -2190,7 +2573,7 @@ class AppController extends ChangeNotifier {
     final myId = session?.userId;
     final others = ids.where((id) => id != myId).toList();
     if (others.isEmpty) return null;
-    final room = _allRooms.where((r) => r.id == roomId).firstOrNull;
+    final room = _roomsById[roomId];
     if ((room?.isDirect ?? false) || shortForm && others.length == 1 && (room?.isDirect ?? false)) {
       return strings.isRtl ? 'در حال نوشتن…' : 'typing…';
     }
@@ -2237,7 +2620,7 @@ class AppController extends ChangeNotifier {
     bool hideSender = false,
     String comment = '',
   }) async {
-    final sourceRoom = _allRooms.where((r) => r.id == message.roomId).firstOrNull;
+    final sourceRoom = _roomsById[message.roomId];
     final senderLabel = message.senderName.isNotEmpty
         ? message.senderName
         : message.senderId.split(':').first.replaceFirst('@', '');
@@ -2302,6 +2685,15 @@ class AppController extends ChangeNotifier {
     final lastActiveAt = p.lastActiveAgoMs != null
         ? DateTime.now().subtract(Duration(milliseconds: p.lastActiveAgoMs!))
         : null;
+    final prev = presenceStore.profileFor(p.userId);
+    if (!_presenceChangeIsMeaningful(
+      prev: prev,
+      nextState: state,
+      nextLastActiveAt: lastActiveAt,
+      nextStatusMsg: p.statusMsg,
+    )) {
+      return;
+    }
     presenceStore.updatePresence(
       userId: p.userId,
       state: state,
@@ -2658,6 +3050,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _typingTimer?.cancel();
+    _typingRoomId = null;
     _backgroundWatcher.dispose();
     _syncSub?.cancel();
     _roomsSub?.cancel();
