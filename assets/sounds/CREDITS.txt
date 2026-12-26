@@ -2,7 +2,7 @@ Brisk Bundled Audio Credits
 ===========================
 
 All bundled notification tones, call ringtones, and ringback audio are 100%
-original synthesized PCM assets generated locally
+original synthesized PCM assets generated locally by `scripts/generate-sounds.py`
 using pure Python standard-library synthesis (`math`, `struct`, `wave`, `array`).
 Zero external samples, recordings, or third-party copyrighted audio.
 

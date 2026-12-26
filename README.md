@@ -42,13 +42,13 @@
 ### Calls & Media
 - **1:1 voice & video calls** over WebRTC using homeserver-provided TURN credentials (`m.call.*` signaling).
 - **Hardware-accelerated quality**: native `1280×720 @ 30fps` macOS capture constraints with H.264 codec preference and `MAINTAIN_RESOLUTION` degradation policy.
-- **Device & layout controls**: camera/mic/output selection, screen sharing, smart/grid/speaker call stage, live reactions, and synthesized acoustic ringtones.
+- **Device & layout controls**: camera/mic/output selection, desktop & Android screen sharing (`MediaProjection` foreground service), dual-track camera+screen support for Brisk peers (with legacy single-track fallback), Google Meet-style grids and presenter filmstrips, inline call history cards & Recent Calls tab, live reactions, and synthesized acoustic ringtones.
 
 ### Conduit Admin Console
 - Graphical dashboard for Conduit admin rooms with overview KPI cards, server memory charts, user/room/federation inspection, separate **Bot Thread** and **Admins Chat** views, quick actions, and destructive-command warnings.
 
 ### Security & Privacy
-- Powered by the audited Rust `matrix-sdk` with end-to-end encryption (SQLite store encrypted with Keychain-backed passphrases).
+- Powered by the audited Rust `matrix-sdk` with end-to-end encryption (SQLite store encrypted with Keychain/Keystore-backed passphrases), server-side key backup, recovery key restore (including space-separated Base58 keys), and encrypted Megolm room-key export/import.
 - Session tokens and passphrases are stored in macOS Keychain via `flutter_secure_storage`.
 - TURN credentials are fetched dynamically from the homeserver at runtime.
 - Zero analytics or third-party tracking.
@@ -71,8 +71,10 @@
 │   ├── state/          # AppController state & multi-account lifecycle
 │   ├── src/rust/       # flutter_rust_bridge generated Dart bindings
 │   └── ui/             # Desktop shell, timeline, admin console, settings, modals
+├── android/            # Android native shell, MediaProjection FGS, BiometricPrompt
 ├── macos/              # Runner window, AVSampleBuffer mini panel, Brisk.icon
 ├── rust/               # Rust Matrix SDK core crate (matrix-sdk + tokio)
+├── .github/workflows/  # CI (analyze/test) and Release (macOS DMG + Android APK)
 └── test/               # Unit and widget tests
 ```
 
@@ -112,13 +114,25 @@ flutter build macos --release
 
 ---
 
+## Releases & Installers
+
+Automated GitHub Actions workflows build versioned installers for **macOS (arm64 `.dmg`)** and **Android (arm64 `.apk`)** on every `v*` tag (and via manual workflow dispatch):
+
+- **macOS (`Brisk-macOS-arm64-vX.Y.Z.dmg`)**: drag **Brisk.app** into `/Applications`.
+- **Android (`Brisk-Android-arm64-vX.Y.Z.apk`)**: install directly on Android 12–16 (arm64-v8a).
+
+SHA-256 checksums are published alongside every release artifact.
+
+---
+
 ## Platform Status
 
 | Platform | Status |
 | --- | --- |
-| **macOS** | Supported (primary target) |
+| **macOS** | Supported (primary desktop target, automated `.dmg` releases) |
+| **Android** | Supported (Android 12–16 arm64-v8a, automated `.apk` releases) |
+| **iOS** | Planned |
 | **Windows / Linux** | Planned |
-| **Android / iOS** | Planned |
 
 ---
 
