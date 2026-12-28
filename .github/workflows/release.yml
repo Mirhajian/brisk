@@ -111,18 +111,25 @@ jobs:
           codesign --force --sign - --entitlements macos/Runner/Release.entitlements "$APP"
           codesign --verify --deep --strict "$APP"
 
-          STAGE="$(mktemp -d)"
-          trap 'rm -rf "$STAGE"' EXIT
-          cp -R "$APP" "$STAGE/Brisk.app"
-          ln -s /Applications "$STAGE/Applications"
-
           mkdir -p dist
-          hdiutil create -volname "Brisk" -srcfolder "$STAGE" -ov -format UDZO "dist/${DMG_NAME}"
-          (
-            cd dist
-            shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256"
-            cat "${DMG_NAME}.sha256"
-          )
+          if [[ -x macos/dmg/build_dmg.sh && -f macos/dmg/background.tiff ]]; then
+            macos/dmg/build_dmg.sh "$APP" "dist/${DMG_NAME}" macos/dmg/background.tiff "Brisk" macos/Runner/Assets.xcassets/AppIcon.appiconset || {
+              echo "::warning::Styled Finder DMG failed on headless runner; falling back to plain UDZO DMG."
+              STAGE="$(mktemp -d)"
+              trap 'rm -rf "$STAGE"' EXIT
+              cp -R "$APP" "$STAGE/Brisk.app"
+              ln -s /Applications "$STAGE/Applications"
+              hdiutil create -volname "Brisk" -srcfolder "$STAGE" -ov -format UDZO "dist/${DMG_NAME}"
+              (cd dist && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256" && cat "${DMG_NAME}.sha256")
+            }
+          else
+            STAGE="$(mktemp -d)"
+            trap 'rm -rf "$STAGE"' EXIT
+            cp -R "$APP" "$STAGE/Brisk.app"
+            ln -s /Applications "$STAGE/Applications"
+            hdiutil create -volname "Brisk" -srcfolder "$STAGE" -ov -format UDZO "dist/${DMG_NAME}"
+            (cd dist && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256" && cat "${DMG_NAME}.sha256")
+          fi
 
       - name: Upload macOS installer artifact
         uses: actions/upload-artifact@v4
