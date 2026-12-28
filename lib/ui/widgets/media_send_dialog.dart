@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
+import '../../core/text_direction.dart';
+import '../design/design_system.dart';
 import 'media_editor_dialog.dart';
 import 'motion.dart';
 
@@ -58,6 +61,33 @@ class MediaDraftItem {
         isVideo: isVideo ?? this.isVideo,
       );
 
+  /// Returns a copy updated for an exported edited file at [editedPath],
+  /// keeping [filename]'s extension and [mimeType] consistent with the export.
+  MediaDraftItem applyEditedOutput(String editedPath) {
+    final sepIdx = editedPath.lastIndexOf(Platform.pathSeparator);
+    final editedName = sepIdx >= 0 ? editedPath.substring(sepIdx + 1) : editedPath;
+    final dotIdx = editedName.lastIndexOf('.');
+    final editedExt =
+        dotIdx >= 0 ? editedName.substring(dotIdx + 1).toLowerCase() : '';
+    final String nextMime;
+    final String nextFilename;
+    if (editedExt == 'mp4') {
+      nextMime = 'video/mp4';
+      nextFilename = replaceFileExtension(filename, 'mp4');
+    } else if (editedExt == 'png') {
+      nextMime = 'image/png';
+      nextFilename = replaceFileExtension(filename, 'png');
+    } else {
+      nextMime = mimeType;
+      nextFilename = filename;
+    }
+    return copyWith(
+      path: editedPath,
+      filename: nextFilename,
+      mimeType: nextMime,
+    );
+  }
+
   static String _mimeFromExtension(String ext) {
     return switch (ext) {
       'png' => 'image/png',
@@ -87,20 +117,73 @@ class MediaDraftItem {
   }
 }
 
+/// Replaces the extension on [filename] with [newExt], or appends `.[newExt]`
+/// when [filename] has no extension (or is a dotfile like `.hidden`).
+String replaceFileExtension(String filename, String newExt) {
+  final ext = newExt.startsWith('.') ? newExt.substring(1) : newExt;
+  if (ext.isEmpty) return filename;
+  final dotIdx = filename.lastIndexOf('.');
+  if (dotIdx <= 0) {
+    return '$filename.$ext';
+  }
+  return '${filename.substring(0, dotIdx)}.$ext';
+}
+
+/// Returns true only when [path] points directly inside [Directory.systemTemp]
+/// and its basename starts with `brisk_edited_` or `brisk_paste_`.
+bool isBriskEditedTempPath(String path) {
+  if (path.isEmpty) return false;
+  final sep = Platform.pathSeparator;
+  final tempDir = Directory.systemTemp.path.replaceAll(RegExp(r'[/\\]+$'), '');
+  final fileDirIdx = path.lastIndexOf(sep);
+  if (fileDirIdx < 0) return false;
+  final fileDir = path.substring(0, fileDirIdx).replaceAll(RegExp(r'[/\\]+$'), '');
+  final base = path.substring(fileDirIdx + 1);
+  if (!base.startsWith('brisk_edited_') && !base.startsWith('brisk_paste_')) {
+    return false;
+  }
+  if (fileDir == tempDir) return true;
+  try {
+    return Directory(fileDir).resolveSymbolicLinksSync() ==
+        Directory(tempDir).resolveSymbolicLinksSync();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Safely deletes temporary `brisk_edited_*` and `brisk_paste_*` files inside
+/// [Directory.systemTemp]. Any path outside the system temp directory or
+/// without a managed prefix is ignored.
+Future<void> cleanupBriskEditedTempFiles(Iterable<String> paths) async {
+  for (final path in paths.toSet()) {
+    if (!isBriskEditedTempPath(path)) continue;
+    try {
+      final file = File(path);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {
+      // Best-effort cleanup; ignore already-removed or inaccessible temp files.
+    }
+  }
+}
+
 /// Output returned from [showMediaSendDialog] when the user confirms sending.
 class MediaSendResult {
   const MediaSendResult({
     required this.items,
     required this.compress,
     required this.caption,
+    this.tempFilesToCleanup = const [],
   });
 
   final List<MediaDraftItem> items;
   final bool compress;
   final String caption;
+  final List<String> tempFilesToCleanup;
 }
 
-/// Opens a spring-animated frosted dialog to preview, edit, toggle compression,
+/// Opens a clean flat-tonal dialog to preview, edit, toggle compression,
 /// add/remove items, write a caption, and send staged files or media.
 Future<MediaSendResult?> showMediaSendDialog(
   BuildContext context, {
@@ -110,20 +193,21 @@ Future<MediaSendResult?> showMediaSendDialog(
   bool animationsEnabled = true,
 }) {
   if (items.isEmpty) return Future<MediaSendResult?>.value(null);
+  final reducedMotion = MediaQuery.disableAnimationsOf(context);
+  final animate = animationsEnabled && !reducedMotion;
 
   return showGeneralDialog<MediaSendResult>(
     context: context,
     barrierDismissible: true,
     barrierLabel: isRtl ? 'بستن پیش‌نمایش ارسال' : 'Close media send dialog',
-    barrierColor: Colors.black.withValues(alpha: 0.56),
-    transitionDuration: animationsEnabled
-        ? const Duration(milliseconds: 240)
-        : Duration.zero,
+    barrierColor: const Color(0x99080B10),
+    transitionDuration:
+        animate ? const Duration(milliseconds: 200) : Duration.zero,
     transitionBuilder: (_, anim, _, child) {
-      if (!animationsEnabled) return child;
+      if (!animate) return child;
       final fade = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
-      final scale = Tween<double>(begin: 0.90, end: 1.0).animate(
-        CurvedAnimation(parent: anim, curve: BriskCurves.spring),
+      final scale = Tween<double>(begin: 0.94, end: 1.0).animate(
+        CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
       );
       return FadeTransition(
         opacity: fade,
@@ -134,7 +218,7 @@ Future<MediaSendResult?> showMediaSendDialog(
       initialItems: items,
       initialCompress: initialCompress,
       isRtl: isRtl,
-      animationsEnabled: animationsEnabled,
+      animationsEnabled: animate,
     ),
   );
 }
@@ -163,12 +247,19 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
   final TextEditingController _captionController = TextEditingController();
   late final FocusNode _captionFocusNode;
   final Map<String, int?> _fileSizes = {};
+  final Set<String> _ownedTempPaths = {};
+  bool _submitted = false;
   bool _openingEditor = false;
 
   @override
   void initState() {
     super.initState();
     _items = List<MediaDraftItem>.from(widget.initialItems);
+    for (final item in _items) {
+      if (isBriskEditedTempPath(item.path)) {
+        _ownedTempPaths.add(item.path);
+      }
+    }
     final hasAnyMedia = _items.any((e) => e.isImage || e.isVideo);
     _compress = hasAnyMedia ? widget.initialCompress : false;
     _captionFocusNode = FocusNode(onKeyEvent: _handleCaptionKey);
@@ -177,6 +268,9 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
 
   @override
   void dispose() {
+    if (!_submitted && _ownedTempPaths.isNotEmpty) {
+      unawaited(cleanupBriskEditedTempFiles(List<String>.from(_ownedTempPaths)));
+    }
     _captionController.dispose();
     _captionFocusNode.dispose();
     super.dispose();
@@ -223,6 +317,7 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
   }
 
   void _removeAt(int index) {
+    final removed = _items[index];
     if (_items.length <= 1) {
       Navigator.of(context).pop();
       return;
@@ -233,6 +328,9 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
         _selectedIndex = _items.length - 1;
       }
     });
+    if (_ownedTempPaths.remove(removed.path)) {
+      unawaited(cleanupBriskEditedTempFiles([removed.path]));
+    }
     _captionFocusNode.requestFocus();
   }
 
@@ -247,16 +345,21 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
         item: item,
         isRtl: widget.isRtl,
       );
-      if (!mounted || editedPath == null || editedPath == item.path) return;
-      final editedExt = editedPath.split('.').last.toLowerCase();
-      final nextMime = editedExt == 'mp4'
-          ? 'video/mp4'
-          : (editedExt == 'png' ? 'image/png' : item.mimeType);
+      if (editedPath == null || editedPath == item.path) return;
+      if (!mounted) {
+        if (isBriskEditedTempPath(editedPath)) {
+          unawaited(cleanupBriskEditedTempFiles([editedPath]));
+        }
+        return;
+      }
+      if (isBriskEditedTempPath(editedPath)) {
+        _ownedTempPaths.add(editedPath);
+      }
+      if (_ownedTempPaths.remove(item.path)) {
+        unawaited(cleanupBriskEditedTempFiles([item.path]));
+      }
       setState(() {
-        _items[_selectedIndex] = item.copyWith(
-          path: editedPath,
-          mimeType: nextMime,
-        );
+        _items[_selectedIndex] = item.applyEditedOutput(editedPath);
       });
       _loadFileSizes();
     } finally {
@@ -267,33 +370,47 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
 
   void _submit() {
     if (_items.isEmpty) return;
+    _submitted = true;
     Navigator.of(context).pop(
       MediaSendResult(
         items: List<MediaDraftItem>.unmodifiable(_items),
         compress: _compress,
         caption: _captionController.text.trim(),
+        tempFilesToCleanup: List<String>.unmodifiable(_ownedTempPaths),
       ),
     );
   }
 
-  String _formatBytes(int? bytes) {
+  static const int _kSoftSizeLimitBytes = 50 * 1024 * 1024;
+
+  bool get _hasOversizedItem => _items.any((item) {
+        final sz = _fileSizes[item.path];
+        return sz != null && sz > _kSoftSizeLimitBytes;
+      });
+
+  String _formatBytes(int? bytes, {required bool isRtl}) {
     if (bytes == null || bytes < 0) return '';
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    final String raw;
+    if (bytes < 1024) {
+      raw = '$bytes B';
+    } else if (bytes < 1024 * 1024) {
+      raw = '${(bytes / 1024).toStringAsFixed(1)} KB';
+    } else {
+      raw = '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    }
+    return BriskDigits.localize(raw, isPersian: isRtl);
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = context.briskColors;
+    final brightness = Theme.of(context).brightness;
     final rtl = widget.isRtl;
-    final fg = isDark ? Colors.white : const Color(0xFF141B22);
     final active = _activeItem;
     final canEdit = active.isImage || active.isVideo;
     final mediaQuery = MediaQuery.sizeOf(context);
-    final dialogWidth = (mediaQuery.width - 64).clamp(380.0, 560.0);
-    final maxPreviewHeight = (mediaQuery.height * 0.42).clamp(200.0, 340.0);
+    final dialogWidth = (mediaQuery.width - 48).clamp(320.0, 560.0);
+    final maxPreviewHeight = (mediaQuery.height * 0.42).clamp(180.0, 340.0);
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -310,29 +427,72 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                 maxWidth: dialogWidth,
                 maxHeight: (mediaQuery.height - 48).clamp(360.0, 740.0),
               ),
-              child: BriskGlassSurface(
-                borderRadius: BorderRadius.circular(20),
-                blurSigma: 28,
-                opacity: isDark ? 0.88 : 0.94,
-                borderColor: isDark
-                    ? Colors.white.withValues(alpha: 0.14)
-                    : Colors.black.withValues(alpha: 0.08),
-                padding: const EdgeInsets.all(16),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: c.elevated,
+                  borderRadius: BriskRadius.lg,
+                  boxShadow: BriskElevation.floating(brightness),
+                ),
+                padding: const EdgeInsets.all(BriskSpacing.sp16),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _buildHeader(fg, p, rtl),
-                    const SizedBox(height: 12),
-                    _buildPreviewStage(active, maxPreviewHeight, p, isDark, fg, canEdit, rtl),
-                    const SizedBox(height: 12),
-                    _buildThumbnailStrip(p, isDark, fg, rtl),
-                    const SizedBox(height: 12),
-                    if (_hasMedia) ...[
-                      _buildModeToggle(p, isDark, fg, rtl),
-                      const SizedBox(height: 12),
+                    _buildHeader(c, rtl),
+                    const SizedBox(height: BriskSpacing.sp12),
+                    _buildPreviewStage(
+                      active,
+                      maxPreviewHeight,
+                      c,
+                      canEdit,
+                      rtl,
+                    ),
+                    const SizedBox(height: BriskSpacing.sp12),
+                    _buildThumbnailStrip(c, rtl),
+                    if (_hasOversizedItem) ...[
+                      const SizedBox(height: BriskSpacing.sp12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: BriskSpacing.sp12,
+                          vertical: BriskSpacing.sp8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.statusWarningSubtle,
+                          borderRadius: BriskRadius.sm,
+                          border: Border.all(
+                            color: c.statusWarningBorder,
+                            width: 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              LucideIcons.triangleAlert,
+                              size: 16,
+                              color: c.statusWarning,
+                            ),
+                            const SizedBox(width: BriskSpacing.sp8),
+                            Expanded(
+                              child: Text(
+                                rtl
+                                    ? 'حجم این فایل بیش از ۵۰ مگابایت است؛ ارسال ممکن است توسط سرور محدود شود.'
+                                    : 'This file exceeds 50 MB and may be rejected by your homeserver.',
+                                style: BriskType.caption(
+                                  isPersian: rtl,
+                                  color: c.statusWarning,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
-                    _buildComposerRow(p, isDark, fg, rtl),
+                    const SizedBox(height: BriskSpacing.sp12),
+                    if (_hasMedia) ...[
+                      _buildModeToggle(c, rtl),
+                      const SizedBox(height: BriskSpacing.sp12),
+                    ],
+                    _buildComposerRow(c, rtl),
                   ],
                 ),
               ),
@@ -343,41 +503,37 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
     );
   }
 
-  Widget _buildHeader(Color fg, BriskPalette p, bool rtl) {
+  Widget _buildHeader(BriskColors c, bool rtl) {
     final count = _items.length;
+    final countStr = BriskDigits.localize('$count', isPersian: rtl);
     final title = _hasMedia
         ? (rtl
-            ? (count == 1 ? 'ارسال رسانه' : 'ارسال $count مورد')
-            : (count == 1 ? 'Send Media' : 'Send $count Items'))
+            ? (count == 1 ? 'ارسال رسانه' : 'ارسال $countStr مورد')
+            : (count == 1 ? 'Send Media' : 'Send $countStr Items'))
         : (rtl
-            ? (count == 1 ? 'ارسال فایل' : 'ارسال $count فایل')
-            : (count == 1 ? 'Send File' : 'Send $count Files'));
+            ? (count == 1 ? 'ارسال فایل' : 'ارسال $countStr فایل')
+            : (count == 1 ? 'Send File' : 'Send $countStr Files'));
 
     return Row(
       children: [
         Expanded(
           child: Text(
             title,
-            style: TextStyle(
-              color: fg,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              letterSpacing: rtl ? 0 : -0.2,
+            style: BriskType.sectionTitle(
+              isPersian: rtl,
+              color: c.textPrimary,
+              weight: FontWeight.w700,
             ),
           ),
         ),
-        PressScale(
-          enabled: widget.animationsEnabled,
-          onTap: () => Navigator.of(context).pop(),
-          child: Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: fg.withValues(alpha: 0.08),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.close_rounded, color: fg.withValues(alpha: 0.78), size: 18),
-          ),
+        BriskIconButton(
+          tooltip: rtl ? 'بستن' : 'Close',
+          size: 36,
+          iconSize: 18,
+          backgroundColor: c.surface2,
+          color: c.textSecondary,
+          icon: const Icon(LucideIcons.x),
+          onPressed: () => Navigator.of(context).pop(),
         ),
       ],
     );
@@ -386,25 +542,19 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
   Widget _buildPreviewStage(
     MediaDraftItem item,
     double maxHeight,
-    BriskPalette p,
-    bool isDark,
-    Color fg,
+    BriskColors c,
     bool canEdit,
     bool rtl,
   ) {
-    final fileSize = _formatBytes(_fileSizes[item.path]);
+    final fileSize = _formatBytes(_fileSizes[item.path], isRtl: rtl);
     return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BriskRadius.md,
       child: Container(
         constraints: BoxConstraints(minHeight: 168, maxHeight: maxHeight),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF0A1017) : const Color(0xFFEAF0F5),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : Colors.black.withValues(alpha: 0.06),
-          ),
+          color: c.surface2,
+          borderRadius: BriskRadius.md,
+          border: Border.all(color: c.borderSubtle, width: 1.0),
         ),
         child: Stack(
           alignment: Alignment.center,
@@ -424,17 +574,13 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                           key: ValueKey('vid:${item.path}'),
                           item: item,
                           sizeLabel: fileSize,
-                          accent: p.accent,
-                          isDark: isDark,
-                          fg: fg,
+                          isRtl: rtl,
                         )
                       : _DocumentCard(
                           key: ValueKey('doc:${item.path}'),
                           item: item,
                           sizeLabel: fileSize,
-                          accent: p.accent,
-                          isDark: isDark,
-                          fg: fg,
+                          isRtl: rtl,
                         ),
             ),
             if (canEdit)
@@ -445,30 +591,33 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                   enabled: widget.animationsEnabled,
                   onTap: _editActiveItem,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: BriskSpacing.sp12,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
-                      color: const Color(0xC80F1722),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.28),
-                          blurRadius: 10,
-                          offset: const Offset(0, 3),
-                        ),
-                      ],
+                      color: const Color(0xE6161B22),
+                      borderRadius: BriskRadius.full,
+                      border: Border.all(
+                        color: const Color(0xFF2E3A4F),
+                        width: 1.0,
+                      ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.tune_rounded, color: Colors.white, size: 15),
-                        const SizedBox(width: 5),
+                        const Icon(
+                          LucideIcons.slidersHorizontal,
+                          color: Colors.white,
+                          size: 14,
+                        ),
+                        const SizedBox(width: 6),
                         Text(
                           rtl ? 'ویرایش' : 'Edit',
-                          style: const TextStyle(
+                          style: BriskType.caption(
+                            isPersian: rtl,
                             color: Colors.white,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                            weight: FontWeight.w600,
                           ),
                         ),
                       ],
@@ -481,17 +630,21 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                 bottom: 8,
                 start: 10,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: BriskSpacing.sp8,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
-                    color: const Color(0xB30F1722),
-                    borderRadius: BorderRadius.circular(8),
+                    color: c.mediaTimestampPill,
+                    borderRadius: BriskRadius.sm,
                   ),
                   child: Text(
                     fileSize,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
+                    textDirection: TextDirection.ltr,
+                    style: BriskType.micro(
+                      isPersian: rtl,
+                      color: const Color(0xFFD5DEEC),
+                      tabular: true,
                     ),
                   ),
                 ),
@@ -502,13 +655,13 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
     );
   }
 
-  Widget _buildThumbnailStrip(BriskPalette p, bool isDark, Color fg, bool rtl) {
+  Widget _buildThumbnailStrip(BriskColors c, bool rtl) {
     return SizedBox(
       height: 58,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: _items.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        separatorBuilder: (_, _) => const SizedBox(width: BriskSpacing.sp8),
         itemBuilder: (_, index) {
           if (index == _items.length) {
             return PressScale(
@@ -520,13 +673,15 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                   width: 58,
                   height: 58,
                   decoration: BoxDecoration(
-                    color: fg.withValues(alpha: isDark ? 0.08 : 0.06),
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(
-                      color: fg.withValues(alpha: 0.16),
-                    ),
+                    color: c.surface2,
+                    borderRadius: BriskRadius.md,
+                    border: Border.all(color: c.borderStrong, width: 1.0),
                   ),
-                  child: Icon(Icons.add_rounded, color: fg.withValues(alpha: 0.8), size: 22),
+                  child: Icon(
+                    LucideIcons.plus,
+                    color: c.textSecondary,
+                    size: 20,
+                  ),
                 ),
               ),
             );
@@ -546,10 +701,10 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                   width: 58,
                   height: 58,
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1A2633) : const Color(0xFFE7EEF4),
-                    borderRadius: BorderRadius.circular(11),
+                    color: c.surface2,
+                    borderRadius: BriskRadius.md,
                     border: Border.all(
-                      color: selected ? p.accent : fg.withValues(alpha: 0.12),
+                      color: selected ? c.brandPrimary : c.borderSubtle,
                       width: selected ? 2.0 : 1.0,
                     ),
                   ),
@@ -560,18 +715,18 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                           fit: BoxFit.cover,
                           cacheWidth: 160,
                           errorBuilder: (_, _, _) => Icon(
-                            Icons.broken_image_rounded,
+                            LucideIcons.imageOff,
                             size: 20,
-                            color: p.mutedText,
+                            color: c.textMuted,
                           ),
                         )
                       : Center(
                           child: Icon(
                             item.isVideo
-                                ? Icons.videocam_rounded
-                                : Icons.insert_drive_file_rounded,
-                            size: 22,
-                            color: selected ? p.accent : p.mutedText,
+                                ? LucideIcons.video
+                                : LucideIcons.fileText,
+                            size: 20,
+                            color: selected ? c.brandText : c.textMuted,
                           ),
                         ),
                 ),
@@ -581,14 +736,22 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
                   child: GestureDetector(
                     onTap: () => _removeAt(index),
                     child: Container(
-                      width: 19,
-                      height: 19,
+                      width: 20,
+                      height: 20,
                       decoration: BoxDecoration(
-                        color: const Color(0xE01A232E),
+                        color: const Color(0xFF161B22),
                         shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+                        border: Border.all(
+                          color: const Color(0xFF3E4E68),
+                          width: 1.0,
+                        ),
                       ),
-                      child: const Icon(Icons.close_rounded, size: 11, color: Colors.white),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        LucideIcons.x,
+                        size: 11,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ),
@@ -600,25 +763,24 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
     );
   }
 
-  Widget _buildModeToggle(BriskPalette p, bool isDark, Color fg, bool rtl) {
+  Widget _buildModeToggle(BriskColors c, bool rtl) {
     final quickLabel = rtl ? 'ارسال سریع (فشرده)' : 'Quick (compressed)';
     final origLabel = rtl ? 'کیفیت اصلی (فایل)' : 'Original quality';
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: fg.withValues(alpha: isDark ? 0.06 : 0.05),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: fg.withValues(alpha: 0.08)),
+        color: c.surface2,
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: c.borderSubtle, width: 1.0),
       ),
       child: Row(
         children: [
           Expanded(
             child: _ModePill(
-              icon: Icons.bolt_rounded,
+              icon: LucideIcons.zap,
               label: quickLabel,
               selected: _compress,
-              accent: p.accent,
-              fg: fg,
+              isRtl: rtl,
               animationsEnabled: widget.animationsEnabled,
               onTap: () => setState(() => _compress = true),
             ),
@@ -626,11 +788,10 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
           const SizedBox(width: 4),
           Expanded(
             child: _ModePill(
-              icon: Icons.insert_drive_file_outlined,
+              icon: LucideIcons.fileText,
               label: origLabel,
               selected: !_compress,
-              accent: p.accent,
-              fg: fg,
+              isRtl: rtl,
               animationsEnabled: widget.animationsEnabled,
               onTap: () => setState(() => _compress = false),
             ),
@@ -640,8 +801,7 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
     );
   }
 
-  Widget _buildComposerRow(BriskPalette p, bool isDark, Color fg, bool rtl) {
-    const azure = Color(0xFF2EA6FF);
+  Widget _buildComposerRow(BriskColors c, bool rtl) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -652,74 +812,44 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
             autofocus: true,
             minLines: 1,
             maxLines: 4,
-            style: TextStyle(color: fg, fontSize: 14),
+            style: BriskType.bodyCompact(
+              isPersian: rtl,
+              color: c.textPrimary,
+            ),
             textInputAction: TextInputAction.newline,
             decoration: InputDecoration(
               hintText: rtl ? 'افزودن توضیح…' : 'Add a caption…',
-              hintStyle: TextStyle(color: p.mutedText, fontSize: 13.5),
+              hintStyle: BriskType.bodyCompact(
+                isPersian: rtl,
+                color: c.textMuted,
+              ),
               filled: true,
-              fillColor: isDark ? const Color(0xFF101922) : const Color(0xFFF1F5F8),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              fillColor: c.surface2,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 10,
+              ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: fg.withValues(alpha: 0.08)),
+                borderRadius: BriskRadius.md,
+                borderSide: BorderSide(color: c.borderSubtle),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: fg.withValues(alpha: 0.08)),
+                borderRadius: BriskRadius.md,
+                borderSide: BorderSide(color: c.borderSubtle),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: azure.withValues(alpha: 0.75), width: 1.3),
+                borderRadius: BriskRadius.md,
+                borderSide: BorderSide(color: c.glacierAccent, width: 1.5),
               ),
             ),
           ),
         ),
-        const SizedBox(width: 10),
-        PressScale(
-          enabled: widget.animationsEnabled,
-          onTap: _submit,
-          child: Container(
-            height: 42,
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFF3CB1FF), azure],
-              ),
-              borderRadius: BorderRadius.circular(999),
-              boxShadow: [
-                BoxShadow(
-                  color: azure.withValues(alpha: 0.36),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  rtl ? 'ارسال' : 'Send',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Transform.flip(
-                  flipX: rtl,
-                  child: const Icon(
-                    Icons.send_rounded,
-                    color: Colors.white,
-                    size: 16,
-                  ),
-                ),
-              ],
-            ),
-          ),
+        const SizedBox(width: BriskSpacing.sp8),
+        BriskButton(
+          label: rtl ? 'ارسال' : 'Send',
+          leadingIcon: LucideIcons.sendHorizontal,
+          isPersian: rtl,
+          onPressed: _submit,
         ),
       ],
     );
@@ -731,8 +861,7 @@ class _ModePill extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.selected,
-    required this.accent,
-    required this.fg,
+    required this.isRtl,
     required this.animationsEnabled,
     required this.onTap,
   });
@@ -740,27 +869,28 @@ class _ModePill extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
-  final Color accent;
-  final Color fg;
+  final bool isRtl;
   final bool animationsEnabled;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
         duration: animationsEnabled
-            ? const Duration(milliseconds: 160)
+            ? const Duration(milliseconds: 140)
             : Duration.zero,
-        curve: BriskCurves.easeOut,
+        curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.22) : Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
+          color: selected ? c.surfaceSelected : Colors.transparent,
+          borderRadius: BriskRadius.sm,
           border: Border.all(
-            color: selected ? accent.withValues(alpha: 0.55) : Colors.transparent,
+            color: selected ? c.borderSelected : Colors.transparent,
+            width: 1.0,
           ),
         ),
         child: Row(
@@ -769,7 +899,7 @@ class _ModePill extends StatelessWidget {
             Icon(
               icon,
               size: 15,
-              color: selected ? accent : fg.withValues(alpha: 0.62),
+              color: selected ? c.brandText : c.textSecondary,
             ),
             const SizedBox(width: 6),
             Flexible(
@@ -777,10 +907,10 @@ class _ModePill extends StatelessWidget {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.2,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? fg : fg.withValues(alpha: 0.68),
+                style: BriskType.caption(
+                  isPersian: isRtl,
+                  color: selected ? c.textPrimary : c.textSecondary,
+                  weight: selected ? FontWeight.w600 : FontWeight.w500,
                 ),
               ),
             ),
@@ -803,16 +933,17 @@ class _ImagePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: Image.file(
         File(path),
         fit: BoxFit.contain,
         filterQuality: FilterQuality.medium,
-        errorBuilder: (_, _, _) => const SizedBox(
+        errorBuilder: (_, _, _) => SizedBox(
           height: 168,
           child: Center(
-            child: Icon(Icons.broken_image_rounded, size: 42, color: Colors.white38),
+            child: Icon(LucideIcons.imageOff, size: 36, color: c.textMuted),
           ),
         ),
       ),
@@ -825,46 +956,36 @@ class _VideoBadgeCard extends StatelessWidget {
     super.key,
     required this.item,
     required this.sizeLabel,
-    required this.accent,
-    required this.isDark,
-    required this.fg,
+    required this.isRtl,
   });
 
   final MediaDraftItem item;
   final String sizeLabel;
-  final Color accent;
-  final bool isDark;
-  final Color fg;
+  final bool isRtl;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     final ext = item.filename.contains('.')
         ? item.filename.split('.').last.toUpperCase()
         : 'VIDEO';
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: isDark
-              ? [const Color(0xFF142130), const Color(0xFF0C141E)]
-              : [const Color(0xFFE7EFF7), const Color(0xFFDCE7F2)],
-        ),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+      color: c.surface2,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 64,
-            height: 64,
+            width: 60,
+            height: 60,
             decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.18),
+              color: c.brandSubtle,
               shape: BoxShape.circle,
-              border: Border.all(color: accent.withValues(alpha: 0.48), width: 1.5),
+              border: Border.all(color: c.borderSelected, width: 1.0),
             ),
-            child: Icon(Icons.play_arrow_rounded, size: 36, color: accent),
+            alignment: Alignment.center,
+            child: Icon(LucideIcons.play, size: 28, color: c.brandText),
           ),
           const SizedBox(height: 14),
           Text(
@@ -872,7 +993,12 @@ class _VideoBadgeCard extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
-            style: TextStyle(color: fg, fontSize: 14.5, fontWeight: FontWeight.w600),
+            textDirection: BidiDetector.detect(item.filename),
+            style: BriskType.bodyCompact(
+              isPersian: BidiDetector.containsRtl(item.filename),
+              color: c.textPrimary,
+              weight: FontWeight.w600,
+            ),
           ),
           const SizedBox(height: 6),
           Row(
@@ -881,24 +1007,28 @@ class _VideoBadgeCard extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(6),
+                  color: c.brandSubtle,
+                  borderRadius: BriskRadius.sm,
                 ),
                 child: Text(
                   ext,
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.4,
+                  style: BriskType.micro(
+                    color: c.brandText,
+                    weight: FontWeight.w600,
+                    tabular: false,
                   ),
                 ),
               ),
               if (sizeLabel.isNotEmpty) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: BriskSpacing.sp8),
                 Text(
                   sizeLabel,
-                  style: TextStyle(color: fg.withValues(alpha: 0.62), fontSize: 12),
+                  textDirection: TextDirection.ltr,
+                  style: BriskType.caption(
+                    isPersian: isRtl,
+                    color: c.textMuted,
+                    tabular: true,
+                  ),
                 ),
               ],
             ],
@@ -914,25 +1044,22 @@ class _DocumentCard extends StatelessWidget {
     super.key,
     required this.item,
     required this.sizeLabel,
-    required this.accent,
-    required this.isDark,
-    required this.fg,
+    required this.isRtl,
   });
 
   final MediaDraftItem item;
   final String sizeLabel;
-  final Color accent;
-  final bool isDark;
-  final Color fg;
+  final bool isRtl;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     final ext = item.filename.contains('.')
         ? item.filename.split('.').last.toUpperCase()
         : 'FILE';
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -940,27 +1067,27 @@ class _DocumentCard extends StatelessWidget {
             width: 56,
             height: 64,
             decoration: BoxDecoration(
-              color: accent.withValues(alpha: isDark ? 0.18 : 0.14),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: accent.withValues(alpha: 0.40)),
+              color: c.brandSubtle,
+              borderRadius: BriskRadius.md,
+              border: Border.all(color: c.borderSelected, width: 1.0),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.insert_drive_file_rounded, color: accent, size: 26),
-                const SizedBox(height: 2),
+                Icon(LucideIcons.fileText, color: c.brandText, size: 24),
+                const SizedBox(height: 3),
                 Text(
                   ext.length > 5 ? ext.substring(0, 5) : ext,
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                  ),
+                  style: BriskType.micro(
+                    color: c.brandText,
+                    weight: FontWeight.w700,
+                    tabular: false,
+                  ).copyWith(fontSize: 9.5),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: BriskSpacing.sp16),
           Flexible(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -970,13 +1097,23 @@ class _DocumentCard extends StatelessWidget {
                   item.filename,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: fg, fontSize: 14.5, fontWeight: FontWeight.w600),
+                  textDirection: BidiDetector.detect(item.filename),
+                  style: BriskType.bodyCompact(
+                    isPersian: BidiDetector.containsRtl(item.filename),
+                    color: c.textPrimary,
+                    weight: FontWeight.w600,
+                  ),
                 ),
                 if (sizeLabel.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
                     sizeLabel,
-                    style: TextStyle(color: fg.withValues(alpha: 0.62), fontSize: 12),
+                    textDirection: TextDirection.ltr,
+                    style: BriskType.caption(
+                      isPersian: isRtl,
+                      color: c.textMuted,
+                      tabular: true,
+                    ),
                   ),
                 ],
               ],
@@ -988,7 +1125,7 @@ class _DocumentCard extends StatelessWidget {
   }
 }
 
-/// Full-pane translucent frosted drag-and-drop overlay showing two drop zones:
+/// Full-pane solid tonal drag-and-drop overlay showing two drop zones:
 /// top half for uncompressed original files, bottom half for quick compressed media.
 ///
 /// Wrapped in [IgnorePointer] so native AppKit drag operations reach the window
@@ -1013,18 +1150,22 @@ class MediaDropOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = context.briskColors;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final animate = animationsEnabled && !reducedMotion;
     final hoveredTop = dropYFraction != null && dropYFraction! < 0.5;
     final hoveredBottom = dropYFraction != null && dropYFraction! >= 0.5;
+    final countLabel = BriskDigits.localize('$fileCount', isPersian: isRtl);
 
     final topTitle = isRtl
         ? 'ارسال بدون فشرده‌سازی (فایل)'
         : 'Send without compression (File)';
     final topSub = isRtl
-        ? (fileCount > 1 ? '$fileCount فایل • کیفیت اصلی' : 'کیفیت اصلی بدون تغییر')
+        ? (fileCount > 1
+            ? '$countLabel فایل · کیفیت اصلی'
+            : 'کیفیت اصلی بدون تغییر')
         : (fileCount > 1
-            ? '$fileCount items • Original quality'
+            ? '$countLabel items · Original quality'
             : 'Keep original quality untouched');
 
     final bottomTitle = isRtl
@@ -1032,52 +1173,52 @@ class MediaDropOverlay extends StatelessWidget {
         : 'Quick send (Photo/Video)';
     final bottomSub = isRtl
         ? (fileCount > 1
-            ? '$fileCount فایل • فشرده‌سازی بهینه'
+            ? '$countLabel فایل · فشرده‌سازی بهینه'
             : 'فشرده‌سازی بهینه برای ارسال سریع‌تر')
         : (fileCount > 1
-            ? '$fileCount items • Optimized compression'
+            ? '$countLabel items · Optimized compression'
             : 'Optimized compression for faster sending');
 
     return IgnorePointer(
       child: AnimatedOpacity(
         opacity: visible ? 1.0 : 0.0,
-        duration: animationsEnabled
-            ? const Duration(milliseconds: 160)
-            : Duration.zero,
-        curve: BriskCurves.easeOut,
+        duration: animate ? const Duration(milliseconds: 140) : Duration.zero,
+        curve: Curves.easeOutCubic,
         child: visible
-            ? Container(
-                color: (isDark ? const Color(0xFF0A1118) : const Color(0xFFE9F0F6))
-                    .withValues(alpha: isDark ? 0.52 : 0.62),
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: _DropZoneCard(
-                        icon: Icons.insert_drive_file_rounded,
-                        title: topTitle,
-                        subtitle: topSub,
-                        active: hoveredTop || !hasMedia,
-                        accent: const Color(0xFF34C759),
-                        isDark: isDark,
-                        animationsEnabled: animationsEnabled,
-                      ),
-                    ),
-                    if (hasMedia) ...[
-                      const SizedBox(height: 16),
+            ? Directionality(
+                textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+                child: Container(
+                  color: c.scrim,
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    children: [
                       Expanded(
                         child: _DropZoneCard(
-                          icon: Icons.photo_library_rounded,
-                          title: bottomTitle,
-                          subtitle: bottomSub,
-                          active: hoveredBottom || (dropYFraction == null),
-                          accent: p.accent,
-                          isDark: isDark,
-                          animationsEnabled: animationsEnabled,
+                          icon: LucideIcons.fileText,
+                          title: topTitle,
+                          subtitle: topSub,
+                          active: hoveredTop || !hasMedia,
+                          accent: c.statusOnline,
+                          isRtl: isRtl,
+                          animationsEnabled: animate,
                         ),
                       ),
+                      if (hasMedia) ...[
+                        const SizedBox(height: BriskSpacing.sp16),
+                        Expanded(
+                          child: _DropZoneCard(
+                            icon: LucideIcons.images,
+                            title: bottomTitle,
+                            subtitle: bottomSub,
+                            active: hoveredBottom || (dropYFraction == null),
+                            accent: c.brandPrimary,
+                            isRtl: isRtl,
+                            animationsEnabled: animate,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               )
             : const SizedBox.shrink(),
@@ -1093,7 +1234,7 @@ class _DropZoneCard extends StatelessWidget {
     required this.subtitle,
     required this.active,
     required this.accent,
-    required this.isDark,
+    required this.isRtl,
     required this.animationsEnabled,
   });
 
@@ -1102,35 +1243,30 @@ class _DropZoneCard extends StatelessWidget {
   final String subtitle;
   final bool active;
   final Color accent;
-  final bool isDark;
+  final bool isRtl;
   final bool animationsEnabled;
 
   @override
   Widget build(BuildContext context) {
-    final fg = isDark ? Colors.white : const Color(0xFF141B22);
+    final c = context.briskColors;
     return AnimatedScale(
       scale: active ? 1.0 : 0.985,
       duration: animationsEnabled
           ? const Duration(milliseconds: 140)
           : Duration.zero,
-      curve: BriskCurves.easeOut,
-      child: BriskGlassSurface(
-        borderRadius: BorderRadius.circular(22),
-        blurSigma: 24,
-        opacity: active ? (isDark ? 0.80 : 0.88) : (isDark ? 0.56 : 0.70),
-        tint: active
-            ? Color.alphaBlend(
-                accent.withValues(alpha: isDark ? 0.20 : 0.12),
-                isDark ? const Color(0xFF162230) : Colors.white,
-              )
-            : null,
-        borderColor: active
-            ? accent.withValues(alpha: 0.85)
-            : fg.withValues(alpha: 0.16),
-        borderWidth: active ? 2.0 : 1.1,
+      curve: Curves.easeOutCubic,
+      child: Container(
+        decoration: BoxDecoration(
+          color: active ? c.surfaceSelected : c.elevated,
+          borderRadius: BriskRadius.lg,
+          border: Border.all(
+            color: active ? accent : c.borderStrong,
+            width: active ? 2.0 : 1.0,
+          ),
+        ),
         child: Center(
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(BriskSpacing.sp24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1138,41 +1274,40 @@ class _DropZoneCard extends StatelessWidget {
                   duration: animationsEnabled
                       ? const Duration(milliseconds: 140)
                       : Duration.zero,
-                  width: 64,
-                  height: 64,
+                  width: 60,
+                  height: 60,
                   decoration: BoxDecoration(
-                    color: accent.withValues(alpha: active ? 0.26 : 0.12),
+                    color: active ? c.brandSubtle : c.surface2,
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: accent.withValues(alpha: active ? 0.75 : 0.30),
+                      color: active ? accent : c.borderSubtle,
                       width: 1.5,
                     ),
                   ),
+                  alignment: Alignment.center,
                   child: Icon(
                     icon,
-                    size: 32,
-                    color: active ? accent : fg.withValues(alpha: 0.65),
+                    size: 28,
+                    color: active ? accent : c.textSecondary,
                   ),
                 ),
                 const SizedBox(height: 14),
                 Text(
                   title,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.2,
+                  style: BriskType.pageTitle(
+                    isPersian: isRtl,
+                    color: c.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   subtitle,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: fg.withValues(alpha: 0.68),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
+                  style: BriskType.bodyCompact(
+                    isPersian: isRtl,
+                    color: c.textSecondary,
+                    weight: FontWeight.w500,
                   ),
                 ),
               ],

@@ -91,7 +91,7 @@ void main() {
     addTearDown(tester.view.reset);
 
     final ctrl = GroupCallLayoutController(
-      initialTiles: buildPreviewTiles('Alex', const ['Alice', 'Bob']),
+      initialTiles: buildPreviewTiles('Kurosh', const ['Alice', 'Bob']),
     );
 
     await tester.pumpWidget(

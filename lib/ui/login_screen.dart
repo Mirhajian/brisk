@@ -1,14 +1,21 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show TargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../core/theme.dart';
 import '../state/app_controller.dart';
+import 'design/design_system.dart';
 import 'onboarding_flow.dart';
 
+/// Login & Account Creation screen (`DESIGN.md` Phase 2C).
+///
+/// Solid surfaces, zero blur/glow, neutral placeholder hints (no personal
+/// domains), macOS traffic-light safe area, and full EN/FA RTL support.
+/// QR sign-in (MSC4108) is intentionally deferred until Tuwunel migration.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
@@ -29,6 +36,9 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
+  static const MethodChannel _windowChannel =
+      MethodChannel('io.github.mirhajian.brisk/mini_panel');
+
   late final TextEditingController _serverCtrl;
   final TextEditingController _userCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
@@ -43,10 +53,15 @@ class _LoginScreenState extends State<LoginScreen> {
   bool get _isFlutterTest =>
       !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
 
+  bool _isMacOS(BuildContext context) =>
+      Theme.of(context).platform == TargetPlatform.macOS ||
+      (!kIsWeb && Platform.isMacOS);
+
   @override
   void initState() {
     super.initState();
-    _serverCtrl = TextEditingController(text: widget.controller.defaultHomeserverUrl);
+    _serverCtrl =
+        TextEditingController(text: widget.controller.defaultHomeserverUrl);
     _resolveInitialOnboarding();
   }
 
@@ -59,7 +74,8 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     if (_isFlutterTest ||
-        (widget.controller.isAddingAccount && widget.controller.session != null)) {
+        (widget.controller.isAddingAccount &&
+            widget.controller.session != null)) {
       _showOnboarding = false;
       _prefsResolved = true;
       return;
@@ -123,30 +139,42 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _submit() {
+    final server = _serverCtrl.text.trim();
     final user = _userCtrl.text.trim();
     final pass = _passCtrl.text;
+    if (server.isEmpty) {
+      setState(
+        () => _localError = widget.controller.strings.isRtl
+            ? 'نشانی سرور را وارد کنید'
+            : 'Enter a homeserver URL',
+      );
+      return;
+    }
     if (user.isEmpty || pass.isEmpty) return;
 
     unawaited(_markOnboardingSeen());
 
     if (_isRegister) {
       if (pass != _confirmPassCtrl.text) {
-        setState(() => _localError = widget.controller.strings.passwordsDoNotMatch);
+        setState(
+          () => _localError = widget.controller.strings.passwordsDoNotMatch,
+        );
         return;
       }
       setState(() => _localError = null);
       widget.controller.register(
-        homeserverUrl: _serverCtrl.text.trim(),
+        homeserverUrl: server,
         username: user,
         password: pass,
-        registrationToken: _tokenCtrl.text.trim().isEmpty ? null : _tokenCtrl.text.trim(),
+        registrationToken:
+            _tokenCtrl.text.trim().isEmpty ? null : _tokenCtrl.text.trim(),
       );
       return;
     }
 
     setState(() => _localError = null);
     widget.controller.login(
-      homeserverUrl: _serverCtrl.text.trim(),
+      homeserverUrl: server,
       username: user,
       password: pass,
     );
@@ -155,28 +183,21 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final canvasBg = isDark ? kBriskObsidianCanvas : kBriskLightCanvas;
+    final colors = context.briskColors;
 
     if (c.authPhase != AuthPhase.checking && !_prefsResolved) {
-      return Scaffold(backgroundColor: canvasBg);
+      return Scaffold(backgroundColor: colors.canvas);
     }
 
     final shouldShowGuide = c.authPhase != AuthPhase.checking && _showOnboarding;
-    final switchDuration =
-        c.animationsEnabled ? const Duration(milliseconds: 320) : Duration.zero;
+    final switchDuration = c.animationsEnabled
+        ? const Duration(milliseconds: 220)
+        : Duration.zero;
 
     return AnimatedSwitcher(
       duration: switchDuration,
       switchInCurve: Curves.easeOutCubic,
       switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, anim) => FadeTransition(
-        opacity: anim,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.985, end: 1.0).animate(anim),
-          child: child,
-        ),
-      ),
       child: shouldShowGuide
           ? OnboardingFlow(
               key: const ValueKey('onboarding-flow'),
@@ -188,43 +209,45 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _buildAuthForm(BuildContext context) {
-    final c = widget.controller;
-    final s = c.strings;
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final busy = c.authPhase == AuthPhase.loggingIn || c.authPhase == AuthPhase.checking;
-    final shownError = _localError ?? c.authError;
-    final animDuration = c.animationsEnabled ? const Duration(milliseconds: 220) : Duration.zero;
-    final fastDuration = c.animationsEnabled ? const Duration(milliseconds: 180) : Duration.zero;
-
-    final canvasBg = isDark ? kBriskObsidianCanvas : kBriskLightCanvas;
-    final cardSurface = isDark ? kBriskObsidianSurface : kBriskLightSurface;
-    final cardBorder = isDark ? kBriskObsidianBorder : kBriskLightBorder;
-    final mutedText = isDark ? const Color(0xFF8C9BB0) : const Color(0xFF606D80);
-    final fieldFill = isDark ? const Color(0xFF141E30) : const Color(0xFFF3F5F8);
-    final fieldBorder = isDark ? const Color(0x16FFFFFF) : const Color(0xFFDDE3EC);
+    final ctrl = widget.controller;
+    final s = ctrl.strings;
+    final colors = context.briskColors;
+    final isDark = colors.isDark;
+    final isMacOS = _isMacOS(context);
+    final busy = ctrl.authPhase == AuthPhase.loggingIn ||
+        ctrl.authPhase == AuthPhase.checking;
+    final shownError = _localError ?? ctrl.authError;
+    final animDuration = ctrl.animationsEnabled
+        ? const Duration(milliseconds: 180)
+        : Duration.zero;
 
     final inputTheme = InputDecorationTheme(
       filled: true,
-      fillColor: fieldFill,
-      labelStyle: TextStyle(fontSize: 13, color: mutedText),
-      hintStyle: TextStyle(fontSize: 13, color: mutedText.withValues(alpha: 0.7)),
+      fillColor: colors.surface2,
+      labelStyle: BriskType.caption(
+        isPersian: s.isRtl,
+        color: colors.textSecondary,
+      ),
+      hintStyle: BriskType.bodyCompact(
+        isPersian: s.isRtl,
+        color: colors.textMuted,
+      ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(13),
-        borderSide: BorderSide(color: fieldBorder),
+        borderRadius: BriskRadius.md,
+        borderSide: BorderSide(color: colors.borderSubtle),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(13),
-        borderSide: BorderSide(color: fieldBorder),
+        borderRadius: BriskRadius.md,
+        borderSide: BorderSide(color: colors.borderSubtle),
       ),
       disabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(13),
-        borderSide: BorderSide(color: fieldBorder.withValues(alpha: 0.5)),
+        borderRadius: BriskRadius.md,
+        borderSide: BorderSide(color: colors.borderSubtle.withValues(alpha: 0.5)),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(13),
-        borderSide: BorderSide(color: p.accent, width: 1.3),
+        borderRadius: BriskRadius.md,
+        borderSide: BorderSide(color: colors.brandPrimary, width: 1.5),
       ),
     );
 
@@ -232,381 +255,509 @@ class _LoginScreenState extends State<LoginScreen> {
       key: const ValueKey('auth-form'),
       textDirection: s.direction,
       child: Scaffold(
-        backgroundColor: canvasBg,
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final narrow = constraints.maxWidth < 460;
-              final outerPad = narrow ? 16.0 : 28.0;
-              final cardPad = narrow ? 22.0 : 30.0;
+        backgroundColor: colors.canvas,
+        body: Column(
+          children: [
+            // Dedicated macOS titlebar safe area so window traffic lights never
+            // collide with utility controls or auth card on short windows.
+            if (isMacOS)
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onPanStart: (_) {
+                  if (!kIsWeb && Platform.isMacOS) {
+                    _windowChannel
+                        .invokeMethod<void>('startDrag')
+                        .catchError((_) {});
+                  }
+                },
+                child: const SizedBox(
+                  key: ValueKey('login-macos-titlebar-safe-area'),
+                  height: 36,
+                  width: double.infinity,
+                ),
+              ),
+            Expanded(
+              child: SafeArea(
+                top: !isMacOS,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final narrow = constraints.maxWidth < 480;
+                    final outerPad = narrow ? 16.0 : 28.0;
+                    final cardPad = narrow ? 20.0 : 28.0;
 
-              return Center(
-                child: SingleChildScrollView(
-                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: EdgeInsets.all(outerPad),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (c.authPhase != AuthPhase.checking)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 10, left: 2, right: 2),
-                            child: Row(
-                              children: [
-                                TextButton.icon(
-                                  onPressed: busy ? null : _reopenOnboarding,
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: mutedText,
-                                    minimumSize: const Size(0, 30),
-                                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                  ),
-                                  icon: Icon(
-                                    s.isRtl
-                                        ? Icons.arrow_forward_rounded
-                                        : Icons.arrow_back_rounded,
-                                    size: 14,
-                                  ),
-                                  label: Text(
-                                    s.isRtl ? 'مرور' : 'Overview',
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                    ),
+                    return Center(
+                      child: SingleChildScrollView(
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        padding: EdgeInsets.all(outerPad),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 428),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (ctrl.authPhase != AuthPhase.checking)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: Row(
+                                    children: [
+                                      BriskButton(
+                                        label: s.isRtl ? 'مرور' : 'Overview',
+                                        leadingIcon: s.isRtl
+                                            ? LucideIcons.arrowRight
+                                            : LucideIcons.arrowLeft,
+                                        variant: BriskButtonVariant.ghost,
+                                        compact: true,
+                                        isPersian: s.isRtl,
+                                        onPressed:
+                                            busy ? null : _reopenOnboarding,
+                                      ),
+                                      const Spacer(),
+                                      BriskUtilityControls(
+                                        controller: ctrl,
+                                        isDark: isDark,
+                                        compact: narrow,
+                                      ),
+                                    ],
                                   ),
                                 ),
-                                const Spacer(),
-                                BriskUtilityControls(
-                                  controller: c,
-                                  isDark: isDark,
-                                  compact: narrow,
+                              Container(
+                                padding: EdgeInsets.all(cardPad),
+                                decoration: BoxDecoration(
+                                  color: colors.surface1,
+                                  borderRadius: BriskRadius.lg,
+                                  border: Border.all(color: colors.borderSubtle),
                                 ),
-                              ],
-                            ),
-                          ),
-                        Container(
-                          padding: EdgeInsets.all(cardPad),
-                          decoration: BoxDecoration(
-                            color: cardSurface,
-                            borderRadius: BorderRadius.circular(22),
-                            border: Border.all(color: cardBorder),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.06),
-                                blurRadius: 32,
-                                offset: const Offset(0, 14),
+                                child: Theme(
+                                  data: Theme.of(context)
+                                      .copyWith(inputDecorationTheme: inputTheme),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      _AuthHeader(
+                                        controller: ctrl,
+                                        isDark: isDark,
+                                        compact: narrow,
+                                        showControls:
+                                            ctrl.authPhase == AuthPhase.checking,
+                                      ),
+                                      if (ctrl.isAddingAccount &&
+                                          ctrl.session != null) ...[
+                                        const SizedBox(height: 12),
+                                        Align(
+                                          alignment:
+                                              AlignmentDirectional.centerStart,
+                                          child: BriskButton(
+                                            label: s.isRtl
+                                                ? 'بازگشت به ${ctrl.session!.userId}'
+                                                : 'Back to ${ctrl.session!.userId}',
+                                            leadingIcon: s.isRtl
+                                                ? LucideIcons.arrowRight
+                                                : LucideIcons.arrowLeft,
+                                            variant: BriskButtonVariant.ghost,
+                                            compact: true,
+                                            isPersian: s.isRtl,
+                                            onPressed: ctrl.cancelAddAccount,
+                                          ),
+                                        ),
+                                      ],
+                                      SizedBox(height: narrow ? 20 : 24),
+                                      AnimatedSize(
+                                        duration: animDuration,
+                                        curve: Curves.easeOutCubic,
+                                        alignment: Alignment.topCenter,
+                                        child: ctrl.authPhase ==
+                                                AuthPhase.checking
+                                            ? Center(
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    vertical: 28,
+                                                  ),
+                                                  child: Column(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      SizedBox(
+                                                        width: 24,
+                                                        height: 24,
+                                                        child:
+                                                            CircularProgressIndicator(
+                                                          strokeWidth: 2.2,
+                                                          color: colors
+                                                              .brandPrimary,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(
+                                                        height: 14,
+                                                      ),
+                                                      Text(
+                                                        s.restoringSession,
+                                                        style: BriskType
+                                                            .bodyCompact(
+                                                          isPersian: s.isRtl,
+                                                          color: colors
+                                                              .textSecondary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              )
+                                            : Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.stretch,
+                                                children: [
+                                                  _SegmentedModeControl(
+                                                    signInLabel: s.signIn,
+                                                    createAccountLabel:
+                                                        s.createAccount,
+                                                    isRegister: _isRegister,
+                                                    enabled: !busy,
+                                                    isPersian: s.isRtl,
+                                                    duration: animDuration,
+                                                    onChanged: _setMode,
+                                                  ),
+                                                  const SizedBox(height: 18),
+                                                  TextField(
+                                                    controller: _serverCtrl,
+                                                    enabled: !busy,
+                                                    style: BriskType.body(
+                                                      color: colors.textPrimary,
+                                                    ),
+                                                    decoration: InputDecoration(
+                                                      labelText:
+                                                          s.homeserverLabel,
+                                                      hintText:
+                                                          'https://matrix.example.org',
+                                                      prefixIcon: Icon(
+                                                        LucideIcons.server,
+                                                        size: 17,
+                                                        color: colors.textMuted,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 12),
+                                                  TextField(
+                                                    controller: _userCtrl,
+                                                    enabled: !busy,
+                                                    autofocus: true,
+                                                    textInputAction:
+                                                        TextInputAction.next,
+                                                    style: BriskType.body(
+                                                      color: colors.textPrimary,
+                                                    ),
+                                                    decoration: InputDecoration(
+                                                      labelText:
+                                                          s.usernameLabel,
+                                                      hintText: _isRegister
+                                                          ? 'e.g. alex'
+                                                          : '@user:example.org',
+                                                      prefixIcon: Icon(
+                                                        LucideIcons.user,
+                                                        size: 17,
+                                                        color: colors.textMuted,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 12),
+                                                  TextField(
+                                                    controller: _passCtrl,
+                                                    enabled: !busy,
+                                                    obscureText: _obscure,
+                                                    textInputAction: _isRegister
+                                                        ? TextInputAction.next
+                                                        : TextInputAction.done,
+                                                    onSubmitted: _isRegister
+                                                        ? null
+                                                        : (_) => _submit(),
+                                                    style: BriskType.body(
+                                                      color: colors.textPrimary,
+                                                    ),
+                                                    decoration: InputDecoration(
+                                                      labelText:
+                                                          s.passwordLabel,
+                                                      prefixIcon: Icon(
+                                                        LucideIcons.lock,
+                                                        size: 17,
+                                                        color: colors.textMuted,
+                                                      ),
+                                                      suffixIcon: IconButton(
+                                                        icon: Icon(
+                                                          _obscure
+                                                              ? LucideIcons.eye
+                                                              : LucideIcons
+                                                                  .eyeOff,
+                                                          size: 17,
+                                                          color:
+                                                              colors.textMuted,
+                                                        ),
+                                                        onPressed: () =>
+                                                            setState(
+                                                          () => _obscure =
+                                                              !_obscure,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  AnimatedSwitcher(
+                                                    duration: animDuration,
+                                                    switchInCurve:
+                                                        Curves.easeOutCubic,
+                                                    switchOutCurve:
+                                                        Curves.easeInCubic,
+                                                    transitionBuilder:
+                                                        (child, anim) =>
+                                                            FadeTransition(
+                                                      opacity: anim,
+                                                      child: SizeTransition(
+                                                        sizeFactor: anim,
+                                                        alignment:
+                                                            Alignment.topCenter,
+                                                        child: child,
+                                                      ),
+                                                    ),
+                                                    child: _isRegister
+                                                        ? Column(
+                                                            key: const ValueKey(
+                                                              'register-extra-fields',
+                                                            ),
+                                                            mainAxisSize:
+                                                                MainAxisSize
+                                                                    .min,
+                                                            children: [
+                                                              const SizedBox(
+                                                                height: 12,
+                                                              ),
+                                                              TextField(
+                                                                controller:
+                                                                    _confirmPassCtrl,
+                                                                enabled: !busy,
+                                                                obscureText:
+                                                                    _obscure,
+                                                                textInputAction:
+                                                                    TextInputAction
+                                                                        .next,
+                                                                style: BriskType
+                                                                    .body(
+                                                                  color: colors
+                                                                      .textPrimary,
+                                                                ),
+                                                                decoration:
+                                                                    InputDecoration(
+                                                                  labelText: s
+                                                                      .confirmPasswordLabel,
+                                                                  prefixIcon:
+                                                                      Icon(
+                                                                    LucideIcons
+                                                                        .lockKeyhole,
+                                                                    size: 17,
+                                                                    color: colors
+                                                                        .textMuted,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                              const SizedBox(
+                                                                height: 12,
+                                                              ),
+                                                              TextField(
+                                                                controller:
+                                                                    _tokenCtrl,
+                                                                enabled: !busy,
+                                                                onSubmitted:
+                                                                    (_) =>
+                                                                        _submit(),
+                                                                style: BriskType
+                                                                    .body(
+                                                                  color: colors
+                                                                      .textPrimary,
+                                                                ),
+                                                                decoration:
+                                                                    InputDecoration(
+                                                                  labelText: s
+                                                                      .registrationTokenLabel,
+                                                                  prefixIcon:
+                                                                      Icon(
+                                                                    LucideIcons
+                                                                        .keyRound,
+                                                                    size: 17,
+                                                                    color: colors
+                                                                        .textMuted,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          )
+                                                        : const SizedBox.shrink(
+                                                            key: ValueKey(
+                                                              'signin-no-extra',
+                                                            ),
+                                                          ),
+                                                  ),
+                                                  AnimatedSize(
+                                                    duration: animDuration,
+                                                    curve: Curves.easeOutCubic,
+                                                    child: shownError == null
+                                                        ? const SizedBox
+                                                            .shrink()
+                                                        : Padding(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .only(
+                                                              top: 12,
+                                                            ),
+                                                            child: Container(
+                                                              padding:
+                                                                  const EdgeInsets
+                                                                      .symmetric(
+                                                                horizontal: 12,
+                                                                vertical: 10,
+                                                              ),
+                                                              decoration:
+                                                                  BoxDecoration(
+                                                                color: colors
+                                                                    .statusDangerSubtle,
+                                                                borderRadius:
+                                                                    BriskRadius
+                                                                        .md,
+                                                                border: Border
+                                                                    .all(
+                                                                  color: colors
+                                                                      .statusDangerBorder,
+                                                                ),
+                                                              ),
+                                                              child: Row(
+                                                                crossAxisAlignment:
+                                                                    CrossAxisAlignment
+                                                                        .start,
+                                                                children: [
+                                                                  Padding(
+                                                                    padding:
+                                                                        const EdgeInsets
+                                                                            .only(
+                                                                      top: 2,
+                                                                    ),
+                                                                    child: Icon(
+                                                                      LucideIcons
+                                                                          .circleAlert,
+                                                                      size: 15,
+                                                                      color: colors
+                                                                          .statusDangerText,
+                                                                    ),
+                                                                  ),
+                                                                  const SizedBox(
+                                                                    width: 8,
+                                                                  ),
+                                                                  Expanded(
+                                                                    child: Text(
+                                                                      shownError,
+                                                                      style: BriskType
+                                                                          .caption(
+                                                                        isPersian:
+                                                                            s.isRtl,
+                                                                        color: colors
+                                                                            .statusDangerText,
+                                                                      ),
+                                                                    ),
+                                                                  ),
+                                                                ],
+                                                              ),
+                                                            ),
+                                                          ),
+                                                  ),
+                                                  const SizedBox(height: 20),
+                                                  FilledButton(
+                                                    onPressed:
+                                                        busy ? null : _submit,
+                                                    style:
+                                                        FilledButton.styleFrom(
+                                                      backgroundColor:
+                                                          colors.brandPrimary,
+                                                      foregroundColor:
+                                                          colors.brandOnPrimary,
+                                                      disabledBackgroundColor:
+                                                          colors.brandPrimary
+                                                              .withValues(
+                                                        alpha: 0.45,
+                                                      ),
+                                                      minimumSize:
+                                                          const Size.fromHeight(
+                                                        44,
+                                                      ),
+                                                      elevation: 0,
+                                                      shape:
+                                                          RoundedRectangleBorder(
+                                                        borderRadius:
+                                                            BriskRadius.md,
+                                                      ),
+                                                    ),
+                                                    child: busy
+                                                        ? Row(
+                                                            mainAxisAlignment:
+                                                                MainAxisAlignment
+                                                                    .center,
+                                                            children: [
+                                                              SizedBox(
+                                                                width: 16,
+                                                                height: 16,
+                                                                child:
+                                                                    CircularProgressIndicator(
+                                                                  strokeWidth:
+                                                                      2,
+                                                                  color: colors
+                                                                      .brandOnPrimary,
+                                                                ),
+                                                              ),
+                                                              const SizedBox(
+                                                                width: 10,
+                                                              ),
+                                                              Text(
+                                                                _isRegister
+                                                                    ? s.creatingAccount
+                                                                    : s.signingIn,
+                                                                style: BriskType
+                                                                    .labelStrong(
+                                                                  isPersian:
+                                                                      s.isRtl,
+                                                                  color: colors
+                                                                      .brandOnPrimary,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          )
+                                                        : Text(
+                                                            _isRegister
+                                                                ? s.createAccount
+                                                                : s.signIn,
+                                                            style: BriskType
+                                                                .labelStrong(
+                                                              isPersian:
+                                                                  s.isRtl,
+                                                              color: colors
+                                                                  .brandOnPrimary,
+                                                            ),
+                                                          ),
+                                                  ),
+                                                ],
+                                              ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ],
                           ),
-                          child: Theme(
-                            data: Theme.of(context).copyWith(inputDecorationTheme: inputTheme),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _AuthHeader(
-                                  controller: c,
-                                  isDark: isDark,
-                                  compact: narrow,
-                                  mutedText: mutedText,
-                                  showControls: c.authPhase == AuthPhase.checking,
-                                ),
-                                if (c.isAddingAccount && c.session != null) ...[
-                                  const SizedBox(height: 10),
-                                  Align(
-                                    alignment: AlignmentDirectional.centerStart,
-                                    child: TextButton.icon(
-                                      style: TextButton.styleFrom(
-                                        visualDensity: VisualDensity.compact,
-                                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                                      ),
-                                      icon: Icon(
-                                        s.isRtl
-                                            ? Icons.arrow_forward_rounded
-                                            : Icons.arrow_back_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(
-                                        s.isRtl
-                                            ? 'بازگشت به ${c.session!.userId}'
-                                            : 'Back to ${c.session!.userId}',
-                                        style: const TextStyle(fontSize: 12),
-                                      ),
-                                      onPressed: c.cancelAddAccount,
-                                    ),
-                                  ),
-                                ],
-                                SizedBox(height: narrow ? 20 : 24),
-                                AnimatedSize(
-                                  duration: animDuration,
-                                  curve: Curves.easeOutCubic,
-                                  alignment: Alignment.topCenter,
-                                  child: c.authPhase == AuthPhase.checking
-                                      ? Center(
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(vertical: 28),
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                SizedBox(
-                                                  width: 26,
-                                                  height: 26,
-                                                  child: CircularProgressIndicator(
-                                                    strokeWidth: 2.2,
-                                                    color: p.accent,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 14),
-                                                Text(
-                                                  s.restoringSession,
-                                                  style: TextStyle(
-                                                    fontSize: 13,
-                                                    color: mutedText,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        )
-                                      : Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                                          children: [
-                                            _SegmentedModeControl(
-                                              signInLabel: s.signIn,
-                                              createAccountLabel: s.createAccount,
-                                              isRegister: _isRegister,
-                                              enabled: !busy,
-                                              duration: fastDuration,
-                                              onChanged: _setMode,
-                                            ),
-                                            const SizedBox(height: 18),
-                                            TextField(
-                                              controller: _serverCtrl,
-                                              enabled: !busy,
-                                              decoration: InputDecoration(
-                                                labelText: s.homeserverLabel,
-                                                hintText: 'https://matrix.example.com',
-                                                prefixIcon: Icon(
-                                                  Icons.dns_rounded,
-                                                  size: 18,
-                                                  color: mutedText,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(height: 12),
-                                            TextField(
-                                              controller: _userCtrl,
-                                              enabled: !busy,
-                                              autofocus: true,
-                                              textInputAction: TextInputAction.next,
-                                              decoration: InputDecoration(
-                                                labelText: s.usernameLabel,
-                                                hintText: _isRegister
-                                                    ? 'e.g. alex'
-                                                    : '@user:example.com or user',
-                                                prefixIcon: Icon(
-                                                  Icons.person_outline_rounded,
-                                                  size: 18,
-                                                  color: mutedText,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(height: 12),
-                                            TextField(
-                                              controller: _passCtrl,
-                                              enabled: !busy,
-                                              obscureText: _obscure,
-                                              textInputAction: _isRegister
-                                                  ? TextInputAction.next
-                                                  : TextInputAction.done,
-                                              onSubmitted: _isRegister ? null : (_) => _submit(),
-                                              decoration: InputDecoration(
-                                                labelText: s.passwordLabel,
-                                                prefixIcon: Icon(
-                                                  Icons.lock_outline_rounded,
-                                                  size: 18,
-                                                  color: mutedText,
-                                                ),
-                                                suffixIcon: IconButton(
-                                                  icon: Icon(
-                                                    _obscure
-                                                        ? Icons.visibility_rounded
-                                                        : Icons.visibility_off_rounded,
-                                                    size: 18,
-                                                    color: mutedText,
-                                                  ),
-                                                  onPressed: () =>
-                                                      setState(() => _obscure = !_obscure),
-                                                ),
-                                              ),
-                                            ),
-                                            AnimatedSwitcher(
-                                              duration: animDuration,
-                                              switchInCurve: Curves.easeOutCubic,
-                                              switchOutCurve: Curves.easeInCubic,
-                                              transitionBuilder: (child, anim) => FadeTransition(
-                                                opacity: anim,
-                                                child: SizeTransition(
-                                                  sizeFactor: anim,
-                                                  alignment: Alignment.topCenter,
-                                                  child: child,
-                                                ),
-                                              ),
-                                              child: _isRegister
-                                                  ? Column(
-                                                      key: const ValueKey('register-extra-fields'),
-                                                      mainAxisSize: MainAxisSize.min,
-                                                      children: [
-                                                        const SizedBox(height: 12),
-                                                        TextField(
-                                                          controller: _confirmPassCtrl,
-                                                          enabled: !busy,
-                                                          obscureText: _obscure,
-                                                          textInputAction: TextInputAction.next,
-                                                          decoration: InputDecoration(
-                                                            labelText: s.confirmPasswordLabel,
-                                                            prefixIcon: Icon(
-                                                              Icons.lock_reset_rounded,
-                                                              size: 18,
-                                                              color: mutedText,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                        const SizedBox(height: 12),
-                                                        TextField(
-                                                          controller: _tokenCtrl,
-                                                          enabled: !busy,
-                                                          onSubmitted: (_) => _submit(),
-                                                          decoration: InputDecoration(
-                                                            labelText: s.registrationTokenLabel,
-                                                            prefixIcon: Icon(
-                                                              Icons.key_rounded,
-                                                              size: 18,
-                                                              color: mutedText,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    )
-                                                  : const SizedBox.shrink(
-                                                      key: ValueKey('signin-no-extra'),
-                                                    ),
-                                            ),
-                                            AnimatedSize(
-                                              duration: fastDuration,
-                                              curve: Curves.easeOutCubic,
-                                              child: shownError == null
-                                                  ? const SizedBox.shrink()
-                                                  : Padding(
-                                                      padding: const EdgeInsets.only(top: 12),
-                                                      child: Container(
-                                                        padding: const EdgeInsets.symmetric(
-                                                          horizontal: 12,
-                                                          vertical: 10,
-                                                        ),
-                                                        decoration: BoxDecoration(
-                                                          color: Colors.redAccent
-                                                              .withValues(alpha: 0.10),
-                                                          borderRadius: BorderRadius.circular(12),
-                                                          border: Border.all(
-                                                            color: Colors.redAccent
-                                                                .withValues(alpha: 0.28),
-                                                          ),
-                                                        ),
-                                                        child: Row(
-                                                          crossAxisAlignment:
-                                                              CrossAxisAlignment.start,
-                                                          children: [
-                                                            const Padding(
-                                                              padding: EdgeInsets.only(top: 1),
-                                                              child: Icon(
-                                                                Icons.error_outline_rounded,
-                                                                size: 16,
-                                                                color: Colors.redAccent,
-                                                              ),
-                                                            ),
-                                                            const SizedBox(width: 8),
-                                                            Expanded(
-                                                              child: Text(
-                                                                shownError,
-                                                                style: const TextStyle(
-                                                                  color: Colors.redAccent,
-                                                                  fontSize: 12,
-                                                                  height: 1.35,
-                                                                ),
-                                                              ),
-                                                            ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                    ),
-                                            ),
-                                            const SizedBox(height: 20),
-                                            FilledButton(
-                                              onPressed: busy ? null : _submit,
-                                              style: FilledButton.styleFrom(
-                                                backgroundColor: p.accent,
-                                                foregroundColor: Colors.white,
-                                                disabledBackgroundColor:
-                                                    p.accent.withValues(alpha: 0.5),
-                                                padding: const EdgeInsets.symmetric(vertical: 14),
-                                                elevation: 0,
-                                                shape: RoundedRectangleBorder(
-                                                  borderRadius: BorderRadius.circular(13),
-                                                ),
-                                              ),
-                                              child: busy
-                                                  ? Row(
-                                                      mainAxisAlignment: MainAxisAlignment.center,
-                                                      children: [
-                                                        const SizedBox(
-                                                          width: 16,
-                                                          height: 16,
-                                                          child: CircularProgressIndicator(
-                                                            strokeWidth: 2,
-                                                            color: Colors.white,
-                                                          ),
-                                                        ),
-                                                        const SizedBox(width: 10),
-                                                        Text(
-                                                          _isRegister
-                                                              ? s.creatingAccount
-                                                              : s.signingIn,
-                                                          style: const TextStyle(
-                                                            fontWeight: FontWeight.w600,
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    )
-                                                  : AnimatedSwitcher(
-                                                      duration: fastDuration,
-                                                      child: Text(
-                                                        _isRegister ? s.createAccount : s.signIn,
-                                                        key: ValueKey(_isRegister),
-                                                        style: const TextStyle(
-                                                          fontSize: 14,
-                                                          fontWeight: FontWeight.w600,
-                                                        ),
-                                                      ),
-                                                    ),
-                                            ),
-                                          ],
-                                        ),
-                                ),
-                              ],
-                            ),
-                          ),
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -618,19 +769,18 @@ class _AuthHeader extends StatelessWidget {
     required this.controller,
     required this.isDark,
     required this.compact,
-    required this.mutedText,
     required this.showControls,
   });
 
   final AppController controller;
   final bool isDark;
   final bool compact;
-  final Color mutedText;
   final bool showControls;
 
   @override
   Widget build(BuildContext context) {
     final s = controller.strings;
+    final colors = context.briskColors;
 
     return Row(
       children: [
@@ -642,17 +792,19 @@ class _AuthHeader extends StatelessWidget {
             children: [
               Text(
                 s.appName,
-                style: TextStyle(
-                  fontSize: compact ? 20 : 22,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: s.isRtl ? 0 : -0.4,
+                style: BriskType.displayTitle(
+                  isPersian: s.isRtl,
+                  color: colors.textPrimary,
                 ),
               ),
               Text(
                 s.tagline,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: mutedText),
+                style: BriskType.caption(
+                  isPersian: s.isRtl,
+                  color: colors.textSecondary,
+                ),
               ),
             ],
           ),
@@ -676,6 +828,7 @@ class _SegmentedModeControl extends StatelessWidget {
     required this.createAccountLabel,
     required this.isRegister,
     required this.enabled,
+    required this.isPersian,
     required this.duration,
     required this.onChanged,
   });
@@ -684,24 +837,21 @@ class _SegmentedModeControl extends StatelessWidget {
   final String createAccountLabel;
   final bool isRegister;
   final bool enabled;
+  final bool isPersian;
   final Duration duration;
   final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final trackBg = isDark ? const Color(0xFF0A101C) : const Color(0xFFF1F4F8);
-    final trackBorder = isDark ? kBriskObsidianBorder : kBriskLightBorder;
-    final pillBg = isDark ? const Color(0xFF172236) : Colors.white;
-    final mutedText = isDark ? const Color(0xFF8C9BB0) : const Color(0xFF606D80);
+    final colors = context.briskColors;
 
     return Container(
       height: 40,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: trackBg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: trackBorder),
+        color: colors.surface2,
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: colors.borderSubtle),
       ),
       child: Stack(
         children: [
@@ -716,18 +866,9 @@ class _SegmentedModeControl extends StatelessWidget {
               heightFactor: 1.0,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: pillBg,
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(
-                    color: isDark ? const Color(0x20FFFFFF) : const Color(0x10000000),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.06),
-                      blurRadius: 6,
-                      offset: const Offset(0, 1),
-                    ),
-                  ],
+                  color: colors.surface1,
+                  borderRadius: BriskRadius.sm,
+                  border: Border.all(color: colors.borderStrong),
                 ),
               ),
             ),
@@ -738,9 +879,9 @@ class _SegmentedModeControl extends StatelessWidget {
                 child: _SegmentLabel(
                   label: signInLabel,
                   active: !isRegister,
-                  activeColor: isDark ? const Color(0xFFF3F6FA) : const Color(0xFF0E1522),
-                  inactiveColor: mutedText,
-                  duration: duration,
+                  isPersian: isPersian,
+                  activeColor: colors.textPrimary,
+                  inactiveColor: colors.textSecondary,
                   onTap: enabled ? () => onChanged(false) : null,
                 ),
               ),
@@ -748,9 +889,9 @@ class _SegmentedModeControl extends StatelessWidget {
                 child: _SegmentLabel(
                   label: createAccountLabel,
                   active: isRegister,
-                  activeColor: isDark ? const Color(0xFFF3F6FA) : const Color(0xFF0E1522),
-                  inactiveColor: mutedText,
-                  duration: duration,
+                  isPersian: isPersian,
+                  activeColor: colors.textPrimary,
+                  inactiveColor: colors.textSecondary,
                   onTap: enabled ? () => onChanged(true) : null,
                 ),
               ),
@@ -766,17 +907,17 @@ class _SegmentLabel extends StatelessWidget {
   const _SegmentLabel({
     required this.label,
     required this.active,
+    required this.isPersian,
     required this.activeColor,
     required this.inactiveColor,
-    required this.duration,
     required this.onTap,
   });
 
   final String label;
   final bool active;
+  final bool isPersian;
   final Color activeColor;
   final Color inactiveColor;
-  final Duration duration;
   final VoidCallback? onTap;
 
   @override
@@ -785,19 +926,14 @@ class _SegmentLabel extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Center(
-        child: AnimatedDefaultTextStyle(
-          duration: duration,
-          curve: Curves.easeOutCubic,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: BriskType.labelStrong(
+            isPersian: isPersian,
             color: active ? activeColor : inactiveColor,
-            fontFamilyFallback: const ['Vazirmatn', '.AppleSystemUIFont', 'SF Pro Text'],
-          ),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            weight: active ? FontWeight.w600 : FontWeight.w500,
           ),
         ),
       ),
@@ -805,8 +941,7 @@ class _SegmentLabel extends StatelessWidget {
   }
 }
 
-/// Original minimalist geometric emblem for Brisk: two angled speed chevrons
-/// representing fast, direct messaging.
+/// Official Brisk emblem wrapper. Preserves original logo colors and shape.
 class BriskLogoMark extends StatelessWidget {
   const BriskLogoMark({super.key, this.size = 36});
 
@@ -816,8 +951,8 @@ class BriskLogoMark extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final asset = isDark
-        ? 'assets/icons/brisk_glass_dark.png'
-        : 'assets/icons/brisk_glass_light.png';
+        ? 'assets/icons/brisk_midnight.png'
+        : 'assets/icons/brisk_daylight.png';
     return SizedBox(
       width: size,
       height: size,

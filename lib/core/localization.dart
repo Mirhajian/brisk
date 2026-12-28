@@ -27,8 +27,8 @@ class AppStrings {
   String get signOut => isRtl ? 'خروج' : 'Sign out';
   String get restoringSession => isRtl ? 'در حال بازیابی نشست…' : 'Restoring session…';
 
-  String get searchChats => isRtl ? 'جستجو (⌘K)…' : 'Search chats (⌘K)…';
-  String get searchInChat => isRtl ? 'جستجو در گفتگو (⌘F)…' : 'Search in chat (⌘F)…';
+  String get searchChats => isRtl ? 'جستجوی گفتگوها…' : 'Search chats (Cmd+K)…';
+  String get searchInChat => isRtl ? 'جستجو در گفتگو…' : 'Search in chat (Cmd+F)…';
   String get folderAll => isRtl ? 'همه' : 'All';
   String get folderUnread => isRtl ? 'خوانده‌نشده' : 'Unread';
   String get folderDms => isRtl ? 'شخصی' : 'DMs';
@@ -86,7 +86,7 @@ class AppStrings {
   String get syncConnecting => isRtl ? 'در حال اتصال…' : 'Connecting…';
   String get syncError => isRtl ? 'خطای اتصال' : 'Sync error';
 
-  String get newChat => isRtl ? 'گفتگوی جدید (⌘N)' : 'New chat (⌘N)';
+  String get newChat => isRtl ? 'گفتگوی جدید (Cmd+N)' : 'New chat (Cmd+N)';
   String get tabDm => isRtl ? 'پیام مستقیم' : 'Direct';
   String get tabGroup => isRtl ? 'گروه' : 'Group';
   String get tabJoin => isRtl ? 'پیوستن' : 'Join';
@@ -107,7 +107,7 @@ class AppStrings {
       isRtl ? 'شما به این گفتگو دعوت شده‌اید.' : 'You have been invited to join this chat.';
 
   String get settings => isRtl ? 'تنظیمات' : 'Settings';
-  String get settingsShortcut => isRtl ? 'تنظیمات (⌘,)' : 'Settings (⌘,)';
+  String get settingsShortcut => isRtl ? 'تنظیمات (Cmd+,)' : 'Settings (Cmd+,)';
   String get appearance => isRtl ? 'ظاهر' : 'Appearance';
   String get chatSettings => isRtl ? 'تنظیمات گفتگو' : 'Chat Settings';
   String get notifications => isRtl ? 'اعلان‌ها و صدا' : 'Notifications';
@@ -124,7 +124,7 @@ class AppStrings {
   String get animationsLabel => isRtl ? 'انیمیشن‌های رابط' : 'Interface animations';
   String get sendOnEnterLabel => isRtl ? 'ارسال با کلید Enter' : 'Send message with Enter';
   String get sendOnCmdEnterHint =>
-      isRtl ? 'وقتی خاموش است، ارسال با Cmd+Enter انجام می‌شود.' : 'When off, press ⌘+Enter to send.';
+      isRtl ? 'وقتی خاموش است، ارسال با Cmd+Enter انجام می‌شود.' : 'When off, press Cmd+Enter to send.';
   String get desktopNotificationsLabel => isRtl ? 'اعلان‌های دسکتاپ' : 'Desktop notifications';
   String get soundEffectsLabel => isRtl ? 'صداهای برنامه' : 'Message sound effects';
   String get clearCache => isRtl ? 'پاک‌سازی حافظه موقت رسانه' : 'Clear media cache';

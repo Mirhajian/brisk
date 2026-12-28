@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -75,6 +76,7 @@ class AppLockService extends ChangeNotifier {
   int _autoLockMinutes = defaultAutoLockMinutes;
   int _passcodeLength = 4;
   DateTime? _lastActivityAt;
+  Timer? _autoLockTimer;
   bool _disposed = false;
 
   /// Whether a passcode is currently configured.
@@ -125,6 +127,7 @@ class AppLockService extends ChangeNotifier {
     _biometricsAvailable = await _checkBiometricsAvailable();
     _isLocked = _isEnabled;
     _lastActivityAt = _now();
+    _scheduleAutoLockTimer();
     _safeNotify();
   }
 
@@ -138,6 +141,7 @@ class AppLockService extends ChangeNotifier {
     _isEnabled = true;
     _isLocked = false;
     _lastActivityAt = _now();
+    _scheduleAutoLockTimer();
     _safeNotify();
   }
 
@@ -148,6 +152,7 @@ class AppLockService extends ChangeNotifier {
     _isEnabled = false;
     _isLocked = false;
     _lastActivityAt = null;
+    _cancelAutoLockTimer();
     _safeNotify();
   }
 
@@ -165,6 +170,7 @@ class AppLockService extends ChangeNotifier {
     if (!valid) return false;
     _isLocked = false;
     _lastActivityAt = _now();
+    _scheduleAutoLockTimer();
     _safeNotify();
     return true;
   }
@@ -190,12 +196,14 @@ class AppLockService extends ChangeNotifier {
     if (!ok) return false;
     _isLocked = false;
     _lastActivityAt = _now();
+    _scheduleAutoLockTimer();
     _safeNotify();
     return true;
   }
 
   /// Immediately locks the app if a passcode is enabled.
   void lockNow() {
+    _cancelAutoLockTimer();
     if (!_isEnabled || _isLocked) return;
     _isLocked = true;
     _safeNotify();
@@ -205,18 +213,25 @@ class AppLockService extends ChangeNotifier {
   void recordActivity() {
     if (_isLocked) return;
     _lastActivityAt = _now();
+    _scheduleAutoLockTimer();
   }
 
   /// Locks the app if idle time has reached [autoLockMinutes].
   void checkAutoLock() {
-    if (!_isEnabled || _isLocked || _autoLockMinutes <= 0) return;
+    if (!_isEnabled || _isLocked || _autoLockMinutes <= 0) {
+      _cancelAutoLockTimer();
+      return;
+    }
     final last = _lastActivityAt;
     if (last == null) {
       _lastActivityAt = _now();
+      _scheduleAutoLockTimer();
       return;
     }
     if (_now().difference(last) >= Duration(minutes: _autoLockMinutes)) {
       lockNow();
+    } else {
+      _scheduleAutoLockTimer();
     }
   }
 
@@ -246,7 +261,31 @@ class AppLockService extends ChangeNotifier {
     _autoLockMinutes = minutes;
     _lastActivityAt ??= _now();
     await _write(_kAutoLockMinutesKey, minutes.toString());
+    if (minutes == 0) {
+      _cancelAutoLockTimer();
+    } else {
+      _scheduleAutoLockTimer();
+    }
     _safeNotify();
+  }
+
+  void _cancelAutoLockTimer() {
+    _autoLockTimer?.cancel();
+    _autoLockTimer = null;
+  }
+
+  void _scheduleAutoLockTimer() {
+    _cancelAutoLockTimer();
+    if (_disposed || !_isEnabled || _isLocked || _autoLockMinutes <= 0) {
+      return;
+    }
+    final last = _lastActivityAt ?? _now();
+    _lastActivityAt = last;
+    final timeout = Duration(minutes: _autoLockMinutes);
+    final elapsed = _now().difference(last);
+    final remaining = elapsed.isNegative ? timeout : timeout - elapsed;
+    final delay = remaining.isNegative ? Duration.zero : remaining;
+    _autoLockTimer = Timer(delay, checkAutoLock);
   }
 
   Future<bool> _checkBiometricsAvailable() async {
@@ -298,6 +337,7 @@ class AppLockService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelAutoLockTimer();
     super.dispose();
   }
 }

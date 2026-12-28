@@ -432,6 +432,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       case "stopSound":
         self.stopCallSound()
         result(true)
+      case "clearNotificationAttachments":
+        self.cleanupAllNotificationAttachments()
+        result(true)
       case "showNotification":
         let id = args?["id"] as? String ?? UUID().uuidString
         let title = args?["title"] as? String ?? "Brisk"
@@ -486,7 +489,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       case "readClipboardFiles":
         result(self.readClipboardFiles())
       case "setAppIcon":
-        let style = args?["style"] as? String ?? "glass_light"
+        let style = args?["style"] as? String ?? "midnight"
         result(self.applyAppIcon(style: style))
       default:
         result(FlutterMethodNotImplemented)
@@ -752,10 +755,19 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
   // MARK: - Runtime App Icon Switching
 
   private func applyAppIcon(style: String) -> Bool {
-    let allowed: Set<String> = [
-      "glass_light", "glass_dark", "azure", "clear", "obsidian", "aurora",
+    let legacyMap: [String: String] = [
+      "glass_light": "daylight",
+      "glass_dark": "midnight",
+      "azure": "cobalt",
+      "clear": "daylight",
+      "obsidian": "slate",
+      "aurora": "ocean",
     ]
-    let clean = allowed.contains(style) ? style : "glass_light"
+    let allowed: Set<String> = [
+      "midnight", "daylight", "cobalt", "slate", "ocean", "mono",
+    ]
+    let mapped = legacyMap[style] ?? style
+    let clean = allowed.contains(mapped) ? mapped : "midnight"
     var candidatePaths: [String] = []
     if let frameworksURL = Bundle.main.privateFrameworksURL {
       candidatePaths.append(
@@ -905,7 +917,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       )
       candidatePaths.append(
         frameworksURL
-          .appendingPathComponent("App.framework/Resources/flutter_assets/assets/icons/brisk_glass_light.png")
+          .appendingPathComponent("App.framework/Resources/flutter_assets/assets/icons/brisk_midnight.png")
           .path
       )
     }
@@ -1043,6 +1055,21 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       {
         try? fm.removeItem(at: url)
       }
+    }
+  }
+
+  private func cleanupAllNotificationAttachments() {
+    let fm = FileManager.default
+    let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory())
+    guard let entries = try? fm.contentsOfDirectory(
+      at: tmpDir,
+      includingPropertiesForKeys: nil,
+      options: [.skipsHiddenFiles]
+    ) else {
+      return
+    }
+    for url in entries where url.lastPathComponent.hasPrefix("brisk_notif_") && url.pathExtension == "png" {
+      try? fm.removeItem(at: url)
     }
   }
 

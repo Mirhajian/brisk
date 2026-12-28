@@ -57,6 +57,40 @@ class BackgroundAccountWatcher {
   final Map<String, _AccountLoop> _loops = {};
   bool _disposed = false;
 
+  /// Returns true if [type]/[content] is a Matrix `m.replace` edit event that
+  /// must be ignored by raw notification watchers without sender verification.
+  @visibleForTesting
+  static bool isReplacementEvent(String type, Object? content) {
+    if (type != 'm.room.message' || content is! Map) return false;
+    final relatesTo = content['m.relates_to'];
+    return relatesTo is Map && relatesTo['rel_type'] == 'm.replace';
+  }
+
+  /// Extracts a safe notification preview string from a raw `/sync` event.
+  /// Encrypted events never expose ciphertext or replacement payloads.
+  @visibleForTesting
+  static String? extractNotificationBody(String type, Object? content) {
+    if (type == 'm.room.encrypted') {
+      return 'Encrypted message';
+    }
+    if (content is! Map) return null;
+    final msgtype = content['msgtype'] as String?;
+    switch (msgtype) {
+      case 'm.image':
+        return 'Photo';
+      case 'm.video':
+        return 'Video';
+      case 'm.file':
+        return 'File';
+      case 'm.audio':
+        return 'Audio';
+      default:
+        final body = (content['body'] as String?)?.trim();
+        if (body == null || body.isEmpty) return 'New message';
+        return body;
+    }
+  }
+
   static final String _syncFilter = jsonEncode({
     'presence': {
       'not_types': ['*'],
@@ -394,12 +428,8 @@ class _AccountLoop {
         if (sender == null || sender.isEmpty || sender == account.userId) continue;
 
         final content = rawEvent['content'];
-        if (type == 'm.room.message' && content is Map<String, dynamic>) {
-          final relatesTo = content['m.relates_to'];
-          if (relatesTo is Map<String, dynamic> &&
-              relatesTo['rel_type'] == 'm.replace') {
-            continue;
-          }
+        if (BackgroundAccountWatcher.isReplacementEvent(type, content)) {
+          continue;
         }
 
         final body = _extractBody(type, content);
@@ -501,27 +531,8 @@ class _AccountLoop {
     return idx > 0 ? clean.substring(0, idx) : clean;
   }
 
-  String? _extractBody(String type, Object? content) {
-    if (type == 'm.room.encrypted') {
-      return 'Encrypted message';
-    }
-    if (content is! Map<String, dynamic>) return null;
-    final msgtype = content['msgtype'] as String?;
-    switch (msgtype) {
-      case 'm.image':
-        return 'Photo';
-      case 'm.video':
-        return 'Video';
-      case 'm.file':
-        return 'File';
-      case 'm.audio':
-        return 'Audio';
-      default:
-        final body = (content['body'] as String?)?.trim();
-        if (body == null || body.isEmpty) return 'New message';
-        return body;
-    }
-  }
+  String? _extractBody(String type, Object? content) =>
+      BackgroundAccountWatcher.extractNotificationBody(type, content);
 
   bool _rememberEventId(String eventId) {
     if (_seenEventIds.contains(eventId)) return false;

@@ -1,19 +1,21 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme.dart';
 import '../../services/call_controller.dart';
 import '../../services/models.dart';
 import '../../state/app_controller.dart';
 import '../call_overlay.dart';
+import '../design/design_system.dart';
 import '../new_chat_dialog.dart';
-import '../saved_messages_view.dart';
 import '../settings_view.dart';
 import '../widgets/brisk_icons.dart';
+import '../widgets/motion.dart';
 import '../widgets/peer_profile_view.dart';
+import '../widgets/saved_messages_panel.dart';
 import '../widgets/user_not_found_dialog.dart';
 import '../widgets/user_profile_modal.dart';
 import 'mobile_bottom_tab_bar.dart';
@@ -59,12 +61,10 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   );
 
   late final AnimationController _timelineAnim;
-  late final AnimationController _savedAnim;
   late final AnimationController _profileAnim;
   late final Listenable _baseShiftListenable;
   late final Listenable _timelineShiftListenable;
 
-  bool _lastShowingSaved = false;
   bool _baseTickersEnabled = true;
 
   @override
@@ -72,30 +72,25 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     super.initState();
     _timelineAnim = AnimationController(
       vsync: this,
-      duration: MobileDurations.normal,
-    );
-    _savedAnim = AnimationController(
-      vsync: this,
-      duration: MobileDurations.normal,
+      duration: const Duration(milliseconds: 220),
     );
     _profileAnim = AnimationController(
       vsync: this,
-      duration: MobileDurations.normal,
+      duration: const Duration(milliseconds: 220),
     );
-    _baseShiftListenable = Listenable.merge([_timelineAnim, _savedAnim]);
+    _baseShiftListenable = _timelineAnim;
     _timelineShiftListenable = Listenable.merge([_timelineAnim, _profileAnim]);
     _timelineAnim.addStatusListener(_onRouteAnimStatus);
-    _savedAnim.addStatusListener(_onRouteAnimStatus);
-    _lastShowingSaved = widget.controller.showingSavedMessages;
-    if (_lastShowingSaved) {
-      _savedAnim.value = 1.0;
-      _baseTickersEnabled = false;
-    }
     widget.controller.addListener(_onControllerChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.controller.markChatListVisible();
+      }
+    });
   }
 
   void _onRouteAnimStatus(AnimationStatus _) {
-    final covered = _timelineAnim.isCompleted || _savedAnim.isCompleted;
+    final covered = _timelineAnim.isCompleted;
     final nextEnabled = !covered;
     if (nextEnabled != _baseTickersEnabled && mounted) {
       setState(() => _baseTickersEnabled = nextEnabled);
@@ -108,39 +103,43 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     _timelineAnim
       ..removeStatusListener(_onRouteAnimStatus)
       ..dispose();
-    _savedAnim
-      ..removeStatusListener(_onRouteAnimStatus)
-      ..dispose();
     _profileAnim.dispose();
     super.dispose();
   }
 
   void _onControllerChanged() {
     final c = widget.controller;
-    final nowSaved = c.showingSavedMessages;
-    if (nowSaved != _lastShowingSaved) {
-      _lastShowingSaved = nowSaved;
-      _syncAnim(_savedAnim, nowSaved);
-    }
+    var routeChanged = false;
 
     if (_showPeerProfile && c.selectedRoomId != _lastProfileRoomId) {
       _showPeerProfile = false;
       _lastProfileRoomId = null;
       _syncAnim(_profileAnim, false);
+      routeChanged = true;
     }
 
-    if (_showTimeline && c.selectedRoom == null) {
+    final hasSelectedRoom = c.selectedRoom != null;
+    if (_showTimeline && !hasSelectedRoom) {
       _showTimeline = false;
       _syncAnim(_timelineAnim, false);
+      routeChanged = true;
     }
-    if (mounted) {
+    if (c.sidebarSection == AppSidebarSection.chats &&
+        _activeTab != MobileTab.chats) {
+      _activeTab = MobileTab.chats;
+      routeChanged = true;
+    }
+    if (routeChanged && mounted) {
       setState(() {});
     }
   }
 
   void _syncAnim(AnimationController ctrl, bool open) {
     if (!mounted) return;
-    if (!widget.controller.animationsEnabled) {
+    if (!BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.controller.animationsEnabled,
+    )) {
       ctrl.value = open ? 1.0 : 0.0;
       return;
     }
@@ -152,7 +151,6 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   }
 
   bool get _hasPushedRoute =>
-      widget.controller.showingSavedMessages ||
       (_showTimeline && widget.controller.selectedRoom != null) ||
       _showPeerProfile;
 
@@ -163,8 +161,6 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     final c = widget.controller;
     if (_showPeerProfile) {
       _closePeerProfile();
-    } else if (c.showingSavedMessages) {
-      _closeSavedMessages();
     } else if (_showTimeline && c.selectedRoom != null) {
       _closeTimeline();
     } else if (_activeTab == MobileTab.settings) {
@@ -189,10 +185,23 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     widget.controller.onOpenEncryptionSettings?.call();
   }
 
+  void _openAdminFromSettings() {
+    final c = widget.controller;
+    RoomSummary? adminRoom;
+    for (final r in c.allRooms) {
+      if (r.isAdminRoom) {
+        adminRoom = r;
+        break;
+      }
+    }
+    if (adminRoom == null) return;
+    c.setAdminConsoleMode(true);
+    _openRoomById(adminRoom.id);
+  }
+
   void _openRoomById(String roomId) {
     final c = widget.controller;
     FocusScope.of(context).unfocus();
-    c.setShowingSavedMessages(false);
     unawaited(c.selectRoom(roomId));
     setState(() {
       _activeTab = MobileTab.chats;
@@ -213,21 +222,17 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     _syncAnim(_timelineAnim, false);
   }
 
-  void _openSavedMessages() {
+  Future<void> _openSavedMessages() async {
     FocusScope.of(context).unfocus();
-    widget.controller.setShowingSavedMessages(true);
+    final opened = await widget.controller.openSavedMessages();
+    if (!opened || !mounted) return;
     setState(() {
       _activeTab = MobileTab.chats;
       _showPeerProfile = false;
+      _showTimeline = true;
     });
     _syncAnim(_profileAnim, false);
-    _syncAnim(_savedAnim, true);
-  }
-
-  void _closeSavedMessages() {
-    FocusScope.of(context).unfocus();
-    widget.controller.setShowingSavedMessages(false);
-    _syncAnim(_savedAnim, false);
+    _syncAnim(_timelineAnim, true);
   }
 
   void _openPeerProfile() {
@@ -311,6 +316,7 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
       avatarUrl: avatarUrl,
       role: role,
       presence: c.presenceStore.profileFor(userId),
+      presenceStore: c.presenceStore,
       lastSeenPrivacy: c.presenceStore.lastSeenPrivacy,
       isOwnProfile: isOwn,
       strings: c.strings,
@@ -319,7 +325,6 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
           ? null
           : () async {
               final dmId = await c.matrixService.createDm(userId);
-              c.setShowingSavedMessages(false);
               c.setSidebarSection(AppSidebarSection.chats);
               await c.selectRoom(dmId);
               if (mounted) {
@@ -335,7 +340,6 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
       onVoiceCall: (!isOwn && widget.callController != null)
           ? () async {
               final dmId = await c.matrixService.createDm(userId);
-              c.setShowingSavedMessages(false);
               await c.selectRoom(dmId);
               await widget.callController!.startCall(
                 targetRoomId: dmId,
@@ -347,7 +351,6 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
       onVideoCall: (!isOwn && widget.callController != null)
           ? () async {
               final dmId = await c.matrixService.createDm(userId);
-              c.setShowingSavedMessages(false);
               await c.selectRoom(dmId);
               await widget.callController!.startCall(
                 targetRoomId: dmId,
@@ -381,25 +384,17 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
           textDirection: s.direction,
           child: Padding(
             padding: EdgeInsets.fromLTRB(12, 0, 12, bottomInset + 12),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(24),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? p.surfaceElevated.withValues(alpha: 0.88)
-                        : Colors.white.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(24),
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.14)
-                          : Colors.white.withValues(alpha: 0.85),
-                      width: 0.85,
-                    ),
-                  ),
-                  child: Column(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              decoration: BoxDecoration(
+                color: context.briskColors.elevated,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: context.briskColors.borderSubtle,
+                  width: 1.0,
+                ),
+              ),
+              child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -485,9 +480,7 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                     ],
                   ),
                 ),
-              ),
             ),
-          ),
         );
       },
     );
@@ -495,17 +488,18 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
 
   String _accountInitials() {
     final c = widget.controller;
+    final isRtl = c.strings.isRtl;
     final myName = c.myProfile?.displayName?.trim() ?? '';
     if (myName.isNotEmpty) {
-      return String.fromCharCodes(myName.runes.take(2)).toUpperCase();
+      return BriskAvatarHelper.initialsFor(myName);
     }
-    final local = (c.session?.userId ?? 'ME')
+    final local = (c.session?.userId ?? (isRtl ? 'من' : 'ME'))
         .replaceFirst('@', '')
         .split(':')
         .first
         .trim();
-    if (local.isEmpty) return 'ME';
-    return String.fromCharCodes(local.runes.take(2)).toUpperCase();
+    if (local.isEmpty) return isRtl ? 'م' : 'ME';
+    return BriskAvatarHelper.initialsFor(local);
   }
 
   @override
@@ -514,7 +508,10 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     final s = c.strings;
     final isRtl = s.isRtl;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final animate = c.animationsEnabled;
+    final animate = BriskMotion.isEnabled(
+      context,
+      settingEnabled: c.animationsEnabled,
+    );
     final media = MediaQuery.of(context);
     final keyboardOpen = media.viewInsets.bottom > 16;
     final showTabBar = !_hasPushedRoute && !keyboardOpen;
@@ -537,7 +534,6 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
             body: Builder(
               builder: (context) {
                 final room = c.selectedRoom;
-                final myAvatarUrl = c.myProfile?.avatarUrl;
                 final routeShadow =
                     isRtl ? _kRtlRouteShadow : _kLtrRouteShadow;
 
@@ -577,12 +573,13 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                           child: MediaQuery(
                             data: media.copyWith(
                               padding: media.padding.copyWith(
-                                bottom: media.padding.bottom + 92,
+                                bottom: media.padding.bottom + 64,
                               ),
                             ),
                             child: InlineSettingsWorkspace(
                               controller: c,
                               initialCategory: _settingsInitialCategory,
+                              onOpenAdmin: _openAdminFromSettings,
                               onRegisterBackHandler: (fn) =>
                                   _settingsBackHandler = fn,
                               onClose: () => _selectTab(MobileTab.chats),
@@ -603,12 +600,9 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                       child: AnimatedBuilder(
                         animation: _baseShiftListenable,
                         builder: (context, child) {
-                          final t = (_timelineAnim.value > _savedAnim.value
-                                  ? _timelineAnim.value
-                                  : _savedAnim.value)
-                              .clamp(0.0, 1.0);
+                          final t = _timelineAnim.value.clamp(0.0, 1.0);
                           if (t <= 0.001) return child!;
-                          final curved = MobileCurves.springOut.transform(t);
+                          final curved = BriskCurves.emphasized.transform(t);
                           final shiftFrac = (isRtl ? 1.0 : -1.0) * 0.22 * curved;
                           return Stack(
                             fit: StackFit.expand,
@@ -637,11 +631,11 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                         if (t <= 0.001 || room == null) {
                           return const SizedBox.shrink();
                         }
-                        final curved = MobileCurves.springOut.transform(t);
+                        final curved = BriskCurves.emphasized.transform(t);
                         final pushFrac = (isRtl ? -1.0 : 1.0) * (1.0 - curved);
                         final profileT = _profileAnim.value;
                         final profileCurved =
-                            MobileCurves.springOut.transform(profileT);
+                            BriskCurves.emphasized.transform(profileT);
                         final profileShiftFrac =
                             (isRtl ? 1.0 : -1.0) * 0.22 * profileCurved;
                         final translated = FractionalTranslation(
@@ -675,48 +669,6 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                           : const SizedBox.shrink(),
                     ),
 
-                    // Pushed Saved Messages route.
-                    if (c.showingSavedMessages || !_savedAnim.isDismissed)
-                      AnimatedBuilder(
-                        animation: _savedAnim,
-                        builder: (context, child) {
-                          final t = _savedAnim.value;
-                          if (t <= 0.001) return const SizedBox.shrink();
-                          final curved = MobileCurves.springOut.transform(t);
-                          final pushFrac = (isRtl ? -1.0 : 1.0) * (1.0 - curved);
-                          return FractionalTranslation(
-                            translation: Offset(pushFrac, 0),
-                            child: t < 0.999
-                                ? DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      boxShadow: [routeShadow],
-                                    ),
-                                    child: child,
-                                  )
-                                : child,
-                          );
-                        },
-                        child: RepaintBoundary(
-                          child: MobileEdgeSwipeBack(
-                            isRtl: isRtl,
-                            onBack: _closeSavedMessages,
-                            child: SavedMessagesView(
-                              store: c.savedMessagesStore,
-                              isRtl: isRtl,
-                              wallpaper: c.wallpaper,
-                              fontSize: c.messageFontSize,
-                              bubbleRadius: c.bubbleRadius,
-                              animationsEnabled: animate,
-                              showBackButton: true,
-                              reserveTrafficLightSpace: false,
-                              onMentionTap: _openUserProfileById,
-                              mentionResolver: c.resolveMentionPreview,
-                              onClose: _closeSavedMessages,
-                            ),
-                          ),
-                        ),
-                      ),
-
                     // Pushed Peer Profile route.
                     if (room != null && (_showPeerProfile || !_profileAnim.isDismissed))
                       AnimatedBuilder(
@@ -724,7 +676,7 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                         builder: (context, child) {
                           final t = _profileAnim.value;
                           if (t <= 0.001) return const SizedBox.shrink();
-                          final curved = MobileCurves.springOut.transform(t);
+                          final curved = BriskCurves.emphasized.transform(t);
                           final pushFrac = (isRtl ? -1.0 : 1.0) * (1.0 - curved);
                           return FractionalTranslation(
                             translation: Offset(pushFrac, 0),
@@ -742,52 +694,101 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                           child: MobileEdgeSwipeBack(
                             isRtl: isRtl,
                             onBack: _closePeerProfile,
-                            child: PeerProfileView(
-                              room: room,
-                              members: c.currentMembers,
-                              messages: c.currentMessages,
-                              isMuted: c.isMuted(room.id),
-                              strings: s,
-                              onBack: _closePeerProfile,
-                              onToggleMute: () => c.toggleMute(room.id),
-                              onSearchTap: () {
-                                _closePeerProfile();
-                                if (!c.showInChatSearch) c.toggleInChatSearch();
-                              },
-                              onVoiceCall: widget.callController != null &&
-                                      !room.isAdminRoom &&
-                                      !room.isInvite
-                                  ? () => widget.callController!.startCall(
-                                        targetRoomId: room.id,
-                                        targetPeerName: room.displayName,
-                                        video: false,
-                                      )
-                                  : null,
-                              onVideoCall: widget.callController != null &&
-                                      !room.isAdminRoom &&
-                                      !room.isInvite
-                                  ? () => widget.callController!.startCall(
-                                        targetRoomId: room.id,
-                                        targetPeerName: room.displayName,
-                                        video: true,
-                                      )
-                                  : null,
-                              mediaLoader: c.getMediaBytes,
-                              avatarLoader: c.getAvatarBytes,
-                              encryptionStatus: c.encryptionStatus,
-                              peerPresence: room.isDirect
-                                  ? (() {
-                                      final peerId = c.directPeerUserId(room);
-                                      return peerId != null
-                                          ? c.presenceStore.profileFor(peerId)
-                                          : null;
-                                    })()
-                                  : null,
-                              memberPresences: c.presenceStore.profiles,
-                              lastSeenPrivacy: c.presenceStore.lastSeenPrivacy,
-                              reserveTrafficLightSpace: false,
-                              onMemberTap: _openUserProfileById,
-                            ),
+                            child: c.isSavedMessagesRoom(room.id)
+                                ? SavedMessagesPanel(
+                                    room: room,
+                                    messages: c.currentMessages,
+                                    tagOverrides: c.savedTagsOverrides,
+                                    activeTagFilter: c.activeSavedTagFilter,
+                                    strings: s,
+                                    onBack: _closePeerProfile,
+                                    onSearchTap: () {
+                                      _closePeerProfile();
+                                      if (!c.showInChatSearch) {
+                                        c.toggleInChatSearch();
+                                      }
+                                    },
+                                    onJumpToEvent: (eventId) {
+                                      _closePeerProfile();
+                                      c.requestJumpToEvent(eventId);
+                                    },
+                                    onFilterByTag: (tag) {
+                                      _closePeerProfile();
+                                      c.setSavedTagFilter(tag);
+                                    },
+                                    onClearTagFilter: c.clearSavedTagFilter,
+                                    onUnpinMessage: (msg) =>
+                                        c.togglePin(room, msg),
+                                    onEditTags: (msg) async {
+                                      final updated =
+                                          await showSavedTagsEditorDialog(
+                                        context,
+                                        initialTags:
+                                            c.tagsForSavedMessage(msg),
+                                        suggestions: c.allSavedTags,
+                                        isRtl: s.isRtl,
+                                        previewText: msg.body,
+                                      );
+                                      if (updated != null) {
+                                        await c.updateSavedMessageTags(
+                                          msg.id,
+                                          updated,
+                                        );
+                                      }
+                                    },
+                                    mediaLoader: c.getMediaBytes,
+                                  )
+                                : PeerProfileView(
+                                    room: room,
+                                    members: c.currentMembers,
+                                    messages: c.currentMessages,
+                                    isMuted: c.isMuted(room.id),
+                                    strings: s,
+                                    onBack: _closePeerProfile,
+                                    onToggleMute: () => c.toggleMute(room.id),
+                                    onSearchTap: () {
+                                      _closePeerProfile();
+                                      if (!c.showInChatSearch) {
+                                        c.toggleInChatSearch();
+                                      }
+                                    },
+                                    onVoiceCall: widget.callController != null &&
+                                            !room.isAdminRoom &&
+                                            !room.isInvite
+                                        ? () => widget.callController!.startCall(
+                                              targetRoomId: room.id,
+                                              targetPeerName: room.displayName,
+                                              video: false,
+                                            )
+                                        : null,
+                                    onVideoCall: widget.callController != null &&
+                                            !room.isAdminRoom &&
+                                            !room.isInvite
+                                        ? () => widget.callController!.startCall(
+                                              targetRoomId: room.id,
+                                              targetPeerName: room.displayName,
+                                              video: true,
+                                            )
+                                        : null,
+                                    mediaLoader: c.getMediaBytes,
+                                    avatarLoader: c.getAvatarBytes,
+                                    encryptionStatus: c.encryptionStatus,
+                                    peerPresence: room.isDirect
+                                        ? (() {
+                                            final peerId =
+                                                c.directPeerUserId(room);
+                                            return peerId != null
+                                                ? c.presenceStore
+                                                    .profileFor(peerId)
+                                                : null;
+                                          })()
+                                        : null,
+                                    memberPresences: c.presenceStore.profiles,
+                                    lastSeenPrivacy:
+                                        c.presenceStore.lastSeenPrivacy,
+                                    reserveTrafficLightSpace: false,
+                                    onMemberTap: _openUserProfileById,
+                                  ),
                           ),
                         ),
                       ),
@@ -806,16 +807,22 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                           offset: showTabBar ? Offset.zero : const Offset(0, 1.8),
                           child: TickerMode(
                             enabled: showTabBar,
-                            child: MobileGlassTabBar(
-                              activeTab: _activeTab,
-                              onSelect: _selectTab,
-                              unreadChats: c.totalUnreadCount,
-                              missedCalls: 0,
-                              accountInitials: _accountInitials(),
-                              accountAvatarBytes: c.cachedAvatarBytes(myAvatarUrl),
-                              onAccountLongPress: _showAccountSwitcherSheet,
-                              isRtl: isRtl,
-                              animationsEnabled: animate,
+                            child: ListenableBuilder(
+                              listenable: c.roomsNotifier,
+                              builder: (context, _) {
+                                final avatarUrl = c.myProfile?.avatarUrl;
+                                return MobileGlassTabBar(
+                                  activeTab: _activeTab,
+                                  onSelect: _selectTab,
+                                  unreadChats: c.totalUnreadCount,
+                                  missedCalls: 0,
+                                  accountInitials: _accountInitials(),
+                                  accountAvatarBytes: c.cachedAvatarBytes(avatarUrl),
+                                  onAccountLongPress: _showAccountSwitcherSheet,
+                                  isRtl: isRtl,
+                                  animationsEnabled: animate,
+                                );
+                              },
                             ),
                           ),
                         ),
@@ -857,12 +864,13 @@ class _AccountSheetRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final cleanLocal = userId.replaceFirst('@', '').split(':').first;
     final title = (displayName != null && displayName!.trim().isNotEmpty)
         ? displayName!.trim()
         : cleanLocal;
-    final initials = String.fromCharCodes(title.runes.take(2)).toUpperCase();
+    final initials = BriskAvatarHelper.initialsFor(title);
+    final tone = BriskAvatarHelper.toneFor(userId, c);
 
     return MobileScaleTap(
       onTap: onTap,
@@ -870,8 +878,9 @@ class _AccountSheetRow extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: 2),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         decoration: BoxDecoration(
-          color: active ? p.accent.withValues(alpha: 0.14) : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
+          color: active ? c.surfaceSelected : Colors.transparent,
+          borderRadius: BriskRadius.md,
+          border: active ? Border.all(color: c.borderSelected) : null,
         ),
         child: Row(
           children: [
@@ -879,8 +888,8 @@ class _AccountSheetRow extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 BriskAvatar(
-                  initials: initials.isEmpty ? '?' : initials,
-                  color: active ? p.accent : const Color(0xFF5A728A),
+                  initials: initials,
+                  color: tone,
                   size: 40,
                   fontSize: 13.5,
                   imageBytes: controller.cachedAvatarBytes(avatarUrl),
@@ -890,19 +899,19 @@ class _AccountSheetRow extends StatelessWidget {
                       : null,
                 ),
                 if (active)
-                  Positioned(
-                    right: -1,
+                  PositionedDirectional(
+                    end: -1,
                     bottom: -1,
                     child: Container(
                       width: 15,
                       height: 15,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF2EA67D),
+                        color: c.statusOnline,
                         shape: BoxShape.circle,
-                        border: Border.all(color: p.sidebarBg, width: 2),
+                        border: Border.all(color: c.elevated, width: 2),
                       ),
                       child: const Icon(
-                        Icons.check_rounded,
+                        LucideIcons.check,
                         size: 9,
                         color: Colors.white,
                       ),
@@ -920,10 +929,10 @@ class _AccountSheetRow extends StatelessWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                      color: textColor,
+                    style: BriskType.body(
+                      isPersian: controller.strings.isRtl,
+                      color: c.textPrimary,
+                      weight: active ? FontWeight.w600 : FontWeight.w500,
                     ),
                   ),
                   Directionality(
@@ -932,7 +941,7 @@ class _AccountSheetRow extends StatelessWidget {
                       userId,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: p.mutedText),
+                      style: BriskType.caption(color: c.textMuted),
                     ),
                   ),
                 ],

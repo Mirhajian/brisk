@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/theme.dart';
 import '../services/group_call_layout.dart';
+import 'design/design_system.dart';
 
 /// Full interactive group-call stage supporting:
 /// - Grid & Speaker layouts
@@ -92,7 +94,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF17212B),
+        backgroundColor: const Color(0xFF161B22),
         title: const Text(
           'Remove participant?',
           style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
@@ -124,7 +126,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
   Widget build(BuildContext context) {
     final p = context.palette;
     return Material(
-      color: const Color(0xFF0A1018),
+      color: const Color(0xFF0D1117),
       child: SafeArea(
         child: ListenableBuilder(
           listenable: widget.layoutController,
@@ -136,7 +138,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
                 Container(
                   height: 54,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                  color: const Color(0xFF131C26),
+                  color: const Color(0xFF161B22),
                   child: Row(
                     children: [
                       const Icon(Icons.groups_rounded, color: Colors.white, size: 20),
@@ -317,15 +319,21 @@ class _GroupCallStageState extends State<GroupCallStage> {
   Widget _buildGridLayout(GroupCallLayoutController ctrl, BoxConstraints box) {
     final ordered = ctrl.orderedTiles;
     final baseTileWidth = (280.0 * ctrl.tileScale).clamp(170.0, 520.0);
-    final cols = (box.maxWidth / baseTileWidth).floor().clamp(1, 5);
+    final rawCols = (box.maxWidth / baseTileWidth).floor().clamp(1, 5);
+    final cols = ordered.length <= 4 && rawCols > 2 && box.maxHeight > 360
+        ? (ordered.length <= 2 ? ordered.length.clamp(1, 2) : 2)
+        : rawCols;
     final tileW = (box.maxWidth - (cols - 1) * 12) / cols;
+    final rows = (ordered.length / cols).ceil().clamp(1, 6);
+    final idealH = ((box.maxHeight - (rows - 1) * 12) / rows).clamp(160.0, 420.0);
+    final aspect = (tileW / idealH).clamp(1.25, 1.9);
 
     return GridView.builder(
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: cols,
         mainAxisSpacing: 12,
         crossAxisSpacing: 12,
-        childAspectRatio: 16 / 10,
+        childAspectRatio: aspect,
       ),
       itemCount: ordered.length,
       itemBuilder: (_, i) => _buildDraggableTile(
@@ -431,7 +439,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
-              border: highlighted ? Border.all(color: context.palette.accent, width: 2.5) : null,
+              border: highlighted ? Border.all(color: context.briskColors.glacierAccent, width: 2.0) : null,
             ),
             child: _buildTile(tile: tile, widthPx: widthPx, isMaximized: false, ctrl: ctrl),
           ),
@@ -471,8 +479,8 @@ class _GroupCallStageState extends State<GroupCallStage> {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: tile.isSpeaking
-                ? const Color(0xFF3CCB7F)
-                : (pinned ? context.palette.accent : Colors.white12),
+                ? context.briskColors.glacierAccent
+                : (pinned ? context.briskColors.brandPrimary : Colors.white12),
             width: tile.isSpeaking || pinned ? 2 : 1,
           ),
         ),
@@ -496,9 +504,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
                           radius: isMaximized ? 44 : 28,
                           backgroundColor: Colors.white12,
                           child: Text(
-                            tile.displayName.isEmpty
-                                ? '?'
-                                : String.fromCharCode(tile.displayName.runes.first).toUpperCase(),
+                            BriskAvatarHelper.initialsFor(tile.displayName),
                             style: TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.w700,
@@ -540,7 +546,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
                         backgroundColor: tile.isMuted ? const Color(0xE6DC2626) : Colors.black45,
                       ),
                       icon: Icon(
-                        tile.isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                        tile.isMuted ? LucideIcons.micOff : LucideIcons.mic,
                         color: Colors.white,
                         size: 14,
                       ),
@@ -648,7 +654,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
     return Container(
       width: 312,
       decoration: const BoxDecoration(
-        color: Color(0xFF131C26),
+        color: Color(0xFF161B22),
         border: Border(left: BorderSide(color: Colors.white12)),
       ),
       child: Column(
@@ -853,12 +859,12 @@ class _GroupCallStageState extends State<GroupCallStage> {
           children: [
             CircleAvatar(
               radius: 13,
-              backgroundColor: tile.isSpeaking ? const Color(0xFF3CCB7F) : Colors.white12,
+              backgroundColor: tile.isSpeaking
+                  ? context.briskColors.glacierAccent
+                  : Colors.white12,
               child: Text(
-                tile.displayName.isEmpty
-                    ? '?'
-                    : String.fromCharCode(tile.displayName.runes.first).toUpperCase(),
-                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
+                BriskAvatarHelper.initialsFor(tile.displayName),
+                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
               ),
             ),
             const SizedBox(width: 8),

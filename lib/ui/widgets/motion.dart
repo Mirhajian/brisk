@@ -1,18 +1,19 @@
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
-import '../../core/theme.dart';
+import '../design/design_system.dart';
 import 'brisk_icons.dart';
 
 /// Shared motion durations for Brisk.
 abstract final class BriskDurations {
   static const Duration fast = Duration(milliseconds: 120);
+  static const Duration switchRoom = Duration(milliseconds: 150);
+  static const Duration arrival = Duration(milliseconds: 160);
+  static const Duration reaction = Duration(milliseconds: 140);
   static const Duration normal = Duration(milliseconds: 200);
   static const Duration panel = Duration(milliseconds: 240);
   static const Duration spring = Duration(milliseconds: 280);
+  static const Duration jump = Duration(milliseconds: 650);
 }
 
 /// Shared motion curves for Brisk.
@@ -20,6 +21,18 @@ abstract final class BriskCurves {
   static const Curve easeOut = Curves.easeOutCubic;
   static const Curve snappy = Curves.easeOutQuart;
   static const Curve spring = Curves.easeOutBack;
+  static const Curve emphasized = Cubic(0.2, 0.0, 0.0, 1.0);
+}
+
+/// Unified motion gating helpers for Brisk.
+abstract final class BriskMotion {
+  /// Returns `true` only when system reduced-motion is off AND
+  /// [settingEnabled] is `true`.
+  static bool isEnabled(
+    BuildContext context, {
+    bool settingEnabled = true,
+  }) =>
+      settingEnabled && !MediaQuery.disableAnimationsOf(context);
 }
 
 /// Subtle slide-up and fade-in entrance for timeline message bubbles.
@@ -40,16 +53,16 @@ class BubbleEntrance extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) return child;
+    if (!BriskMotion.isEnabled(context, settingEnabled: enabled)) return child;
 
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 180),
+      duration: BriskDurations.arrival,
       curve: BriskCurves.easeOut,
       child: child,
       builder: (context, t, builtChild) {
         final dx = (isOwn ? 2.0 : -2.0) * (1.0 - t);
-        final dy = 8.0 * (1.0 - t);
+        final dy = 10.0 * (1.0 - t);
         return Transform.translate(
           offset: Offset(dx, dy),
           child: Opacity(
@@ -62,9 +75,10 @@ class BubbleEntrance extends StatelessWidget {
   }
 }
 
-/// Smooth scale bounce (`0.72 -> 1.0`) when a reaction pill appears or updates.
+/// Crisp scale settle (`0.88 -> 1.0`) when a static-glyph reaction pill
+/// appears or updates.
 ///
-/// Change [trigger] (or the widget's key) to replay the pop on count updates.
+/// Change [trigger] (or the widget's key) to replay the settle on count updates.
 class ReactionPop extends StatelessWidget {
   const ReactionPop({
     super.key,
@@ -79,13 +93,13 @@ class ReactionPop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) return child;
+    if (!BriskMotion.isEnabled(context, settingEnabled: enabled)) return child;
 
     return TweenAnimationBuilder<double>(
       key: trigger == null ? null : ValueKey(trigger),
-      tween: Tween<double>(begin: 0.72, end: 1.0),
-      duration: BriskDurations.spring,
-      curve: BriskCurves.spring,
+      tween: Tween<double>(begin: 0.88, end: 1.0),
+      duration: BriskDurations.reaction,
+      curve: BriskCurves.easeOut,
       child: child,
       builder: (context, scale, builtChild) => Transform.scale(
         scale: scale,
@@ -128,8 +142,12 @@ class _PressScaleState extends State<PressScale> {
 
   @override
   Widget build(BuildContext context) {
-    final active = widget.enabled && _pressed;
-    final duration = !widget.enabled
+    final motionEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.enabled,
+    );
+    final active = motionEnabled && _pressed;
+    final duration = !motionEnabled
         ? Duration.zero
         : (_pressed ? const Duration(milliseconds: 90) : BriskDurations.fast);
 
@@ -198,7 +216,11 @@ class ScrollToBottomFab extends StatelessWidget {
     final fg = iconColor ??
         (isDark ? const Color(0xFFDCE6F0) : const Color(0xFF3E4C59));
     final border = borderColor ?? theme.dividerColor;
-    final duration = enabled ? BriskDurations.normal : Duration.zero;
+    final motionEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: enabled,
+    );
+    final duration = motionEnabled ? BriskDurations.normal : Duration.zero;
     final curve = visible ? BriskCurves.spring : BriskCurves.easeOut;
 
     return IgnorePointer(
@@ -213,7 +235,7 @@ class ScrollToBottomFab extends StatelessWidget {
           curve: curve,
           child: AnimatedOpacity(
             opacity: visible ? 1.0 : 0.0,
-            duration: enabled ? BriskDurations.fast : Duration.zero,
+            duration: motionEnabled ? BriskDurations.fast : Duration.zero,
             curve: BriskCurves.easeOut,
             child: Semantics(
               button: true,
@@ -223,7 +245,7 @@ class ScrollToBottomFab extends StatelessWidget {
                 alignment: Alignment.center,
                 children: [
                   PressScale(
-                    enabled: enabled,
+                    enabled: motionEnabled,
                     onTap: onTap,
                     child: Container(
                       width: size,
@@ -257,7 +279,7 @@ class ScrollToBottomFab extends StatelessWidget {
                     child: BriskUnreadBadge(
                       count: unreadCount,
                       color: badgeColor,
-                      animate: enabled,
+                      animate: motionEnabled,
                     ),
                   ),
                 ],
@@ -317,7 +339,11 @@ class SmoothWidthPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) {
+    final motionEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: enabled,
+    );
+    if (!motionEnabled) {
       if (!isOpen) return const SizedBox.shrink();
       return SizedBox(width: targetWidth, child: child);
     }
@@ -325,7 +351,7 @@ class SmoothWidthPanel extends StatelessWidget {
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(end: isOpen ? 1.0 : 0.0),
       duration: BriskDurations.panel,
-      curve: BriskCurves.snappy,
+      curve: BriskCurves.emphasized,
       child: child,
       builder: (context, t, builtChild) {
         final width = targetWidth * t;
@@ -357,23 +383,25 @@ class SmoothWidthPanel extends StatelessWidget {
   }
 }
 
-/// Reusable frosted liquid-glass surface with optional backdrop blur,
-/// translucent dark/light-aware tint, subtle top sheen, and specular hairline
-/// border.
+/// Solid elevated surface (`DESIGN.md` Phase 2C).
+///
+/// Historically rendered a frosted `BackdropFilter` blur; now intentionally
+/// renders a crisp, zero-blur, zero-glow tonal surface so popovers, dialogs,
+/// and cards stay fast on low-end Android and match approved Brisk chrome.
 class BriskGlassSurface extends StatelessWidget {
   const BriskGlassSurface({
     super.key,
     required this.child,
     this.borderRadius = const BorderRadius.all(Radius.circular(16)),
-    this.blurSigma = 22.0,
+    this.blurSigma = 0.0,
     this.tint,
     this.opacity,
     this.borderColor,
-    this.borderWidth = 0.9,
+    this.borderWidth = 1.0,
     this.padding,
     this.shadows,
-    this.showSpecularHighlight = true,
-    this.enableBlur = true,
+    this.showSpecularHighlight = false,
+    this.enableBlur = false,
   });
 
   final Widget child;
@@ -390,183 +418,32 @@ class BriskGlassSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final palette = theme.extension<BriskPalette>();
+    final c = context.briskColors;
     final resolvedRadius = borderRadius.resolve(Directionality.of(context));
+    final surfaceColor = tint ?? c.elevated;
+    final rimColor = borderColor ?? c.borderSubtle;
+    final effectiveShadows = shadows ?? const <BoxShadow>[];
 
-    final baseSurface = tint ??
-        (isDark
-            ? Color.alphaBlend(
-                Colors.white.withValues(alpha: 0.04),
-                palette?.surfaceElevated ?? theme.colorScheme.surface,
-              )
-            : const Color(0xFFFFFFFF));
-    final effOpacity = (opacity ?? (isDark ? 0.78 : 0.84)).clamp(0.0, 1.0);
-    final topColor = showSpecularHighlight
-        ? Color.alphaBlend(
-            Colors.white.withValues(alpha: isDark ? 0.11 : 0.65),
-            baseSurface,
-          ).withValues(alpha: (effOpacity + (isDark ? 0.02 : 0.05)).clamp(0.0, 1.0))
-        : baseSurface.withValues(alpha: effOpacity);
-    final bottomColor = showSpecularHighlight
-        ? Color.alphaBlend(
-            (isDark ? Colors.black : const Color(0xFFDBE5F0))
-                .withValues(alpha: isDark ? 0.12 : 0.22),
-            baseSurface,
-          ).withValues(alpha: (effOpacity + (isDark ? 0.08 : 0.0)).clamp(0.0, 1.0))
-        : baseSurface.withValues(alpha: effOpacity);
+    Widget content =
+        padding != null ? Padding(padding: padding!, child: child) : child;
 
-    final effectiveShadows = shadows ??
-        [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.44 : 0.13),
-            blurRadius: 28,
-            spreadRadius: -2,
-            offset: const Offset(0, 14),
-          ),
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.05),
-            blurRadius: 8,
-            offset: const Offset(0, 3),
-          ),
-        ];
-
-    Widget content = padding != null ? Padding(padding: padding!, child: child) : child;
-
-    content = DecoratedBox(
+    content = Container(
       decoration: BoxDecoration(
+        color: surfaceColor,
         borderRadius: resolvedRadius,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [topColor, bottomColor],
-        ),
+        border: borderWidth > 0
+            ? Border.all(color: rimColor, width: borderWidth)
+            : null,
+        boxShadow: effectiveShadows.isNotEmpty ? effectiveShadows : null,
       ),
-      child: content,
+      child: ClipRRect(
+        borderRadius: resolvedRadius,
+        child: content,
+      ),
     );
-
-    if (showSpecularHighlight || borderColor != null) {
-      content = CustomPaint(
-        foregroundPainter: _SpecularGlassBorderPainter(
-          borderRadius: resolvedRadius,
-          isDark: isDark,
-          strokeWidth: borderWidth,
-          explicitColor: borderColor,
-          showSpecular: showSpecularHighlight,
-        ),
-        child: content,
-      );
-    }
-
-    if (enableBlur && blurSigma > 0) {
-      content = BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-        child: content,
-      );
-    }
-
-    content = ClipRRect(
-      borderRadius: resolvedRadius,
-      child: content,
-    );
-
-    if (effectiveShadows.isNotEmpty) {
-      content = DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: resolvedRadius,
-          boxShadow: effectiveShadows,
-        ),
-        child: content,
-      );
-    }
 
     return content;
   }
-}
-
-class _SpecularGlassBorderPainter extends CustomPainter {
-  const _SpecularGlassBorderPainter({
-    required this.borderRadius,
-    required this.isDark,
-    required this.strokeWidth,
-    required this.explicitColor,
-    required this.showSpecular,
-  });
-
-  final BorderRadius borderRadius;
-  final bool isDark;
-  final double strokeWidth;
-  final Color? explicitColor;
-  final bool showSpecular;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.isEmpty || strokeWidth <= 0) return;
-    final rect = Offset.zero & size;
-    final rrect = borderRadius.toRRect(rect).deflate(strokeWidth * 0.5);
-
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth;
-
-    if (explicitColor != null && !showSpecular) {
-      paint.color = explicitColor!;
-      canvas.drawRRect(rrect, paint);
-      return;
-    }
-
-    final topHighlight = explicitColor != null
-        ? Color.lerp(explicitColor!, Colors.white, isDark ? 0.25 : 0.6)!
-        : Colors.white.withValues(alpha: isDark ? 0.24 : 0.92);
-    final midColor = explicitColor ??
-        (isDark
-            ? Colors.white.withValues(alpha: 0.08)
-            : Colors.black.withValues(alpha: 0.07));
-    final bottomEdge = explicitColor != null
-        ? explicitColor!.withValues(alpha: (explicitColor!.a * 0.72).clamp(0.0, 1.0))
-        : (isDark
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.black.withValues(alpha: 0.11));
-
-    paint.shader = LinearGradient(
-      begin: Alignment.topLeft,
-      end: Alignment.bottomRight,
-      stops: const [0.0, 0.48, 1.0],
-      colors: [topHighlight, midColor, bottomEdge],
-    ).createShader(rect);
-
-    canvas.drawRRect(rrect, paint);
-
-    if (showSpecular) {
-      final inset = strokeWidth * 1.5;
-      final topLineY = inset;
-      final left = math.max(borderRadius.topLeft.x * 0.65, inset + 4);
-      final right = size.width - math.max(borderRadius.topRight.x * 0.65, inset + 4);
-      if (right > left + 6) {
-        final sheenPaint = Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.8
-          ..strokeCap = StrokeCap.round
-          ..shader = LinearGradient(
-            colors: [
-              Colors.white.withValues(alpha: 0.0),
-              Colors.white.withValues(alpha: isDark ? 0.22 : 0.65),
-              Colors.white.withValues(alpha: 0.0),
-            ],
-          ).createShader(Rect.fromLTRB(left, topLineY, right, topLineY + 1));
-        canvas.drawLine(Offset(left, topLineY), Offset(right, topLineY), sheenPaint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_SpecularGlassBorderPainter oldDelegate) =>
-      oldDelegate.borderRadius != borderRadius ||
-      oldDelegate.isDark != isDark ||
-      oldDelegate.strokeWidth != strokeWidth ||
-      oldDelegate.explicitColor != explicitColor ||
-      oldDelegate.showSpecular != showSpecular;
 }
 
 /// Calm expanding breathing halo for live calls, active indicators, or ringing
@@ -881,6 +758,174 @@ class _BriskSpringAppearState extends State<BriskSpringAppear>
 
         return result;
       },
+    );
+  }
+}
+
+/// Single calm tonal accent pulse (`650ms`: in `120ms`, hold `180ms`, out
+/// `350ms`) used when jumping to a message from a pin banner, tag, reply quote,
+/// or search result.
+///
+/// Zero blur, zero glow, zero `saveLayer`. Under reduced motion, renders a
+/// static subtle accent border while [highlighted] is `true`.
+class BriskJumpHighlight extends StatefulWidget {
+  const BriskJumpHighlight({
+    super.key,
+    required this.child,
+    required this.highlighted,
+    this.enabled = true,
+    this.pulseKey,
+    this.color,
+    this.borderColor,
+    this.borderRadius = BriskRadius.md,
+  });
+
+  final Widget child;
+  final bool highlighted;
+  final bool enabled;
+  final Object? pulseKey;
+  final Color? color;
+  final Color? borderColor;
+  final BorderRadiusGeometry borderRadius;
+
+  @override
+  State<BriskJumpHighlight> createState() => _BriskJumpHighlightState();
+}
+
+class _BriskJumpHighlightState extends State<BriskJumpHighlight>
+    with SingleTickerProviderStateMixin {
+  static const double _inEnd = 120.0 / 650.0;
+  static const double _holdEnd = 300.0 / 650.0;
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: BriskDurations.jump,
+  );
+  bool _motionEnabled = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.enabled,
+    );
+    final changed = nextEnabled != _motionEnabled;
+    _motionEnabled = nextEnabled;
+    if (!_motionEnabled) {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.0;
+    } else if (changed && widget.highlighted) {
+      _controller.forward(from: 0.0);
+    } else if (widget.highlighted &&
+        _controller.status == AnimationStatus.dismissed) {
+      _controller.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant BriskJumpHighlight oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.enabled,
+    );
+    _motionEnabled = nextEnabled;
+    if (!nextEnabled) {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.0;
+      return;
+    }
+    final shouldTrigger = (widget.highlighted && !oldWidget.highlighted) ||
+        (widget.highlighted && widget.pulseKey != oldWidget.pulseKey);
+    if (shouldTrigger) {
+      _controller.forward(from: 0.0);
+    } else if (!widget.highlighted && _controller.isAnimating) {
+      _controller.stop();
+      _controller.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  double _opacityFor(double t) {
+    if (t <= 0.0 || t >= 1.0) return 0.0;
+    if (t < _inEnd) {
+      return Curves.easeOutCubic.transform(t / _inEnd);
+    }
+    if (t < _holdEnd) {
+      return 1.0;
+    }
+    final outProgress = (t - _holdEnd) / (1.0 - _holdEnd);
+    return 1.0 - Curves.easeOutCubic.transform(outProgress);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final motionEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.enabled,
+    );
+    final fillColor = widget.color ?? c.brandSubtle;
+    final strokeColor =
+        widget.borderColor ?? c.brandPrimary.withValues(alpha: 0.55);
+
+    if (!motionEnabled) {
+      if (!widget.highlighted) return widget.child;
+      return Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: widget.borderRadius,
+                  border: Border.all(color: strokeColor, width: 1.5),
+                ),
+              ),
+            ),
+          ),
+          widget.child,
+        ],
+      );
+    }
+
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: AnimatedBuilder(
+              animation: _controller,
+              builder: (context, overlay) {
+                final alpha = _opacityFor(_controller.value);
+                if (alpha <= 0.001) return const SizedBox.shrink();
+                return Opacity(opacity: alpha, child: overlay);
+              },
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: fillColor,
+                  borderRadius: widget.borderRadius,
+                  border: Border.all(
+                    color: strokeColor.withValues(alpha: strokeColor.a * 0.65),
+                    width: 1.0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        widget.child,
+      ],
     );
   }
 }

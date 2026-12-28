@@ -52,6 +52,9 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
         final args = call.arguments as Map?;
         final focused = args?['focused'] as bool?;
         if (focused != null) {
+          if (focused) {
+            widget.controller.appLockService.checkAutoLock();
+          }
           widget.controller.setWindowFocused(focused);
         }
       case 'openNotification':
@@ -101,6 +104,9 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final focused = state == AppLifecycleState.resumed;
+    if (focused) {
+      widget.controller.appLockService.checkAutoLock();
+    }
     widget.controller.setWindowFocused(focused);
   }
 
@@ -108,7 +114,7 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     return ListenableBuilder(
-      listenable: Listenable.merge([controller, controller.appLockService]),
+      listenable: Listenable.merge([controller.themeNotifier, controller.appLockService]),
       builder: (_, _) {
         final preset = controller.themePreset;
         final lightPreset = preset.brightness == Brightness.light
@@ -126,6 +132,7 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
           darkTheme: BriskTheme.build(Brightness.dark, controller.accent, preset: darkPreset),
           themeMode: preset.brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
           home: BriskLaunchLogoOverlay(
+            isReady: controller.authPhase != AuthPhase.checking,
             enabled: controller.animationsEnabled,
             child: Listener(
               behavior: HitTestBehavior.translucent,
@@ -140,6 +147,7 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
                         service: controller.appLockService,
                         language: controller.language,
                         animationsEnabled: controller.animationsEnabled,
+                        pendingUnsentCount: controller.countPendingUnsentSends,
                         onUnlocked: () => controller.markSelectedRoomReadIfVisible(),
                         onLogout: () async {
                           await controller.appLockService.removePasscode();
@@ -152,9 +160,12 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
                             controller: controller,
                             callController: widget.callController,
                           )
-                        : LoginScreen(
+                        : ListenableBuilder(
                             key: const ValueKey('login-screen'),
-                            controller: controller,
+                            listenable: controller,
+                            builder: (_, _) => LoginScreen(
+                              controller: controller,
+                            ),
                           ),
               ),
             ),

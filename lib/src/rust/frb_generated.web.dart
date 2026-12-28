@@ -7,6 +7,7 @@
 // ignore_for_file: argument_type_not_assignable
 
 import 'api/matrix_api.dart';
+import 'api/sdk_timeline.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -36,6 +37,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  double dco_decode_box_autoadd_f_64(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
@@ -45,10 +49,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UserPresenceDto dco_decode_box_autoadd_user_presence_dto(dynamic raw);
 
   @protected
+  CacheUsageDto dco_decode_cache_usage_dto(dynamic raw);
+
+  @protected
   ChatMessageDto dco_decode_chat_message_dto(dynamic raw);
 
   @protected
   EncryptionStatusDto dco_decode_encryption_status_dto(dynamic raw);
+
+  @protected
+  double dco_decode_f_64(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
@@ -60,16 +70,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatMessageDto> dco_decode_list_chat_message_dto(dynamic raw);
 
   @protected
+  List<PendingSendDto> dco_decode_list_pending_send_dto(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
   List<ReactionCountDto> dco_decode_list_reaction_count_dto(dynamic raw);
 
   @protected
+  List<RoomCacheUsageDto> dco_decode_list_room_cache_usage_dto(dynamic raw);
+
+  @protected
   List<RoomMemberDto> dco_decode_list_room_member_dto(dynamic raw);
 
   @protected
   List<RoomSummaryDto> dco_decode_list_room_summary_dto(dynamic raw);
+
+  @protected
+  List<SavedMessageTagsDto> dco_decode_list_saved_message_tags_dto(dynamic raw);
 
   @protected
   List<UserDirectoryEntryDto> dco_decode_list_user_directory_entry_dto(
@@ -86,19 +105,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
+
+  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
   UserPresenceDto? dco_decode_opt_box_autoadd_user_presence_dto(dynamic raw);
 
   @protected
+  PendingSendDto dco_decode_pending_send_dto(dynamic raw);
+
+  @protected
   ReactionCountDto dco_decode_reaction_count_dto(dynamic raw);
+
+  @protected
+  RoomCacheUsageDto dco_decode_room_cache_usage_dto(dynamic raw);
 
   @protected
   RoomMemberDto dco_decode_room_member_dto(dynamic raw);
 
   @protected
   RoomSummaryDto dco_decode_room_summary_dto(dynamic raw);
+
+  @protected
+  SavedMessageTagsDto dco_decode_saved_message_tags_dto(dynamic raw);
 
   @protected
   SessionDto dco_decode_session_dto(dynamic raw);
@@ -142,6 +173,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -153,12 +187,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CacheUsageDto sse_decode_cache_usage_dto(SseDeserializer deserializer);
+
+  @protected
   ChatMessageDto sse_decode_chat_message_dto(SseDeserializer deserializer);
 
   @protected
   EncryptionStatusDto sse_decode_encryption_status_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
@@ -172,10 +212,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PendingSendDto> sse_decode_list_pending_send_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
   List<ReactionCountDto> sse_decode_list_reaction_count_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<RoomCacheUsageDto> sse_decode_list_room_cache_usage_dto(
     SseDeserializer deserializer,
   );
 
@@ -186,6 +236,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<RoomSummaryDto> sse_decode_list_room_summary_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SavedMessageTagsDto> sse_decode_list_saved_message_tags_dto(
     SseDeserializer deserializer,
   );
 
@@ -206,6 +261,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -214,13 +272,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PendingSendDto sse_decode_pending_send_dto(SseDeserializer deserializer);
+
+  @protected
   ReactionCountDto sse_decode_reaction_count_dto(SseDeserializer deserializer);
+
+  @protected
+  RoomCacheUsageDto sse_decode_room_cache_usage_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RoomMemberDto sse_decode_room_member_dto(SseDeserializer deserializer);
 
   @protected
   RoomSummaryDto sse_decode_room_summary_dto(SseDeserializer deserializer);
+
+  @protected
+  SavedMessageTagsDto sse_decode_saved_message_tags_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SessionDto sse_decode_session_dto(SseDeserializer deserializer);
@@ -273,6 +344,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -291,6 +365,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_cache_usage_dto(CacheUsageDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_chat_message_dto(
     ChatMessageDto self,
     SseSerializer serializer,
@@ -303,6 +380,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
@@ -311,6 +391,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_chat_message_dto(
     List<ChatMessageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_pending_send_dto(
+    List<PendingSendDto> self,
     SseSerializer serializer,
   );
 
@@ -327,6 +413,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_room_cache_usage_dto(
+    List<RoomCacheUsageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_room_member_dto(
     List<RoomMemberDto> self,
     SseSerializer serializer,
@@ -335,6 +427,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_room_summary_dto(
     List<RoomSummaryDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_saved_message_tags_dto(
+    List<SavedMessageTagsDto> self,
     SseSerializer serializer,
   );
 
@@ -357,6 +455,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
     SseSerializer serializer,
@@ -369,8 +470,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_pending_send_dto(
+    PendingSendDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_reaction_count_dto(
     ReactionCountDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_room_cache_usage_dto(
+    RoomCacheUsageDto self,
     SseSerializer serializer,
   );
 
@@ -380,6 +493,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_room_summary_dto(
     RoomSummaryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_saved_message_tags_dto(
+    SavedMessageTagsDto self,
     SseSerializer serializer,
   );
 

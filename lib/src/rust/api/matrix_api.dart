@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_client`, `build_http_client`, `extract_msg_fields`, `format_preview_from_msgtype`, `is_not_found_error`, `is_unsupported_or_forbidden_error`, `normalize_user_id`, `resolve_last_preview`, `summarize_room`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `build_client`, `build_http_client`, `is_not_found_error`, `is_unsupported_or_forbidden_error`, `normalize_user_id`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<SessionDto> loginPassword({
   required String homeserverUrl,
@@ -56,9 +56,70 @@ Future<void> restoreSession({
   storePassphrase: storePassphrase,
 );
 
-Stream<String> startSync() => RustLib.instance.api.crateApiMatrixApiStartSync();
+Future<MyProfileDto> getMyProfile() =>
+    RustLib.instance.api.crateApiMatrixApiGetMyProfile();
 
-Future<void> stopSync() => RustLib.instance.api.crateApiMatrixApiStopSync();
+Future<void> setMyDisplayName({required String displayName}) => RustLib
+    .instance
+    .api
+    .crateApiMatrixApiSetMyDisplayName(displayName: displayName);
+
+Future<String> setMyAvatar({
+  required String filePath,
+  required String mimeType,
+}) => RustLib.instance.api.crateApiMatrixApiSetMyAvatar(
+  filePath: filePath,
+  mimeType: mimeType,
+);
+
+Future<void> removeMyAvatar() =>
+    RustLib.instance.api.crateApiMatrixApiRemoveMyAvatar();
+
+Future<void> logout() => RustLib.instance.api.crateApiMatrixApiLogout();
+
+Future<List<UserDirectoryEntryDto>> searchUsers({
+  required String query,
+  required int limit,
+}) => RustLib.instance.api.crateApiMatrixApiSearchUsers(
+  query: query,
+  limit: limit,
+);
+
+Future<UserProfileDto> getUserProfile({required String userId}) =>
+    RustLib.instance.api.crateApiMatrixApiGetUserProfile(userId: userId);
+
+Future<EncryptionStatusDto> getEncryptionStatus() =>
+    RustLib.instance.api.crateApiMatrixApiGetEncryptionStatus();
+
+Future<String> enableKeyBackup({String? passphrase}) => RustLib.instance.api
+    .crateApiMatrixApiEnableKeyBackup(passphrase: passphrase);
+
+Future<String> resetRecoveryKey() =>
+    RustLib.instance.api.crateApiMatrixApiResetRecoveryKey();
+
+Future<bool> restoreKeyBackup({required String recoveryKey}) => RustLib
+    .instance
+    .api
+    .crateApiMatrixApiRestoreKeyBackup(recoveryKey: recoveryKey);
+
+Future<void> exportRoomKeys({
+  required String path,
+  required String passphrase,
+}) => RustLib.instance.api.crateApiMatrixApiExportRoomKeys(
+  path: path,
+  passphrase: passphrase,
+);
+
+Future<BigInt> importRoomKeys({
+  required String path,
+  required String passphrase,
+}) => RustLib.instance.api.crateApiMatrixApiImportRoomKeys(
+  path: path,
+  passphrase: passphrase,
+);
+
+Future<void> downloadRoomKeys({required String roomId}) =>
+    RustLib.instance.api.crateApiMatrixApiDownloadRoomKeys(roomId: roomId);
 
 Future<List<RoomSummaryDto>> loadRooms() =>
     RustLib.instance.api.crateApiMatrixApiLoadRooms();
@@ -87,6 +148,56 @@ Future<void> acceptInvite({required String roomId}) =>
 Future<void> declineInvite({required String roomId}) =>
     RustLib.instance.api.crateApiMatrixApiDeclineInvite(roomId: roomId);
 
+Future<void> setRoomPinned({
+  required String roomId,
+  required bool pinned,
+  double? order,
+}) => RustLib.instance.api.crateApiMatrixApiSetRoomPinned(
+  roomId: roomId,
+  pinned: pinned,
+  order: order,
+);
+
+Future<List<RoomMemberDto>> loadRoomMembers({required String roomId}) =>
+    RustLib.instance.api.crateApiMatrixApiLoadRoomMembers(roomId: roomId);
+
+Future<Uint8List> downloadAvatarBytes({
+  required String mxcUrl,
+  String? roomId,
+}) => RustLib.instance.api.crateApiMatrixApiDownloadAvatarBytes(
+  mxcUrl: mxcUrl,
+  roomId: roomId,
+);
+
+Stream<String> startSync() => RustLib.instance.api.crateApiMatrixApiStartSync();
+
+Future<void> stopSync() => RustLib.instance.api.crateApiMatrixApiStopSync();
+
+Future<TurnServerDto> fetchTurnServer() =>
+    RustLib.instance.api.crateApiMatrixApiFetchTurnServer();
+
+Future<void> sendCallEvent({
+  required String roomId,
+  required String eventType,
+  required String contentJson,
+}) => RustLib.instance.api.crateApiMatrixApiSendCallEvent(
+  roomId: roomId,
+  eventType: eventType,
+  contentJson: contentJson,
+);
+
+Future<MatrixRtcDiscoveryDto> checkMatrixRtcSupport() =>
+    RustLib.instance.api.crateApiMatrixApiCheckMatrixRtcSupport();
+
+Future<UserPresenceDto?> getUserPresence({required String userId}) =>
+    RustLib.instance.api.crateApiMatrixApiGetUserPresence(userId: userId);
+
+Future<void> setMyPresence({required String state, String? statusMsg}) =>
+    RustLib.instance.api.crateApiMatrixApiSetMyPresence(
+      state: state,
+      statusMsg: statusMsg,
+    );
+
 Future<List<ChatMessageDto>> loadMessages({
   required String roomId,
   required int limit,
@@ -95,13 +206,15 @@ Future<List<ChatMessageDto>> loadMessages({
   limit: limit,
 );
 
-Future<void> sendTextMessage({required String roomId, required String body}) =>
-    RustLib.instance.api.crateApiMatrixApiSendTextMessage(
-      roomId: roomId,
-      body: body,
-    );
+Future<String> sendTextMessage({
+  required String roomId,
+  required String body,
+}) => RustLib.instance.api.crateApiMatrixApiSendTextMessage(
+  roomId: roomId,
+  body: body,
+);
 
-Future<void> sendReplyMessage({
+Future<String> sendReplyMessage({
   required String roomId,
   required String replyToEventId,
   required String body,
@@ -111,7 +224,7 @@ Future<void> sendReplyMessage({
   body: body,
 );
 
-Future<void> editMessage({
+Future<String> editMessage({
   required String roomId,
   required String eventId,
   required String newBody,
@@ -161,7 +274,7 @@ Future<void> markRead({required String roomId, required String eventId}) =>
       eventId: eventId,
     );
 
-Future<void> sendFileAttachment({
+Future<String> sendFileAttachment({
   required String roomId,
   required String filePath,
   required String filename,
@@ -173,105 +286,17 @@ Future<void> sendFileAttachment({
   mimeType: mimeType,
 );
 
-Future<Uint8List> downloadMediaBytes({required String mediaSourceJson}) =>
-    RustLib.instance.api.crateApiMatrixApiDownloadMediaBytes(
-      mediaSourceJson: mediaSourceJson,
-    );
-
-Future<List<RoomMemberDto>> loadRoomMembers({required String roomId}) =>
-    RustLib.instance.api.crateApiMatrixApiLoadRoomMembers(roomId: roomId);
-
-Future<EncryptionStatusDto> getEncryptionStatus() =>
-    RustLib.instance.api.crateApiMatrixApiGetEncryptionStatus();
-
-Future<String> enableKeyBackup({String? passphrase}) => RustLib.instance.api
-    .crateApiMatrixApiEnableKeyBackup(passphrase: passphrase);
-
-Future<bool> restoreKeyBackup({required String recoveryKey}) => RustLib
-    .instance
-    .api
-    .crateApiMatrixApiRestoreKeyBackup(recoveryKey: recoveryKey);
-
-Future<void> exportRoomKeys({
-  required String path,
-  required String passphrase,
-}) => RustLib.instance.api.crateApiMatrixApiExportRoomKeys(
-  path: path,
-  passphrase: passphrase,
-);
-
-Future<BigInt> importRoomKeys({
-  required String path,
-  required String passphrase,
-}) => RustLib.instance.api.crateApiMatrixApiImportRoomKeys(
-  path: path,
-  passphrase: passphrase,
-);
-
-Future<void> downloadRoomKeys({required String roomId}) =>
-    RustLib.instance.api.crateApiMatrixApiDownloadRoomKeys(roomId: roomId);
-
-Future<TurnServerDto> fetchTurnServer() =>
-    RustLib.instance.api.crateApiMatrixApiFetchTurnServer();
-
-Future<void> sendCallEvent({
-  required String roomId,
-  required String eventType,
-  required String contentJson,
-}) => RustLib.instance.api.crateApiMatrixApiSendCallEvent(
+Future<Uint8List> downloadMediaBytes({
+  required String mediaSourceJson,
+  String? roomId,
+  String? mediaKind,
+}) => RustLib.instance.api.crateApiMatrixApiDownloadMediaBytes(
+  mediaSourceJson: mediaSourceJson,
   roomId: roomId,
-  eventType: eventType,
-  contentJson: contentJson,
+  mediaKind: mediaKind,
 );
 
-Future<MatrixRtcDiscoveryDto> checkMatrixRtcSupport() =>
-    RustLib.instance.api.crateApiMatrixApiCheckMatrixRtcSupport();
-
-Future<Uint8List> downloadAvatarBytes({required String mxcUrl}) =>
-    RustLib.instance.api.crateApiMatrixApiDownloadAvatarBytes(mxcUrl: mxcUrl);
-
-Future<MyProfileDto> getMyProfile() =>
-    RustLib.instance.api.crateApiMatrixApiGetMyProfile();
-
-Future<void> setMyDisplayName({required String displayName}) => RustLib
-    .instance
-    .api
-    .crateApiMatrixApiSetMyDisplayName(displayName: displayName);
-
-Future<String> setMyAvatar({
-  required String filePath,
-  required String mimeType,
-}) => RustLib.instance.api.crateApiMatrixApiSetMyAvatar(
-  filePath: filePath,
-  mimeType: mimeType,
-);
-
-Future<void> removeMyAvatar() =>
-    RustLib.instance.api.crateApiMatrixApiRemoveMyAvatar();
-
-Future<void> logout() => RustLib.instance.api.crateApiMatrixApiLogout();
-
-Future<UserPresenceDto?> getUserPresence({required String userId}) =>
-    RustLib.instance.api.crateApiMatrixApiGetUserPresence(userId: userId);
-
-Future<void> setMyPresence({required String state, String? statusMsg}) =>
-    RustLib.instance.api.crateApiMatrixApiSetMyPresence(
-      state: state,
-      statusMsg: statusMsg,
-    );
-
-Future<List<UserDirectoryEntryDto>> searchUsers({
-  required String query,
-  required int limit,
-}) => RustLib.instance.api.crateApiMatrixApiSearchUsers(
-  query: query,
-  limit: limit,
-);
-
-Future<UserProfileDto> getUserProfile({required String userId}) =>
-    RustLib.instance.api.crateApiMatrixApiGetUserProfile(userId: userId);
-
-Future<void> forwardMessage({
+Future<String> forwardMessage({
   required String targetRoomId,
   required String body,
   required String sourceSender,
@@ -288,6 +313,154 @@ Future<void> forwardMessage({
   mediaFilename: mediaFilename,
   mediaSourceJson: mediaSourceJson,
 );
+
+Future<List<PendingSendDto>> listPendingSends({required String roomId}) =>
+    RustLib.instance.api.crateApiMatrixApiListPendingSends(roomId: roomId);
+
+Future<void> retryPendingSend({
+  required String roomId,
+  required String transactionId,
+}) => RustLib.instance.api.crateApiMatrixApiRetryPendingSend(
+  roomId: roomId,
+  transactionId: transactionId,
+);
+
+Future<bool> cancelPendingSend({
+  required String roomId,
+  required String transactionId,
+}) => RustLib.instance.api.crateApiMatrixApiCancelPendingSend(
+  roomId: roomId,
+  transactionId: transactionId,
+);
+
+Future<int> countPendingSends() =>
+    RustLib.instance.api.crateApiMatrixApiCountPendingSends();
+
+Future<void> setUseSdkTimeline({required bool enabled}) =>
+    RustLib.instance.api.crateApiMatrixApiSetUseSdkTimeline(enabled: enabled);
+
+Future<bool> getUseSdkTimeline() =>
+    RustLib.instance.api.crateApiMatrixApiGetUseSdkTimeline();
+
+Future<List<ChatMessageDto>> loadSdkTimelineMessages({
+  required String roomId,
+  required int limit,
+}) => RustLib.instance.api.crateApiMatrixApiLoadSdkTimelineMessages(
+  roomId: roomId,
+  limit: limit,
+);
+
+Future<bool> paginateSdkTimelineBackwards({
+  required String roomId,
+  required int limit,
+}) => RustLib.instance.api.crateApiMatrixApiPaginateSdkTimelineBackwards(
+  roomId: roomId,
+  limit: limit,
+);
+
+Future<String?> getSavedMessagesRoomId() =>
+    RustLib.instance.api.crateApiMatrixApiGetSavedMessagesRoomId();
+
+Future<String> ensureSavedMessagesRoom() =>
+    RustLib.instance.api.crateApiMatrixApiEnsureSavedMessagesRoom();
+
+Future<List<String>> setSavedMessageTags({
+  required String roomId,
+  required String targetEventId,
+  required List<String> tags,
+}) => RustLib.instance.api.crateApiMatrixApiSetSavedMessageTags(
+  roomId: roomId,
+  targetEventId: targetEventId,
+  tags: tags,
+);
+
+Future<List<SavedMessageTagsDto>> loadSavedMessageTags({
+  required String roomId,
+}) =>
+    RustLib.instance.api.crateApiMatrixApiLoadSavedMessageTags(roomId: roomId);
+
+Future<CacheUsageDto> getCacheUsage() =>
+    RustLib.instance.api.crateApiMatrixApiGetCacheUsage();
+
+Future<CacheUsageDto> setCachePolicy({
+  required BigInt maxCacheSizeMb,
+  required int expiryDays,
+}) => RustLib.instance.api.crateApiMatrixApiSetCachePolicy(
+  maxCacheSizeMb: maxCacheSizeMb,
+  expiryDays: expiryDays,
+);
+
+Future<CacheUsageDto> clearCache({
+  required bool clearMedia,
+  required bool clearMessages,
+  String? roomId,
+}) => RustLib.instance.api.crateApiMatrixApiClearCache(
+  clearMedia: clearMedia,
+  clearMessages: clearMessages,
+  roomId: roomId,
+);
+
+Future<void> closeAccountClient({required String userId}) =>
+    RustLib.instance.api.crateApiMatrixApiCloseAccountClient(userId: userId);
+
+class CacheUsageDto {
+  final BigInt totalBytes;
+  final BigInt messagesBytes;
+  final BigInt imagesBytes;
+  final BigInt videosBytes;
+  final BigInt audioBytes;
+  final BigInt filesBytes;
+  final BigInt avatarsBytes;
+  final BigInt otherMediaBytes;
+  final BigInt maxCacheSizeMb;
+  final int expiryDays;
+  final List<RoomCacheUsageDto> byRoom;
+
+  const CacheUsageDto({
+    required this.totalBytes,
+    required this.messagesBytes,
+    required this.imagesBytes,
+    required this.videosBytes,
+    required this.audioBytes,
+    required this.filesBytes,
+    required this.avatarsBytes,
+    required this.otherMediaBytes,
+    required this.maxCacheSizeMb,
+    required this.expiryDays,
+    required this.byRoom,
+  });
+
+  @override
+  int get hashCode =>
+      totalBytes.hashCode ^
+      messagesBytes.hashCode ^
+      imagesBytes.hashCode ^
+      videosBytes.hashCode ^
+      audioBytes.hashCode ^
+      filesBytes.hashCode ^
+      avatarsBytes.hashCode ^
+      otherMediaBytes.hashCode ^
+      maxCacheSizeMb.hashCode ^
+      expiryDays.hashCode ^
+      byRoom.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CacheUsageDto &&
+          runtimeType == other.runtimeType &&
+          totalBytes == other.totalBytes &&
+          messagesBytes == other.messagesBytes &&
+          imagesBytes == other.imagesBytes &&
+          videosBytes == other.videosBytes &&
+          audioBytes == other.audioBytes &&
+          filesBytes == other.filesBytes &&
+          avatarsBytes == other.avatarsBytes &&
+          otherMediaBytes == other.otherMediaBytes &&
+          maxCacheSizeMb == other.maxCacheSizeMb &&
+          expiryDays == other.expiryDays &&
+          byRoom == other.byRoom;
+}
 
 class ChatMessageDto {
   final String id;
@@ -463,6 +636,49 @@ class MyProfileDto {
           avatarUrl == other.avatarUrl;
 }
 
+class PendingSendDto {
+  final String roomId;
+  final String transactionId;
+  final String body;
+  final String? replyToEventId;
+  final String status;
+  final String? error;
+  final bool isMedia;
+
+  const PendingSendDto({
+    required this.roomId,
+    required this.transactionId,
+    required this.body,
+    this.replyToEventId,
+    required this.status,
+    this.error,
+    required this.isMedia,
+  });
+
+  @override
+  int get hashCode =>
+      roomId.hashCode ^
+      transactionId.hashCode ^
+      body.hashCode ^
+      replyToEventId.hashCode ^
+      status.hashCode ^
+      error.hashCode ^
+      isMedia.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PendingSendDto &&
+          runtimeType == other.runtimeType &&
+          roomId == other.roomId &&
+          transactionId == other.transactionId &&
+          body == other.body &&
+          replyToEventId == other.replyToEventId &&
+          status == other.status &&
+          error == other.error &&
+          isMedia == other.isMedia;
+}
+
 class ReactionCountDto {
   final String key;
   final int count;
@@ -485,6 +701,31 @@ class ReactionCountDto {
           key == other.key &&
           count == other.count &&
           reactedByMe == other.reactedByMe;
+}
+
+class RoomCacheUsageDto {
+  final String roomId;
+  final BigInt totalBytes;
+  final int itemCount;
+
+  const RoomCacheUsageDto({
+    required this.roomId,
+    required this.totalBytes,
+    required this.itemCount,
+  });
+
+  @override
+  int get hashCode =>
+      roomId.hashCode ^ totalBytes.hashCode ^ itemCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RoomCacheUsageDto &&
+          runtimeType == other.runtimeType &&
+          roomId == other.roomId &&
+          totalBytes == other.totalBytes &&
+          itemCount == other.itemCount;
 }
 
 class RoomMemberDto {
@@ -529,8 +770,12 @@ class RoomSummaryDto {
   final BigInt unreadCount;
   final bool isDirect;
   final bool isEncrypted;
+
+  /// `"encrypted"`, `"not_encrypted"`, or `"unknown"` — never conflates unknown with encrypted.
+  final String encryptionState;
   final bool isAdminRoom;
   final bool isPinned;
+  final double? pinOrder;
   final bool isInvite;
   final BigInt memberCount;
   final PlatformInt64? lastTimestampMs;
@@ -538,6 +783,7 @@ class RoomSummaryDto {
   final String? topic;
   final List<String> pinnedEventIds;
   final String? avatarUrl;
+  final String? directPeerUserId;
 
   const RoomSummaryDto({
     required this.id,
@@ -546,8 +792,10 @@ class RoomSummaryDto {
     required this.unreadCount,
     required this.isDirect,
     required this.isEncrypted,
+    required this.encryptionState,
     required this.isAdminRoom,
     required this.isPinned,
+    this.pinOrder,
     required this.isInvite,
     required this.memberCount,
     this.lastTimestampMs,
@@ -555,6 +803,7 @@ class RoomSummaryDto {
     this.topic,
     required this.pinnedEventIds,
     this.avatarUrl,
+    this.directPeerUserId,
   });
 
   @override
@@ -565,15 +814,18 @@ class RoomSummaryDto {
       unreadCount.hashCode ^
       isDirect.hashCode ^
       isEncrypted.hashCode ^
+      encryptionState.hashCode ^
       isAdminRoom.hashCode ^
       isPinned.hashCode ^
+      pinOrder.hashCode ^
       isInvite.hashCode ^
       memberCount.hashCode ^
       lastTimestampMs.hashCode ^
       canonicalAlias.hashCode ^
       topic.hashCode ^
       pinnedEventIds.hashCode ^
-      avatarUrl.hashCode;
+      avatarUrl.hashCode ^
+      directPeerUserId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -586,15 +838,36 @@ class RoomSummaryDto {
           unreadCount == other.unreadCount &&
           isDirect == other.isDirect &&
           isEncrypted == other.isEncrypted &&
+          encryptionState == other.encryptionState &&
           isAdminRoom == other.isAdminRoom &&
           isPinned == other.isPinned &&
+          pinOrder == other.pinOrder &&
           isInvite == other.isInvite &&
           memberCount == other.memberCount &&
           lastTimestampMs == other.lastTimestampMs &&
           canonicalAlias == other.canonicalAlias &&
           topic == other.topic &&
           pinnedEventIds == other.pinnedEventIds &&
-          avatarUrl == other.avatarUrl;
+          avatarUrl == other.avatarUrl &&
+          directPeerUserId == other.directPeerUserId;
+}
+
+class SavedMessageTagsDto {
+  final String eventId;
+  final List<String> tags;
+
+  const SavedMessageTagsDto({required this.eventId, required this.tags});
+
+  @override
+  int get hashCode => eventId.hashCode ^ tags.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedMessageTagsDto &&
+          runtimeType == other.runtimeType &&
+          eventId == other.eventId &&
+          tags == other.tags;
 }
 
 class SessionDto {

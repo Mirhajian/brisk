@@ -16,6 +16,7 @@ abstract class MatrixService {
   Stream<CallSignalEvent> get callSignalStream => const Stream.empty();
   Stream<TypingUpdateEvent> get typingStream => const Stream.empty();
   Stream<PresenceUpdateEvent> get presenceStream => const Stream.empty();
+  Stream<SendQueueEvent> get sendQueueStream => const Stream.empty();
 
   Future<SessionInfo> loginPassword({
     required String homeserverUrl,
@@ -45,13 +46,17 @@ abstract class MatrixService {
 
   Future<List<RoomSummary>> loadRooms();
   Future<List<ChatMessage>> loadMessages(String roomId, {int limit = 80});
-  Future<void> sendTextMessage({required String roomId, required String body});
-  Future<void> sendReplyMessage({
+  bool get useSdkTimeline => true;
+  Future<void> setUseSdkTimeline(bool enabled) async {}
+  Future<bool> getUseSdkTimeline() async => useSdkTimeline;
+  Future<bool> paginateSdkTimelineBackwards(String roomId, {int limit = 80}) async => false;
+  Future<String> sendTextMessage({required String roomId, required String body});
+  Future<String> sendReplyMessage({
     required String roomId,
     required String replyToEventId,
     required String body,
   });
-  Future<void> editMessage({
+  Future<String> editMessage({
     required String roomId,
     required String eventId,
     required String newBody,
@@ -64,22 +69,46 @@ abstract class MatrixService {
   });
   Future<void> pinMessage({required String roomId, required String eventId});
   Future<void> unpinMessage({required String roomId, required String eventId});
+  Future<void> setRoomPinned({
+    required String roomId,
+    required bool pinned,
+    double? order,
+  }) async {}
   Future<void> sendTyping({required String roomId, required bool typing});
   Future<void> markRead({required String roomId, required String eventId});
-  Future<void> sendFileAttachment({
+  Future<String> sendFileAttachment({
     required String roomId,
     required String filePath,
     required String filename,
     required String mimeType,
   });
-  Future<Uint8List> downloadMediaBytes(String mediaSourceJson);
-  Future<Uint8List?> downloadAvatarBytes(String mxcUrl) async => null;
+  Future<Uint8List> downloadMediaBytes(
+    String mediaSourceJson, {
+    String? roomId,
+    String? mediaKind,
+  });
+  Future<Uint8List?> downloadAvatarBytes(
+    String mxcUrl, {
+    String? roomId,
+  }) async =>
+      null;
   Future<MyProfile?> getMyProfile() async => null;
   Future<void> setMyDisplayName(String displayName) async {}
   Future<String?> setMyAvatar({required String filePath, required String mimeType}) async => null;
   Future<void> removeMyAvatar() async {}
 
   Future<String> createDm(String userId);
+  Future<String?> getSavedMessagesRoomId() async => null;
+  Future<String> ensureSavedMessagesRoom() async =>
+      throw UnsupportedError('Cloud Saved Messages not implemented by this backend');
+  Future<Map<String, List<String>>> loadSavedMessageTags(String roomId) async =>
+      const {};
+  Future<List<String>> setSavedMessageTags({
+    required String roomId,
+    required String targetEventId,
+    required List<String> tags,
+  }) async =>
+      tags;
   Future<String> createGroup({
     required String name,
     String? topic,
@@ -96,7 +125,7 @@ abstract class MatrixService {
       UserProfileLookup(userId: userId, exists: false);
   Future<PresenceUpdateEvent?> getUserPresence(String userId) async => null;
   Future<void> setMyPresence({required String state, String? statusMsg}) async {}
-  Future<void> forwardMessage({
+  Future<String> forwardMessage({
     required String targetRoomId,
     required String body,
     required String sourceSender,
@@ -107,9 +136,22 @@ abstract class MatrixService {
   }) =>
       sendTextMessage(roomId: targetRoomId, body: body);
 
+  Future<List<PendingOutgoing>> listPendingSends(String roomId) async => const [];
+  Future<void> retryPendingSend({
+    required String roomId,
+    required String transactionId,
+  }) async {}
+  Future<bool> cancelPendingSend({
+    required String roomId,
+    required String transactionId,
+  }) async =>
+      false;
+  Future<int> countPendingSends() async => 0;
+
   Future<List<RoomMember>> loadRoomMembers(String roomId);
   Future<EncryptionStatus> getEncryptionStatus();
   Future<String> enableKeyBackup({String? passphrase}) async => '';
+  Future<String> resetRecoveryKey() async => '';
   Future<bool> restoreKeyBackup(String recoveryKey) async => false;
   Future<void> exportRoomKeys({
     required String path,
@@ -135,5 +177,29 @@ abstract class MatrixService {
       );
 
   Future<void> logout();
+  Future<void> closeAccountClient(String userId) async {}
+  Future<CacheUsage> getCacheUsage() async => CacheUsage.empty;
+  Future<CacheUsage> setCachePolicy({
+    required int maxCacheSizeMb,
+    required int expiryDays,
+  }) async =>
+      CacheUsage(
+        totalBytes: 0,
+        messagesBytes: 0,
+        imagesBytes: 0,
+        videosBytes: 0,
+        audioBytes: 0,
+        filesBytes: 0,
+        avatarsBytes: 0,
+        otherMediaBytes: 0,
+        maxCacheSizeMb: maxCacheSizeMb,
+        expiryDays: expiryDays,
+      );
+  Future<CacheUsage> clearCache({
+    bool clearMedia = true,
+    bool clearMessages = false,
+    String? roomId,
+  }) async =>
+      CacheUsage.empty;
   Future<void> dispose();
 }

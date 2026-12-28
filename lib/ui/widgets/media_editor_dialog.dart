@@ -6,8 +6,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
+import '../design/design_system.dart';
 import 'media_send_dialog.dart';
 import 'motion.dart';
 
@@ -21,21 +22,26 @@ Future<String?> showMediaEditorDialog(
   required MediaDraftItem item,
   bool isRtl = false,
 }) {
+  final reducedMotion = MediaQuery.disableAnimationsOf(context);
   return showGeneralDialog<String>(
     context: context,
     barrierDismissible: false,
     barrierLabel: isRtl ? 'بستن ویرایشگر' : 'Close media editor',
-    barrierColor: const Color(0xEC070C12),
-    transitionDuration: const Duration(milliseconds: 220),
-    transitionBuilder: (_, anim, _, child) => FadeTransition(
-      opacity: CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
-      child: ScaleTransition(
-        scale: Tween<double>(begin: 0.94, end: 1.0).animate(
-          CurvedAnimation(parent: anim, curve: BriskCurves.spring),
+    barrierColor: const Color(0xF20D1117),
+    transitionDuration:
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 200),
+    transitionBuilder: (_, anim, _, child) {
+      if (reducedMotion) return child;
+      return FadeTransition(
+        opacity: CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(
+            CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+          ),
+          child: child,
         ),
-        child: child,
-      ),
-    ),
+      );
+    },
     pageBuilder: (ctx, _, _) => item.isVideo
         ? _VideoEditorDialog(item: item, isRtl: isRtl)
         : _PhotoEditorDialog(item: item, isRtl: isRtl),
@@ -73,10 +79,10 @@ class _DrawStroke {
 
 const List<Color> _kBrushSwatches = [
   Color(0xFFFFFFFF),
-  Color(0xFF2EA6FF),
-  Color(0xFFFF5C5C),
-  Color(0xFFFFB830),
-  Color(0xFF34C759),
+  Color(0xFF38BDF8),
+  Color(0xFFEF4444),
+  Color(0xFFF59E0B),
+  Color(0xFF22C55E),
   Color(0xFF141B22),
 ];
 
@@ -342,9 +348,20 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
 
       final outPath =
           '${Directory.systemTemp.path}/brisk_edited_${DateTime.now().millisecondsSinceEpoch}.png';
-      await File(outPath).writeAsBytes(byteData.buffer.asUint8List(), flush: true);
+      try {
+        await File(outPath).writeAsBytes(
+          byteData.buffer.asUint8List(),
+          flush: true,
+        );
+      } catch (_) {
+        await cleanupBriskEditedTempFiles([outPath]);
+        rethrow;
+      }
 
-      if (!mounted) return;
+      if (!mounted) {
+        await cleanupBriskEditedTempFiles([outPath]);
+        return;
+      }
       Navigator.of(context).pop(outPath);
     } catch (e) {
       if (!mounted) return;
@@ -497,7 +514,7 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final rtl = widget.isRtl;
     final size = MediaQuery.sizeOf(context);
 
@@ -514,36 +531,42 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
           child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: (size.width - 48).clamp(480.0, 920.0),
-                maxHeight: (size.height - 40).clamp(440.0, 780.0),
+                maxWidth: (size.width - 48).clamp(340.0, 920.0),
+                maxHeight: (size.height - 40).clamp(400.0, 780.0),
               ),
-              child: BriskGlassSurface(
-                borderRadius: BorderRadius.circular(20),
-                blurSigma: 28,
-                opacity: 0.92,
-                tint: const Color(0xFF0E1621),
-                borderColor: Colors.white.withValues(alpha: 0.14),
-                padding: const EdgeInsets.all(16),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF161B22),
+                  borderRadius: BriskRadius.lg,
+                  border: Border.all(
+                    color: const Color(0xFF2B3548),
+                    width: 1.0,
+                  ),
+                ),
+                padding: const EdgeInsets.all(BriskSpacing.sp16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _buildTopBar(p, rtl),
-                    const SizedBox(height: 12),
+                    _buildTopBar(c, rtl),
+                    const SizedBox(height: BriskSpacing.sp12),
                     Expanded(
                       child: Container(
                         decoration: BoxDecoration(
-                          color: const Color(0xFF070C12),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                          color: const Color(0xFF0D1117),
+                          borderRadius: BriskRadius.md,
+                          border: Border.all(
+                            color: const Color(0xFF222B3A),
+                            width: 1.0,
+                          ),
                         ),
                         padding: const EdgeInsets.all(18),
-                        child: _buildCanvasArea(p),
+                        child: _buildCanvasArea(c, rtl),
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    _buildToolControls(p, rtl),
+                    const SizedBox(height: BriskSpacing.sp12),
+                    _buildToolControls(c, rtl),
                     const SizedBox(height: 10),
-                    _buildModeBar(p, rtl),
+                    _buildModeBar(c, rtl),
                   ],
                 ),
               ),
@@ -554,7 +577,7 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
     );
   }
 
-  Widget _buildTopBar(BriskPalette p, bool rtl) {
+  Widget _buildTopBar(BriskColors c, bool rtl) {
     return Row(
       children: [
         PressScale(
@@ -562,49 +585,54 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(999),
+              color: const Color(0xFF212936),
+              borderRadius: BriskRadius.sm,
+              border: Border.all(color: const Color(0xFF313D52)),
             ),
             child: Text(
               rtl ? 'انصراف' : 'Cancel',
-              style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
+              style: BriskType.caption(
+                isPersian: rtl,
+                color: const Color(0xFFD5DEEC),
+                weight: FontWeight.w600,
+              ),
             ),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: BriskSpacing.sp12),
         Expanded(
           child: Text(
             rtl ? 'ویرایش عکس' : 'Edit Photo',
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: BriskType.sectionTitle(
+              isPersian: rtl,
               color: Colors.white,
-              fontSize: 15.5,
-              fontWeight: FontWeight.w700,
+              weight: FontWeight.w700,
             ),
           ),
         ),
         _IconChip(
-          icon: Icons.rotate_right_rounded,
+          icon: LucideIcons.rotateCw,
           tooltip: rtl ? 'چرخش ۹۰ درجه' : 'Rotate 90°',
           onTap: _image == null ? null : _rotate90,
         ),
         const SizedBox(width: 6),
         _IconChip(
-          icon: Icons.flip_rounded,
+          icon: LucideIcons.flipHorizontal2,
           tooltip: rtl ? 'قرینه افقی' : 'Flip horizontal',
           active: _flipH,
           onTap: _image == null ? null : _toggleFlipH,
         ),
         const SizedBox(width: 6),
         _IconChip(
-          icon: Icons.swap_vert_rounded,
+          icon: LucideIcons.flipVertical2,
           tooltip: rtl ? 'قرینه عمودی' : 'Flip vertical',
           active: _flipV,
           onTap: _image == null ? null : _toggleFlipV,
         ),
         const SizedBox(width: 6),
         _IconChip(
-          icon: Icons.restart_alt_rounded,
+          icon: LucideIcons.rotateCcw,
           tooltip: rtl ? 'بازنشانی' : 'Reset all',
           onTap: _image == null ? null : _resetAll,
         ),
@@ -612,30 +640,25 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
         PressScale(
           onTap: (_image == null || _saving) ? null : _save,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0xFF2EA6FF),
-              borderRadius: BorderRadius.circular(999),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(0xFF2EA6FF).withValues(alpha: 0.35),
-                  blurRadius: 12,
-                  offset: const Offset(0, 3),
-                ),
-              ],
+              color: c.brandPrimary,
+              borderRadius: BriskRadius.sm,
             ),
             child: _saving
                 ? const SizedBox(
                     width: 16,
                     height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : Text(
                     rtl ? 'ذخیره' : 'Save',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
+                    style: BriskType.labelStrong(
+                      isPersian: rtl,
+                      color: c.brandOnPrimary,
                     ),
                   ),
           ),
@@ -644,15 +667,23 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
     );
   }
 
-  Widget _buildCanvasArea(BriskPalette p) {
+  Widget _buildCanvasArea(BriskColors c, bool rtl) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2.2));
+      return const Center(
+        child: CircularProgressIndicator(
+          strokeWidth: 2.2,
+          color: Color(0xFFB3C0D4),
+        ),
+      );
     }
     if (_loadError != null || _image == null) {
       return Center(
         child: Text(
-          _loadError ?? 'Image unavailable',
-          style: const TextStyle(color: Colors.white70, fontSize: 14),
+          _loadError ?? (rtl ? 'تصویر در دسترس نیست' : 'Image unavailable'),
+          style: BriskType.bodyCompact(
+            isPersian: rtl,
+            color: const Color(0xFFB3C0D4),
+          ),
         ),
       );
     }
@@ -665,7 +696,9 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
         return MouseRegion(
           cursor: _tool == _PhotoTool.draw
               ? SystemMouseCursors.precise
-              : (_tool == _PhotoTool.crop ? SystemMouseCursors.grab : SystemMouseCursors.basic),
+              : (_tool == _PhotoTool.crop
+                  ? SystemMouseCursors.grab
+                  : SystemMouseCursors.basic),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onPanStart: (d) => _onPanStart(d, imgRect),
@@ -683,7 +716,7 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
                 strokes: _strokes,
                 crop: _crop,
                 showCropOverlay: _tool == _PhotoTool.crop,
-                accent: p.accent,
+                accent: c.glacierAccent,
               ),
             ),
           ),
@@ -692,9 +725,9 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
     );
   }
 
-  Widget _buildToolControls(BriskPalette p, bool rtl) {
+  Widget _buildToolControls(BriskColors c, bool rtl) {
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 160),
+      duration: const Duration(milliseconds: 140),
       child: switch (_tool) {
         _PhotoTool.crop => Row(
             key: const ValueKey('tool-crop'),
@@ -702,12 +735,16 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
             children: [
               for (final preset in _CropAspect.values) ...[
                 _PillOption(
-                  label: preset == _CropAspect.free && rtl ? 'آزاد' : preset.label,
+                  label: preset == _CropAspect.free && rtl
+                      ? 'آزاد'
+                      : BriskDigits.localize(preset.label, isPersian: rtl),
                   selected: _aspect == preset,
-                  accent: p.accent,
+                  accent: c.brandPrimary,
+                  isRtl: rtl,
                   onTap: () => setState(() => _applyAspect(preset)),
                 ),
-                if (preset != _CropAspect.values.last) const SizedBox(width: 8),
+                if (preset != _CropAspect.values.last)
+                  const SizedBox(width: BriskSpacing.sp8),
               ],
             ],
           ),
@@ -718,7 +755,8 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
                 child: _AdjustSlider(
                   label: rtl ? 'روشنایی' : 'Brightness',
                   value: _brightness,
-                  accent: p.accent,
+                  accent: c.glacierAccent,
+                  isRtl: rtl,
                   onChanged: (v) => setState(() => _brightness = v),
                 ),
               ),
@@ -727,7 +765,8 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
                 child: _AdjustSlider(
                   label: rtl ? 'کنتراست' : 'Contrast',
                   value: _contrast,
-                  accent: p.accent,
+                  accent: c.glacierAccent,
+                  isRtl: rtl,
                   onChanged: (v) => setState(() => _contrast = v),
                 ),
               ),
@@ -736,7 +775,8 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
                 child: _AdjustSlider(
                   label: rtl ? 'اشباع رنگ' : 'Saturation',
                   value: _saturation,
-                  accent: p.accent,
+                  accent: c.glacierAccent,
+                  isRtl: rtl,
                   onChanged: (v) => setState(() => _saturation = v),
                 ),
               ),
@@ -757,23 +797,29 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
                       shape: BoxShape.circle,
                       border: Border.all(
                         color: _brushColor == color
-                            ? p.accent
-                            : Colors.white.withValues(alpha: 0.35),
+                            ? c.glacierAccent
+                            : const Color(0xFF475569),
                         width: _brushColor == color ? 2.5 : 1.0,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: BriskSpacing.sp8),
               ],
-              const SizedBox(width: 8),
-              const Icon(Icons.brush_rounded, size: 16, color: Colors.white70),
+              const SizedBox(width: BriskSpacing.sp8),
+              const Icon(
+                LucideIcons.paintbrush,
+                size: 16,
+                color: Color(0xFFB3C0D4),
+              ),
               Expanded(
                 child: SliderTheme(
                   data: SliderTheme.of(context).copyWith(
                     trackHeight: 3,
-                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                    activeTrackColor: p.accent,
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    activeTrackColor: c.glacierAccent,
+                    inactiveTrackColor: const Color(0xFF2B3548),
                     thumbColor: Colors.white,
                   ),
                   child: Slider(
@@ -785,7 +831,7 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
                 ),
               ),
               _IconChip(
-                icon: Icons.undo_rounded,
+                icon: LucideIcons.undo2,
                 tooltip: rtl ? 'واگرد' : 'Undo',
                 onTap: _strokes.isEmpty
                     ? null
@@ -793,7 +839,7 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
               ),
               const SizedBox(width: 6),
               _IconChip(
-                icon: Icons.delete_sweep_rounded,
+                icon: LucideIcons.trash2,
                 tooltip: rtl ? 'پاک کردن همه' : 'Clear strokes',
                 onTap: _strokes.isEmpty
                     ? null
@@ -805,41 +851,45 @@ class _PhotoEditorDialogState extends State<_PhotoEditorDialog> {
     );
   }
 
-  Widget _buildModeBar(BriskPalette p, bool rtl) {
+  Widget _buildModeBar(BriskColors c, bool rtl) {
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(12),
+        color: const Color(0xFF0D1117),
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: const Color(0xFF222B3A)),
       ),
       child: Row(
         children: [
           Expanded(
             child: _EditorTab(
-              icon: Icons.crop_rounded,
+              icon: LucideIcons.crop,
               label: rtl ? 'برش' : 'Crop',
               selected: _tool == _PhotoTool.crop,
-              accent: p.accent,
+              accent: c.brandPrimary,
+              isRtl: rtl,
               onTap: () => setState(() => _tool = _PhotoTool.crop),
             ),
           ),
           const SizedBox(width: 4),
           Expanded(
             child: _EditorTab(
-              icon: Icons.tune_rounded,
+              icon: LucideIcons.slidersHorizontal,
               label: rtl ? 'تنظیمات' : 'Adjust',
               selected: _tool == _PhotoTool.adjust,
-              accent: p.accent,
+              accent: c.brandPrimary,
+              isRtl: rtl,
               onTap: () => setState(() => _tool = _PhotoTool.adjust),
             ),
           ),
           const SizedBox(width: 4),
           Expanded(
             child: _EditorTab(
-              icon: Icons.draw_rounded,
+              icon: LucideIcons.penTool,
               label: rtl ? 'نقاشی' : 'Draw',
               selected: _tool == _PhotoTool.draw,
-              accent: p.accent,
+              accent: c.brandPrimary,
+              isRtl: rtl,
               onTap: () => setState(() => _tool = _PhotoTool.draw),
             ),
           ),
@@ -1043,6 +1093,7 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
   void dispose() {
     _activeProcess?.kill();
     final dir = _thumbDir;
+    _thumbDir = null;
     if (dir != null) {
       dir.delete(recursive: true).catchError((_) => dir);
     }
@@ -1122,7 +1173,7 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
       if (_ffmpegPath == null) {
         _notice = widget.isRtl
             ? 'ابزار ffmpeg یافت نشد. می‌توانید ویدیوی اصلی را بدون تغییر ارسال کنید.'
-            : 'ffmpeg was not found on this Mac. You can send the original video as-is.';
+            : 'ffmpeg was not found on this device. You can send the original video as-is.';
       }
     });
 
@@ -1136,10 +1187,18 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
     if (ffmpeg == null || _durationSec <= 0) return;
     try {
       final dir = await Directory.systemTemp.createTemp('brisk_vthumbs_');
+      if (!mounted) {
+        await dir.delete(recursive: true).catchError((_) => dir);
+        return;
+      }
       _thumbDir = dir;
       const count = 8;
       for (var i = 0; i < count; i++) {
-        if (!mounted) return;
+        if (!mounted) {
+          _thumbDir = null;
+          await dir.delete(recursive: true).catchError((_) => dir);
+          return;
+        }
         final t = (_durationSec * (i + 0.5) / count).clamp(0.0, _durationSec);
         final out = '${dir.path}/f_$i.jpg';
         final res = await Process.run(ffmpeg, [
@@ -1262,13 +1321,20 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
 
       final exitCode = await proc.exitCode;
       _activeProcess = null;
-      if (!mounted) return;
+      if (!mounted) {
+        await cleanupBriskEditedTempFiles([outPath]);
+        return;
+      }
 
       final exists = await File(outPath).exists();
-      if (!mounted) return;
+      if (!mounted) {
+        if (exists) await cleanupBriskEditedTempFiles([outPath]);
+        return;
+      }
       if (exitCode == 0 && exists) {
         Navigator.of(context).pop(outPath);
       } else {
+        if (exists) await cleanupBriskEditedTempFiles([outPath]);
         _returnOriginalWithNotice(
           widget.isRtl
               ? 'ویرایش ویدیو ناموفق بود — ویدیوی اصلی حفظ شد.'
@@ -1276,6 +1342,7 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
         );
       }
     } catch (_) {
+      await cleanupBriskEditedTempFiles([outPath]);
       if (!mounted) return;
       _returnOriginalWithNotice(
         widget.isRtl
@@ -1292,25 +1359,30 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
     Navigator.of(context).pop(widget.item.path);
   }
 
-  String _formatTime(double seconds) {
+  String _formatTime(double seconds, {required bool isRtl}) {
     final total = seconds.clamp(0.0, 86400.0);
     final mins = total ~/ 60;
     final secs = total % 60;
-    return '${mins.toString().padLeft(2, '0')}:${secs.toStringAsFixed(1).padLeft(4, '0')}';
+    final raw =
+        '${mins.toString().padLeft(2, '0')}:${secs.toStringAsFixed(1).padLeft(4, '0')}';
+    return BriskDigits.localize(raw, isPersian: isRtl);
   }
 
-  String _formatBytes(int bytes) {
+  String _formatBytes(int bytes, {required bool isRtl}) {
     if (bytes <= 0) return '';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    final raw = bytes < 1024 * 1024
+        ? '${(bytes / 1024).toStringAsFixed(1)} KB'
+        : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    return BriskDigits.localize(raw, isPersian: isRtl);
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final rtl = widget.isRtl;
     final size = MediaQuery.sizeOf(context);
     final trimDur = math.max(0.0, _endSec - _startSec);
+    final canEditVideo = !_saving && _ffmpegPath != null;
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -1325,63 +1397,85 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
           child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: (size.width - 56).clamp(440.0, 720.0),
-                maxHeight: (size.height - 64).clamp(380.0, 620.0),
+                maxWidth: (size.width - 48).clamp(340.0, 720.0),
+                maxHeight: (size.height - 48).clamp(380.0, 620.0),
               ),
-              child: BriskGlassSurface(
-                borderRadius: BorderRadius.circular(20),
-                blurSigma: 28,
-                opacity: 0.92,
-                tint: const Color(0xFF0E1621),
-                borderColor: Colors.white.withValues(alpha: 0.14),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF161B22),
+                  borderRadius: BriskRadius.lg,
+                  border: Border.all(
+                    color: const Color(0xFF2B3548),
+                    width: 1.0,
+                  ),
+                ),
                 padding: const EdgeInsets.all(18),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _buildHeader(p, rtl),
+                    _buildHeader(c, rtl),
                     const SizedBox(height: 14),
-                    _buildPreview(p),
+                    _buildPreview(c, rtl),
                     const SizedBox(height: 14),
                     if (_notice != null) ...[
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: BriskSpacing.sp12,
+                          vertical: 9,
+                        ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE59738).withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(10),
+                          color: c.statusWarningSubtle,
+                          borderRadius: BriskRadius.sm,
                           border: Border.all(
-                            color: const Color(0xFFE59738).withValues(alpha: 0.45),
+                            color: c.statusWarningBorder,
+                            width: 1.0,
                           ),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.info_outline_rounded,
-                                color: Color(0xFFFFC168), size: 17),
-                            const SizedBox(width: 8),
+                            Icon(
+                              LucideIcons.info,
+                              color: c.statusWarning,
+                              size: 16,
+                            ),
+                            const SizedBox(width: BriskSpacing.sp8),
                             Expanded(
                               child: Text(
                                 _notice!,
-                                style: const TextStyle(color: Color(0xFFFFDCA3), fontSize: 12.5),
+                                style: BriskType.caption(
+                                  isPersian: rtl,
+                                  color: c.statusWarning,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: BriskSpacing.sp12),
                     ],
                     if (_durationSec > 0) ...[
-                      _buildTrimTimeline(p, rtl),
+                      _buildTrimTimeline(c, rtl),
                       const SizedBox(height: 10),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          _MetaChip(label: rtl ? 'شروع' : 'Start', value: _formatTime(_startSec)),
+                          _MetaChip(
+                            label: rtl ? 'شروع' : 'Start',
+                            value: _formatTime(_startSec, isRtl: rtl),
+                            isRtl: rtl,
+                          ),
                           _MetaChip(
                             label: rtl ? 'مدت' : 'Duration',
-                            value: _formatTime(trimDur),
-                            accent: p.accent,
+                            value: _formatTime(trimDur, isRtl: rtl),
+                            accent: c.glacierAccent,
+                            isRtl: rtl,
                           ),
-                          _MetaChip(label: rtl ? 'پایان' : 'End', value: _formatTime(_endSec)),
+                          _MetaChip(
+                            label: rtl ? 'پایان' : 'End',
+                            value: _formatTime(_endSec, isRtl: rtl),
+                            isRtl: rtl,
+                          ),
                         ],
                       ),
                       const SizedBox(height: 14),
@@ -1390,23 +1484,33 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                       children: [
                         Expanded(
                           child: _TogglePill(
-                            icon: _muteAudio ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                            icon: _muteAudio
+                                ? LucideIcons.volumeX
+                                : LucideIcons.volume2,
                             label: rtl ? 'بی‌صدا کردن' : 'Mute audio',
                             selected: _muteAudio,
-                            accent: p.accent,
-                            onTap: _saving ? null : () => setState(() => _muteAudio = !_muteAudio),
+                            accent: c.glacierAccent,
+                            isRtl: rtl,
+                            onTap: canEditVideo
+                                ? () => setState(() => _muteAudio = !_muteAudio)
+                                : null,
                           ),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
                           child: _TogglePill(
-                            icon: Icons.high_quality_rounded,
-                            label: rtl ? 'فشرده‌سازی 720p' : 'Compress to 720p',
+                            icon: LucideIcons.minimize2,
+                            label: rtl
+                                ? 'فشرده‌سازی ۷۲۰p'
+                                : 'Compress to 720p',
                             selected: _compress720p,
-                            accent: p.accent,
-                            onTap: _saving
-                                ? null
-                                : () => setState(() => _compress720p = !_compress720p),
+                            accent: c.glacierAccent,
+                            isRtl: rtl,
+                            onTap: canEditVideo
+                                ? () => setState(
+                                      () => _compress720p = !_compress720p,
+                                    )
+                                : null,
                           ),
                         ),
                       ],
@@ -1414,12 +1518,14 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                     if (_saving) ...[
                       const SizedBox(height: 14),
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(999),
+                        borderRadius: BriskRadius.full,
                         child: LinearProgressIndicator(
                           value: _progress,
                           minHeight: 5,
-                          backgroundColor: Colors.white.withValues(alpha: 0.12),
-                          valueColor: AlwaysStoppedAnimation<Color>(p.accent),
+                          backgroundColor: const Color(0xFF2B3548),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            c.brandPrimary,
+                          ),
                         ),
                       ),
                     ],
@@ -1433,7 +1539,7 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
     );
   }
 
-  Widget _buildHeader(BriskPalette p, bool rtl) {
+  Widget _buildHeader(BriskColors c, bool rtl) {
     return Row(
       children: [
         PressScale(
@@ -1444,12 +1550,17 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(999),
+              color: const Color(0xFF212936),
+              borderRadius: BriskRadius.sm,
+              border: Border.all(color: const Color(0xFF313D52)),
             ),
             child: Text(
               rtl ? 'انصراف' : 'Cancel',
-              style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
+              style: BriskType.caption(
+                isPersian: rtl,
+                color: const Color(0xFFD5DEEC),
+                weight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -1457,33 +1568,35 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
           child: Text(
             rtl ? 'ویرایش ویدیو' : 'Edit Video',
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: BriskType.sectionTitle(
+              isPersian: rtl,
               color: Colors.white,
-              fontSize: 15.5,
-              fontWeight: FontWeight.w700,
+              weight: FontWeight.w700,
             ),
           ),
         ),
         PressScale(
           onTap: (_probing || _saving) ? null : _save,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0xFF2EA6FF),
-              borderRadius: BorderRadius.circular(999),
+              color: c.brandPrimary,
+              borderRadius: BriskRadius.sm,
             ),
             child: _saving
                 ? const SizedBox(
                     width: 16,
                     height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : Text(
                     rtl ? 'ذخیره' : 'Save',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
+                    style: BriskType.labelStrong(
+                      isPersian: rtl,
+                      color: c.brandOnPrimary,
                     ),
                   ),
           ),
@@ -1492,16 +1605,18 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
     );
   }
 
-  Widget _buildPreview(BriskPalette p) {
-    final sizeLabel = _formatBytes(_fileSizeBytes);
-    final resLabel = (_videoWidth > 0 && _videoHeight > 0) ? '$_videoWidth×$_videoHeight' : '';
+  Widget _buildPreview(BriskColors c, bool rtl) {
+    final sizeLabel = _formatBytes(_fileSizeBytes, isRtl: rtl);
+    final resLabel = (_videoWidth > 0 && _videoHeight > 0)
+        ? BriskDigits.localize('$_videoWidth×$_videoHeight', isPersian: rtl)
+        : '';
 
     return Container(
       height: 220,
       decoration: BoxDecoration(
-        color: const Color(0xFF070C12),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        color: const Color(0xFF0D1117),
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: const Color(0xFF222B3A)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -1516,8 +1631,15 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
           else
             Center(
               child: _probing
-                  ? const CircularProgressIndicator(strokeWidth: 2.2)
-                  : Icon(Icons.videocam_rounded, size: 52, color: p.accent.withValues(alpha: 0.65)),
+                  ? const CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Color(0xFFB3C0D4),
+                    )
+                  : Icon(
+                      LucideIcons.video,
+                      size: 46,
+                      color: c.glacierAccent,
+                    ),
             ),
           Positioned(
             bottom: 10,
@@ -1527,30 +1649,46 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
               children: [
                 Flexible(
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
-                      color: const Color(0xC20B121A),
-                      borderRadius: BorderRadius.circular(8),
+                      color: c.mediaTimestampPill,
+                      borderRadius: BriskRadius.sm,
                     ),
                     child: Text(
                       widget.item.filename,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                      style: BriskType.caption(
+                        color: Colors.white,
+                        weight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
                 const Spacer(),
                 if (resLabel.isNotEmpty || sizeLabel.isNotEmpty)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: BriskSpacing.sp8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
-                      color: const Color(0xC20B121A),
-                      borderRadius: BorderRadius.circular(8),
+                      color: c.mediaTimestampPill,
+                      borderRadius: BriskRadius.sm,
                     ),
                     child: Text(
-                      [resLabel, sizeLabel].where((s) => s.isNotEmpty).join(' • '),
-                      style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                      [resLabel, sizeLabel]
+                          .where((s) => s.isNotEmpty)
+                          .join(' · '),
+                      textDirection: TextDirection.ltr,
+                      style: BriskType.micro(
+                        isPersian: rtl,
+                        color: const Color(0xFFD5DEEC),
+                        tabular: true,
+                      ),
                     ),
                   ),
               ],
@@ -1561,7 +1699,7 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
     );
   }
 
-  Widget _buildTrimTimeline(BriskPalette p, bool rtl) {
+  Widget _buildTrimTimeline(BriskColors c, bool rtl) {
     return Directionality(
       textDirection: TextDirection.ltr,
       child: LayoutBuilder(
@@ -1582,9 +1720,9 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                 // Filmstrip background
                 Positioned.fill(
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BriskRadius.sm,
                     child: Container(
-                      color: const Color(0xFF15212E),
+                      color: const Color(0xFF1F2734),
                       child: _thumbPaths.isEmpty
                           ? const SizedBox.expand()
                           : Row(
@@ -1611,8 +1749,10 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                   width: leftX,
                   child: Container(
                     decoration: const BoxDecoration(
-                      color: Color(0xB0070C12),
-                      borderRadius: BorderRadius.horizontal(left: Radius.circular(10)),
+                      color: Color(0xBD0D1117),
+                      borderRadius: BorderRadius.horizontal(
+                        left: Radius.circular(8),
+                      ),
                     ),
                   ),
                 ),
@@ -1624,8 +1764,10 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                   bottom: 0,
                   child: Container(
                     decoration: const BoxDecoration(
-                      color: Color(0xB0070C12),
-                      borderRadius: BorderRadius.horizontal(right: Radius.circular(10)),
+                      color: Color(0xBD0D1117),
+                      borderRadius: BorderRadius.horizontal(
+                        right: Radius.circular(8),
+                      ),
                     ),
                   ),
                 ),
@@ -1638,8 +1780,8 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                   child: IgnorePointer(
                     child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: p.accent, width: 2.5),
+                        borderRadius: BriskRadius.sm,
+                        border: Border.all(color: c.glacierAccent, width: 2.5),
                       ),
                     ),
                   ),
@@ -1655,14 +1797,17 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                     child: GestureDetector(
                       onHorizontalDragUpdate: (d) {
                         final deltaSec = (d.delta.dx / usableW) * _durationSec;
-                        final next = (_startSec + deltaSec).clamp(0.0, _endSec - minGapSec);
+                        final next = (_startSec + deltaSec)
+                            .clamp(0.0, _endSec - minGapSec);
                         setState(() => _startSec = next);
                         _updatePreviewForTime(next);
                       },
                       child: Container(
                         decoration: BoxDecoration(
-                          color: p.accent,
-                          borderRadius: const BorderRadius.horizontal(left: Radius.circular(8)),
+                          color: c.glacierAccent,
+                          borderRadius: const BorderRadius.horizontal(
+                            left: Radius.circular(8),
+                          ),
                         ),
                         child: const Center(
                           child: SizedBox(
@@ -1686,14 +1831,17 @@ class _VideoEditorDialogState extends State<_VideoEditorDialog> {
                     child: GestureDetector(
                       onHorizontalDragUpdate: (d) {
                         final deltaSec = (d.delta.dx / usableW) * _durationSec;
-                        final next = (_endSec + deltaSec).clamp(_startSec + minGapSec, _durationSec);
+                        final next = (_endSec + deltaSec)
+                            .clamp(_startSec + minGapSec, _durationSec);
                         setState(() => _endSec = next);
                         _updatePreviewForTime(next);
                       },
                       child: Container(
                         decoration: BoxDecoration(
-                          color: p.accent,
-                          borderRadius: const BorderRadius.horizontal(right: Radius.circular(8)),
+                          color: c.glacierAccent,
+                          borderRadius: const BorderRadius.horizontal(
+                            right: Radius.circular(8),
+                          ),
                         ),
                         child: const Center(
                           child: SizedBox(
@@ -1734,6 +1882,7 @@ class _IconChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     final enabled = onTap != null;
     return Tooltip(
       message: tooltip,
@@ -1741,25 +1890,24 @@ class _IconChip extends StatelessWidget {
         enabled: enabled,
         onTap: onTap,
         child: Container(
-          width: 32,
-          height: 32,
+          width: 34,
+          height: 34,
           decoration: BoxDecoration(
             color: active
-                ? const Color(0xFF2EA6FF).withValues(alpha: 0.25)
-                : Colors.white.withValues(alpha: enabled ? 0.08 : 0.04),
-            borderRadius: BorderRadius.circular(9),
+                ? c.surfaceSelected
+                : (enabled ? const Color(0xFF212936) : const Color(0xFF1A202B)),
+            borderRadius: BriskRadius.sm,
             border: Border.all(
-              color: active
-                  ? const Color(0xFF2EA6FF).withValues(alpha: 0.65)
-                  : Colors.white.withValues(alpha: 0.08),
+              color: active ? c.borderSelected : const Color(0xFF313D52),
             ),
           ),
+          alignment: Alignment.center,
           child: Icon(
             icon,
-            size: 17,
+            size: 16,
             color: enabled
-                ? (active ? const Color(0xFF66C0FF) : Colors.white.withValues(alpha: 0.88))
-                : Colors.white30,
+                ? (active ? c.glacierAccent : const Color(0xFFE2E8F0))
+                : const Color(0xFF5A6577),
           ),
         ),
       ),
@@ -1772,12 +1920,14 @@ class _PillOption extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.accent,
+    required this.isRtl,
     required this.onTap,
   });
 
   final String label;
   final bool selected;
   final Color accent;
+  final bool isRtl;
   final VoidCallback onTap;
 
   @override
@@ -1785,21 +1935,22 @@ class _PillOption extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
+        duration: const Duration(milliseconds: 120),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(999),
+          color: selected ? accent : const Color(0xFF212936),
+          borderRadius: BriskRadius.full,
           border: Border.all(
-            color: selected ? accent.withValues(alpha: 0.7) : Colors.white.withValues(alpha: 0.1),
+            color: selected ? accent : const Color(0xFF313D52),
           ),
         ),
         child: Text(
           label,
-          style: TextStyle(
-            color: selected ? Colors.white : Colors.white70,
-            fontSize: 12.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          style: BriskType.caption(
+            isPersian: isRtl,
+            color: selected ? Colors.white : const Color(0xFFD5DEEC),
+            weight: selected ? FontWeight.w600 : FontWeight.w500,
+            tabular: true,
           ),
         ),
       ),
@@ -1813,6 +1964,7 @@ class _EditorTab extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.accent,
+    required this.isRtl,
     required this.onTap,
   });
 
@@ -1820,6 +1972,7 @@ class _EditorTab extends StatelessWidget {
   final String label;
   final bool selected;
   final Color accent;
+  final bool isRtl;
   final VoidCallback onTap;
 
   @override
@@ -1828,23 +1981,27 @@ class _EditorTab extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: const Duration(milliseconds: 140),
         padding: const EdgeInsets.symmetric(vertical: 8),
         decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.24) : Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
+          color: selected ? accent : Colors.transparent,
+          borderRadius: BriskRadius.sm,
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 16, color: selected ? accent : Colors.white60),
+            Icon(
+              icon,
+              size: 16,
+              color: selected ? Colors.white : const Color(0xFF9BA9BF),
+            ),
             const SizedBox(width: 6),
             Text(
               label,
-              style: TextStyle(
-                color: selected ? Colors.white : Colors.white60,
-                fontSize: 13,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              style: BriskType.labelStrong(
+                isPersian: isRtl,
+                color: selected ? Colors.white : const Color(0xFF9BA9BF),
+                weight: selected ? FontWeight.w600 : FontWeight.w500,
               ),
             ),
           ],
@@ -1859,30 +2016,44 @@ class _AdjustSlider extends StatelessWidget {
     required this.label,
     required this.value,
     required this.accent,
+    required this.isRtl,
     required this.onChanged,
   });
 
   final String label;
   final double value;
   final Color accent;
+  final bool isRtl;
   final ValueChanged<double> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final pct = (value * 100).round();
+    final pctText = BriskDigits.localize(
+      pct > 0 ? '+$pct' : '$pct',
+      isPersian: isRtl,
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
             Text(
-              pct > 0 ? '+$pct' : '$pct',
-              style: const TextStyle(
-                color: Colors.white54,
-                fontSize: 11,
-                fontFeatures: [FontFeature.tabularFigures()],
+              label,
+              style: BriskType.micro(
+                isPersian: isRtl,
+                color: const Color(0xFFD5DEEC),
+                tabular: false,
+              ),
+            ),
+            Text(
+              pctText,
+              textDirection: TextDirection.ltr,
+              style: BriskType.micro(
+                isPersian: isRtl,
+                color: const Color(0xFF9BA9BF),
+                tabular: true,
               ),
             ),
           ],
@@ -1893,7 +2064,7 @@ class _AdjustSlider extends StatelessWidget {
             thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.5),
             overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
             activeTrackColor: accent,
-            inactiveTrackColor: Colors.white.withValues(alpha: 0.14),
+            inactiveTrackColor: const Color(0xFF2B3548),
             thumbColor: Colors.white,
           ),
           child: Slider(
@@ -1912,11 +2083,13 @@ class _MetaChip extends StatelessWidget {
   const _MetaChip({
     required this.label,
     required this.value,
+    required this.isRtl,
     this.accent,
   });
 
   final String label;
   final String value;
+  final bool isRtl;
   final Color? accent;
 
   @override
@@ -1924,10 +2097,11 @@ class _MetaChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: (accent ?? Colors.white).withValues(alpha: accent != null ? 0.16 : 0.06),
-        borderRadius: BorderRadius.circular(8),
+        color: const Color(0xFF212936),
+        borderRadius: BriskRadius.sm,
         border: Border.all(
-          color: (accent ?? Colors.white).withValues(alpha: accent != null ? 0.45 : 0.08),
+          color: accent ?? const Color(0xFF313D52),
+          width: 1.0,
         ),
       ),
       child: Row(
@@ -1935,15 +2109,20 @@ class _MetaChip extends StatelessWidget {
         children: [
           Text(
             '$label: ',
-            style: TextStyle(color: Colors.white.withValues(alpha: 0.56), fontSize: 11.5),
+            style: BriskType.micro(
+              isPersian: isRtl,
+              color: const Color(0xFF9BA9BF),
+              tabular: false,
+            ),
           ),
           Text(
             value,
-            style: TextStyle(
+            textDirection: TextDirection.ltr,
+            style: BriskType.caption(
+              isPersian: isRtl,
               color: accent ?? Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              fontFeatures: const [FontFeature.tabularFigures()],
+              weight: FontWeight.w600,
+              tabular: true,
             ),
           ),
         ],
@@ -1958,6 +2137,7 @@ class _TogglePill extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.accent,
+    required this.isRtl,
     this.onTap,
   });
 
@@ -1965,41 +2145,53 @@ class _TogglePill extends StatelessWidget {
   final String label;
   final bool selected;
   final Color accent;
+  final bool isRtl;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(11),
-          border: Border.all(
-            color: selected ? accent.withValues(alpha: 0.60) : Colors.white.withValues(alpha: 0.1),
+    final enabled = onTap != null;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.45,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: selected
+                ? const Color(0xFF1D304D)
+                : const Color(0xFF212936),
+            borderRadius: BriskRadius.md,
+            border: Border.all(
+              color: selected ? accent : const Color(0xFF313D52),
+              width: 1.0,
+            ),
           ),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 17, color: selected ? accent : Colors.white70),
-            const SizedBox(width: 7),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: selected ? Colors.white : Colors.white70,
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected ? accent : const Color(0xFFD5DEEC),
+              ),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.caption(
+                    isPersian: isRtl,
+                    color: selected ? Colors.white : const Color(0xFFD5DEEC),
+                    weight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

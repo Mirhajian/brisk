@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'app.dart';
+import 'core/emoji/emoji_catalog.dart';
 import 'platform/mini_window_service.dart';
 import 'platform/secure_storage.dart';
 import 'services/call_controller.dart';
@@ -33,6 +34,12 @@ Future<void> _initRustLib() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Load ordered Unicode/CLDR emoji catalog on ALL platforms before frame 1
+  // so Apple gets standard order/search and non-Apple gets zero system-emoji flash.
+  await BriskEmojiCatalog.instance.ensureLoaded().timeout(
+        const Duration(milliseconds: 1500),
+        onTimeout: () {},
+      );
   await _initRustLib();
 
   final matrixService = RustMatrixService();

@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
-import 'motion.dart';
+import '../design/design_system.dart';
 
-/// Displays a compact frosted dialog informing the user that a mentioned or
-/// requested account does not exist.
+/// Displays a compact solid-surface dialog informing the user that a mentioned
+/// or requested account does not exist (`DESIGN.md` Phase 2C).
 Future<void> showUserNotFoundDialog(
   BuildContext context, {
   String? username,
@@ -19,27 +19,14 @@ Future<void> showUserNotFoundDialog(
     context: context,
     barrierDismissible: true,
     barrierLabel: isRtl ? 'بستن پیام' : 'Dismiss dialog',
-    barrierColor: Colors.black.withValues(alpha: 0.36),
+    barrierColor: context.briskColors.scrim,
     transitionDuration:
-        animate ? const Duration(milliseconds: 190) : Duration.zero,
-    transitionBuilder: (_, anim, _, child) {
-      if (!animate) return child;
-      final curved = CurvedAnimation(parent: anim, curve: BriskCurves.snappy);
-      return FadeTransition(
-        opacity: anim,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.92, end: 1.0).animate(curved),
-          child: child,
-        ),
-      );
-    },
+        animate ? const Duration(milliseconds: 140) : Duration.zero,
+    transitionBuilder: (_, anim, _, child) => animate
+        ? FadeTransition(opacity: anim, child: child)
+        : child,
     pageBuilder: (ctx, _, _) {
-      final p = ctx.palette;
-      final isDark = Theme.of(ctx).brightness == Brightness.dark;
-      final primaryText = isDark ? Colors.white : const Color(0xFF141B22);
-      final borderColor = isDark
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.09);
+      final c = ctx.briskColors;
 
       return CallbackShortcuts(
         bindings: {
@@ -56,44 +43,58 @@ Future<void> showUserNotFoundDialog(
               child: Material(
                 color: Colors.transparent,
                 child: Padding(
-                  padding: const EdgeInsets.all(24),
+                  padding: const EdgeInsets.all(BriskSpacing.sp24),
                   child: SizedBox(
-                    width: 304,
-                    child: BriskGlassSurface(
-                      borderRadius: BorderRadius.circular(20),
-                      blurSigma: 24,
-                      borderColor: borderColor,
-                      borderWidth: 1.0,
-                      opacity: isDark ? 0.86 : 0.92,
+                    width: 312,
+                    child: Container(
                       padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+                      decoration: BoxDecoration(
+                        color: c.elevated,
+                        borderRadius: BriskRadius.lg,
+                        border: Border.all(color: c.borderSubtle),
+                      ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(
-                            'Brisk',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.2,
-                              color: primaryText,
+                          Center(
+                            child: Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: c.surface2,
+                                borderRadius: BriskRadius.md,
+                                border: Border.all(color: c.borderSubtle),
+                              ),
+                              child: Icon(
+                                LucideIcons.userX,
+                                size: 19,
+                                color: c.textSecondary,
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: BriskSpacing.sp12),
+                          Text(
+                            isRtl ? 'کاربر پیدا نشد' : 'User not found',
+                            textAlign: TextAlign.center,
+                            style: BriskType.sectionTitle(
+                              isPersian: isRtl,
+                              color: c.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: BriskSpacing.sp4),
                           Text(
                             isRtl
                                 ? 'متأسفانه به نظر می‌رسد این کاربر وجود ندارد.'
                                 : "Sorry, this user doesn't seem to exist.",
                             textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              height: 1.4,
-                              color: primaryText.withValues(alpha: 0.82),
+                            style: BriskType.bodyCompact(
+                              isPersian: isRtl,
+                              color: c.textSecondary,
                             ),
                           ),
                           if (hasUsername) ...[
-                            const SizedBox(height: 6),
+                            const SizedBox(height: BriskSpacing.sp8),
                             Directionality(
                               textDirection: TextDirection.ltr,
                               child: Text(
@@ -101,41 +102,19 @@ Future<void> showUserNotFoundDialog(
                                 textAlign: TextAlign.center,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
+                                style: BriskType.mono(
                                   fontSize: 12,
-                                  color: p.mutedText.withValues(alpha: 0.85),
+                                  color: c.textMuted,
                                 ),
                               ),
                             ),
                           ],
-                          const SizedBox(height: 18),
-                          PressScale(
-                            enabled: animate,
-                            pressedScale: 0.96,
-                            onTap: () => Navigator.of(ctx).pop(),
-                            child: Container(
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: p.accent,
-                                borderRadius: BorderRadius.circular(20),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: p.accent.withValues(alpha: 0.28),
-                                    blurRadius: 12,
-                                    offset: const Offset(0, 3),
-                                  ),
-                                ],
-                              ),
-                              alignment: Alignment.center,
-                              child: Text(
-                                isRtl ? 'باشه' : 'OK',
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
+                          const SizedBox(height: BriskSpacing.sp20),
+                          BriskButton(
+                            label: isRtl ? 'باشه' : 'OK',
+                            expand: true,
+                            isPersian: isRtl,
+                            onPressed: () => Navigator.of(ctx).pop(),
                           ),
                         ],
                       ),

@@ -1,1 +1,9 @@
+pub(crate) mod auth;
+pub(crate) mod crypto;
 pub mod matrix_api;
+pub(crate) mod rooms;
+pub(crate) mod saved_messages;
+pub(crate) mod sdk_timeline;
+pub(crate) mod send_queue;
+pub(crate) mod sync;
+pub(crate) mod timeline;

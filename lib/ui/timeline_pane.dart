@@ -1,6 +1,5 @@
-import 'dart:async' show Timer;
+import 'dart:async' show Timer, unawaited;
 import 'dart:io' show File, Platform;
-import 'dart:ui' show ImageFilter;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -8,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' hide TextDirection;
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/admin_commands.dart';
 import '../core/admin_response_parser.dart';
+import '../core/emoji/brisk_emoji.dart';
 import '../core/localization.dart';
 import '../core/text_direction.dart';
 import '../core/theme.dart';
@@ -24,16 +25,19 @@ import '../services/presence_store.dart';
 import '../state/app_controller.dart';
 import 'admin_bar.dart';
 import 'admin_console_view.dart';
+import 'design/design_system.dart';
 import 'group_call_stage.dart';
 import 'message_bubble.dart';
 import 'widgets/brisk_confirm_dialog.dart';
 import 'widgets/brisk_icons.dart';
+import 'widgets/expression_panel.dart';
 import 'widgets/forward_message_dialog.dart';
 import 'widgets/invite_card.dart';
 import 'widgets/media_album_bubble.dart';
 import 'widgets/media_lightbox.dart';
 import 'widgets/media_send_dialog.dart';
 import 'widgets/motion.dart';
+import 'widgets/saved_messages_panel.dart';
 
 class TimelinePane extends StatefulWidget {
   const TimelinePane({
@@ -70,7 +74,7 @@ class TimelinePane extends StatefulWidget {
 }
 
 class _TimelinePaneState extends State<TimelinePane> {
-  final TextEditingController _composer = TextEditingController();
+  final TextEditingController _composer = BriskEmojiTextEditingController();
   final FocusNode _focusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   bool _showEmojiPicker = false;
@@ -88,6 +92,16 @@ class _TimelinePaneState extends State<TimelinePane> {
   String? _lastReportedRoomId;
   String? _loadedRoomId;
   String? _lastEditingId;
+  String? _highlightedEventId;
+  Timer? _highlightTimer;
+  int _highlightPulseNonce = 0;
+  int _lastJumpNonce = 0;
+  String? _entranceRoomId;
+  bool _entranceSeeded = false;
+  int _maxKnownTimestampMs = 0;
+  final Set<String> _knownEntryKeys = {};
+  final Set<String> _freshEntryKeys = {};
+  Timer? _freshClearTimer;
 
   // Memoized timeline caches to avoid re-grouping/re-sorting/re-filtering on
   // scrolling, typing indicators, presence ticks, or selection changes.
@@ -145,29 +159,10 @@ class _TimelinePaneState extends State<TimelinePane> {
 
   static const MethodChannel _windowChannel = MethodChannel('io.github.mirhajian.brisk/mini_panel');
   static const MethodChannel _nativeChannel = MethodChannel('io.github.mirhajian.brisk/native');
-  static final DateFormat _monthDayFmt = DateFormat('MMMM d');
-  static final DateFormat _monthDayYearFmt = DateFormat('MMMM d, y');
   static final DateFormat _lightboxDateFmt = DateFormat('MMM d, HH:mm');
-  static const List<String> _quickEmojis = [
-    '😀', '😂', '🥹', '😍', '🤩', '😎', '🤔', '😅',
-    '👍', '👎', '👏', '🙏', '🔥', '✨', '🎉', '💯',
-    '❤️', '💙', '💚', '🧡', '⚡', '🚀', '✅', '⚠️',
-    '👀', '🎯', '💻', '🔒', '📎', '📞', '🎥', '🛠️',
-  ];
 
-  static String _formatDateHeader(DateTime dt, bool isRtl) {
-    final local = dt.toLocal();
-    final now = DateTime.now();
-    final today = DateTime.utc(now.year, now.month, now.day);
-    final target = DateTime.utc(local.year, local.month, local.day);
-    final diffDays = today.difference(target).inDays;
-    if (diffDays == 0) return isRtl ? 'امروز' : 'Today';
-    if (diffDays == 1) return isRtl ? 'دیروز' : 'Yesterday';
-    if (target.year == today.year) {
-      return _monthDayFmt.format(local);
-    }
-    return _monthDayYearFmt.format(local);
-  }
+  static String _formatDateHeader(DateTime dt, bool isRtl) =>
+      BriskDateFormatter.formatDateSeparator(dt.toLocal(), isPersian: isRtl);
 
   @override
   void initState() {
@@ -179,6 +174,8 @@ class _TimelinePaneState extends State<TimelinePane> {
   @override
   void dispose() {
     _stickyHideTimer?.cancel();
+    _highlightTimer?.cancel();
+    _freshClearTimer?.cancel();
     if (_lastReportedRoomId != null && _lastReportedScrolledUp == true) {
       widget.controller.setTimelineScrolledUp(_lastReportedRoomId!, false);
     }
@@ -368,7 +365,7 @@ class _TimelinePaneState extends State<TimelinePane> {
           !(room.isAdminRoom && widget.controller.adminConsoleMode) &&
           !widget.controller.isLoadingOlderMessages &&
           pos.maxScrollExtent > 0 &&
-          pos.pixels >= pos.maxScrollExtent - 40) {
+          pos.pixels >= pos.maxScrollExtent - 300) {
         widget.controller.loadOlderMessages(room.id);
       }
     }
@@ -424,6 +421,12 @@ class _TimelinePaneState extends State<TimelinePane> {
     _selectedMsgIds.clear();
     _entryRowKeys.clear();
     _dateSepKeys.clear();
+    _entranceRoomId = roomId;
+    _entranceSeeded = false;
+    _maxKnownTimestampMs = 0;
+    _knownEntryKeys.clear();
+    _freshEntryKeys.clear();
+    _freshClearTimer?.cancel();
     _latestEntries = const [];
     _cachedEntryRoomId = null;
     _cachedEntryMsgsRef = null;
@@ -570,6 +573,118 @@ class _TimelinePaneState extends State<TimelinePane> {
 
   GlobalKey _keyForDateSep(String entryKey) =>
       _dateSepKeys.putIfAbsent(entryKey, GlobalKey.new);
+
+  Future<void> _openTagsEditor(ChatMessage msg) async {
+    final c = widget.controller;
+    final s = AppStrings(c.language);
+    final updated = await showSavedTagsEditorDialog(
+      context,
+      initialTags: c.tagsForSavedMessage(msg),
+      suggestions: c.allSavedTags,
+      isRtl: s.isRtl,
+      previewText: msg.body,
+    );
+    if (updated != null && mounted) {
+      await c.updateSavedMessageTags(msg.id, updated);
+    }
+  }
+
+  void _jumpToEventId(String eventId) {
+    if (!mounted || eventId.isEmpty) return;
+    final c = widget.controller;
+    if (c.showingSavedMessages && c.activeSavedTagFilter != null) {
+      c.clearSavedTagFilter();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollAndHighlightEvent(eventId);
+      });
+      return;
+    }
+    _scrollAndHighlightEvent(eventId);
+  }
+
+  void _scrollAndHighlightEvent(String eventId) {
+    String? targetEntryKey;
+    for (final entry in _latestEntries) {
+      if (entry.messageIds.contains(eventId)) {
+        targetEntryKey = entry.key;
+        break;
+      }
+    }
+    if (targetEntryKey != null) {
+      final ctx = _entryRowKeys[targetEntryKey]?.currentContext;
+      if (ctx != null) {
+        final disableAnim = !BriskMotion.isEnabled(
+          context,
+          settingEnabled: widget.controller.animationsEnabled,
+        );
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.45,
+          duration: disableAnim
+              ? Duration.zero
+              : const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    }
+    _highlightTimer?.cancel();
+    setState(() {
+      _highlightedEventId = eventId;
+      _highlightPulseNonce++;
+    });
+    _highlightTimer = Timer(BriskDurations.jump, () {
+      if (!mounted) return;
+      setState(() {
+        if (_highlightedEventId == eventId) _highlightedEventId = null;
+      });
+    });
+  }
+
+  void _syncEntranceEntries(
+    String roomId,
+    List<_TimelineEntry> entries, {
+    required bool isLoading,
+  }) {
+    if (_entranceRoomId != roomId) {
+      _entranceRoomId = roomId;
+      _entranceSeeded = false;
+      _maxKnownTimestampMs = 0;
+      _knownEntryKeys.clear();
+      _freshEntryKeys.clear();
+      _freshClearTimer?.cancel();
+    }
+    if (isLoading) {
+      _entranceSeeded = false;
+      return;
+    }
+    if (!_entranceSeeded) {
+      for (final entry in entries) {
+        _knownEntryKeys.add(entry.key);
+        final ts = entry.lastTimestamp.millisecondsSinceEpoch;
+        if (ts > _maxKnownTimestampMs) _maxKnownTimestampMs = ts;
+      }
+      _entranceSeeded = true;
+      return;
+    }
+    var addedFresh = false;
+    for (final entry in entries) {
+      if (_knownEntryKeys.add(entry.key)) {
+        final ts = entry.lastTimestamp.millisecondsSinceEpoch;
+        if (ts >= _maxKnownTimestampMs) {
+          _maxKnownTimestampMs = ts;
+          _freshEntryKeys.add(entry.key);
+          addedFresh = true;
+        }
+      }
+    }
+    if (addedFresh) {
+      _freshClearTimer?.cancel();
+      _freshClearTimer = Timer(const Duration(milliseconds: 350), () {
+        if (!mounted || _freshEntryKeys.isEmpty) return;
+        setState(_freshEntryKeys.clear);
+      });
+    }
+  }
 
   void _clearSelection() {
     if (_selectedMsgIds.isEmpty) return;
@@ -955,25 +1070,30 @@ class _TimelinePaneState extends State<TimelinePane> {
     );
     if (result == null || result.items.isEmpty) return;
     final caption = result.caption.trim();
-    if (result.items.length > 1) {
-      await c.sendMediaBatch(
-        items: result.items
-            .map((it) => (
-                  filePath: it.path,
-                  filename: it.filename,
-                  mimeType: result.compress ? it.mimeType : 'application/octet-stream',
-                ))
-            .toList(growable: false),
-        caption: caption,
-      );
-    } else {
-      final it = result.items.first;
-      await c.sendFile(
-        filePath: it.path,
-        filename: it.filename,
-        mimeType: result.compress ? it.mimeType : 'application/octet-stream',
-        caption: caption,
-      );
+    try {
+      if (result.items.length > 1) {
+        await c.sendMediaBatch(
+          items: result.items
+              .map((it) => (
+                    filePath: it.path,
+                    filename: it.filename,
+                    mimeType:
+                        result.compress ? it.mimeType : 'application/octet-stream',
+                  ))
+              .toList(growable: false),
+          caption: caption,
+        );
+      } else {
+        final it = result.items.first;
+        await c.sendFile(
+          filePath: it.path,
+          filename: it.filename,
+          mimeType: result.compress ? it.mimeType : 'application/octet-stream',
+          caption: caption,
+        );
+      }
+    } finally {
+      await cleanupBriskEditedTempFiles(result.tempFilesToCleanup);
     }
   }
 
@@ -1103,16 +1223,12 @@ class _TimelinePaneState extends State<TimelinePane> {
     _clearSelection();
   }
 
-  void _saveSelectedMessages(RoomSummary room, List<ChatMessage> msgs) {
+  Future<void> _saveSelectedMessages(
+      RoomSummary room, List<ChatMessage> msgs) async {
     if (msgs.isEmpty) return;
     final c = widget.controller;
-    for (final m in msgs) {
-      c.savedMessagesStore.addForwarded(
-        text: m.body,
-        sourceRoom: room.displayName,
-        sourceSender: m.senderName,
-      );
-    }
+    await c.saveMessagesToSavedMessages(room: room, messages: msgs);
+    if (!mounted) return;
     final isRtl = c.strings.isRtl;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1127,26 +1243,16 @@ class _TimelinePaneState extends State<TimelinePane> {
     _clearSelection();
   }
 
-  Color _avatarBase(String id) {
-    const palette = [
-      Color(0xFF4F8FF7),
-      Color(0xFF39A87B),
-      Color(0xFFE08B3E),
-      Color(0xFFD9647A),
-      Color(0xFF816EE8),
-      Color(0xFF3FA6B8),
-    ];
-    final hash = id.codeUnits.fold<int>(0, (acc, c) => (acc * 37 + c) & 0x7fffffff);
-    return palette[hash % palette.length];
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
     final s = c.strings;
     final p = context.palette;
     final room = c.selectedRoom;
-    final animate = c.animationsEnabled;
+    final animate = BriskMotion.isEnabled(
+      context,
+      settingEnabled: c.animationsEnabled,
+    );
 
     if (room == null) {
       return ChatWallpaperLayer(
@@ -1189,9 +1295,24 @@ class _TimelinePaneState extends State<TimelinePane> {
         ? botMessages.where((m) => m.timestampMs > seenBotTs && !m.isOwn).length
         : 0;
 
-    final messages = room.isAdminRoom
+    final isSaved = c.isSavedMessagesRoom(room.id);
+    final activeTagFilter = isSaved ? c.activeSavedTagFilter : null;
+    if (c.pendingJumpToEventId != null && c.pendingJumpNonce != _lastJumpNonce) {
+      _lastJumpNonce = c.pendingJumpNonce;
+      final targetId = c.pendingJumpToEventId!;
+      c.consumePendingJumpToEvent();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _jumpToEventId(targetId);
+      });
+    }
+    final baseMessages = room.isAdminRoom
         ? (isBotThread ? botMessages : humanAdminMessages)
         : allRoomMessages;
+    final messages = (isSaved && activeTagFilter != null)
+        ? baseMessages
+            .where((m) => c.tagsForSavedMessage(m).contains(activeTagFilter))
+            .toList(growable: false)
+        : baseMessages;
     final hasUnavailableKeyMessages = !room.isInvite &&
         !isConsoleOpen &&
         _cachedHasUnavailableKeys;
@@ -1211,10 +1332,12 @@ class _TimelinePaneState extends State<TimelinePane> {
     final isMacOS = !kIsWeb && Platform.isMacOS;
     final useCtrlShortcuts = !kIsWeb && (Platform.isWindows || Platform.isLinux);
     final searchInChatLabel =
-        useCtrlShortcuts ? s.searchInChat.replaceAll('⌘', 'Ctrl+') : s.searchInChat;
-    final needsTrafficLightInset =
-        isMacOS && (widget.showBackButton || widget.reserveTrafficLightSpace);
-    final headerAvatarColor = room.isAdminRoom ? const Color(0xFFE88D38) : _avatarBase(room.id);
+        useCtrlShortcuts ? s.searchInChat.replaceAll('Cmd+', 'Ctrl+') : s.searchInChat;
+    final colors = context.briskColors;
+    final headerAvatarColor = BriskAvatarHelper.toneFor(
+      (room.isDirect ? c.directPeerUserId(room) : null) ?? room.avatarColorSeed,
+      colors,
+    );
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -1224,8 +1347,8 @@ class _TimelinePaneState extends State<TimelinePane> {
       },
       child: ChatWallpaperLayer(
       wallpaper: c.wallpaper,
-      baseColor: p.chatBg,
-      accent: p.accent,
+      baseColor: colors.canvas,
+      accent: colors.brandPrimary,
       child: Column(
         children: [
           GestureDetector(
@@ -1236,66 +1359,84 @@ class _TimelinePaneState extends State<TimelinePane> {
               }
             },
             child: Container(
-            height: needsTrafficLightInset ? 84 : 58,
-            padding: EdgeInsets.fromLTRB(
-              12,
-              needsTrafficLightInset ? 30 : 6,
-              10,
-              0,
-            ),
+            height: 58,
+            padding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
             decoration: BoxDecoration(
-              color: p.headerBg,
-              border: Border(bottom: BorderSide(color: p.divider)),
+              color: colors.surface1,
+              border: Border(bottom: BorderSide(color: colors.borderSubtle)),
             ),
-            child: Row(
+            child: LayoutBuilder(
+              builder: (context, headerBox) {
+                final isCompactHeader = headerBox.maxWidth < 560;
+                return Row(
               children: [
                 if (widget.showBackButton && widget.onBack != null)
-                  PressScale(
-                    enabled: animate,
-                    onTap: widget.onBack,
-                    child: Tooltip(
-                      message: s.back,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                        child: Icon(
-                          s.isRtl ? Icons.arrow_forward_ios_rounded : Icons.arrow_back_ios_new_rounded,
-                          size: 17,
-                          color: p.accent,
-                        ),
-                      ),
+                  BriskIconButton(
+                    tooltip: s.back,
+                    color: colors.textPrimary,
+                    icon: const Icon(
+                      LucideIcons.chevronLeftDir,
+                      size: 20,
                     ),
+                    onPressed: widget.onBack,
                   ),
                 Expanded(
                   child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BriskRadius.md,
                     onTap: widget.onToggleInfo ?? c.toggleInfoPanel,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
                         children: [
                           BriskAvatar(
-                            initials: room.initials,
-                            color: headerAvatarColor,
+                            initials: BriskAvatarHelper.initialsFor(
+                              c.isSavedMessagesRoom(room.id)
+                                  ? (s.isRtl ? 'پیام‌های ذخیره‌شده' : 'Saved Messages')
+                                  : room.displayName,
+                            ),
+                            color: c.isSavedMessagesRoom(room.id)
+                                ? colors.brandPrimary
+                                : headerAvatarColor,
                             size: 36,
-                            showStatusDot: room.isDirect &&
+                            isOnline: !c.isSavedMessagesRoom(room.id) &&
+                                room.isDirect &&
                                 (() {
                                   final peerId = c.directPeerUserId(room);
                                   return peerId != null && c.presenceStore.isUserOnline(peerId);
                                 })(),
-                            statusDotColor: const Color(0xFF34C759),
-                            imageBytes: c.cachedAvatarBytes(room.avatarUrl),
-                            imageKey: room.avatarUrl,
-                            imageLoader: room.avatarUrl != null
+                            statusDotColor: colors.statusOnline,
+                            statusRingColor: colors.surface1,
+                            imageBytes: c.isSavedMessagesRoom(room.id)
+                                ? null
+                                : c.cachedAvatarBytes(room.avatarUrl),
+                            imageKey: c.isSavedMessagesRoom(room.id)
+                                ? null
+                                : room.avatarUrl,
+                            imageLoader: !c.isSavedMessagesRoom(room.id) &&
+                                    room.avatarUrl != null
                                 ? () => c.getAvatarBytes(room.avatarUrl!)
                                 : null,
-                            child: room.isAdminRoom
-                                ? const Icon(Icons.terminal_rounded, color: Colors.white, size: 17)
-                                : null,
+                            child: c.isSavedMessagesRoom(room.id)
+                                ? Icon(
+                                    LucideIcons.bookmark,
+                                    color: colors.brandOnPrimary,
+                                    size: 16,
+                                  )
+                                : room.isAdminRoom
+                                    ? Icon(
+                                        LucideIcons.terminal,
+                                        color: BriskAvatarHelper.foregroundFor(
+                                          headerAvatarColor,
+                                          colors,
+                                        ),
+                                        size: 16,
+                                      )
+                                    : null,
                           ),
                           const SizedBox(width: 10),
-                          Flexible(
+                          Expanded(
                             child: Column(
+                              mainAxisSize: MainAxisSize.min,
                               mainAxisAlignment: MainAxisAlignment.center,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -1303,50 +1444,88 @@ class _TimelinePaneState extends State<TimelinePane> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Flexible(
-                                      child: Text(
-                                        room.displayName,
+                                      child: BriskEmojiText(
+                                        c.isSavedMessagesRoom(room.id)
+                                            ? (s.isRtl
+                                                ? 'پیام‌های ذخیره‌شده'
+                                                : 'Saved Messages')
+                                            : room.displayName,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 14,
-                                          letterSpacing: -0.1,
+                                        style: BriskType.sectionTitle(
+                                          isPersian: c.isSavedMessagesRoom(room.id)
+                                              ? s.isRtl
+                                              : BidiDetector.detect(room.displayName) ==
+                                                  TextDirection.rtl,
+                                          color: colors.textPrimary,
                                         ),
                                       ),
                                     ),
-                                    if (room.isEncrypted) ...[
-                                      const SizedBox(width: 5),
-                                      const BriskLockGlyph(size: 12, color: Color(0xFF3CCB7F)),
+                                    if (!isCompactHeader &&
+                                        room.encryptionState !=
+                                            RoomEncryptionState.encrypted) ...[
+                                      const SizedBox(width: 8),
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 170),
+                                        child: BriskUnencryptedWarning(
+                                          state: room.encryptionState,
+                                          compact: room.isAdminRoom,
+                                          isPersian: s.isRtl,
+                                          size: 12,
+                                        ),
+                                      ),
                                     ],
-                                    if (room.isAdminRoom) ...[
+                                    if (!isCompactHeader && room.isAdminRoom) ...[
                                       const SizedBox(width: 6),
                                       Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                                         decoration: BoxDecoration(
-                                          color: Colors.orangeAccent.withValues(alpha: 0.2),
-                                          borderRadius: BorderRadius.circular(4),
+                                          color: colors.statusWarningSubtle,
+                                          borderRadius: BriskRadius.sm,
+                                          border: Border.all(color: colors.statusWarningBorder),
                                         ),
                                         child: Text(
                                           s.adminBadge,
-                                          style: const TextStyle(
-                                            fontSize: 9,
-                                            fontWeight: FontWeight.w700,
-                                            color: Colors.orangeAccent,
-                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: BriskType.micro(
+                                            isPersian: s.isRtl,
+                                            color: colors.statusWarning,
+                                            weight: FontWeight.w600,
+                                            tabular: false,
+                                          ).copyWith(fontSize: 10, height: 1.15),
                                         ),
                                       ),
                                     ],
                                   ],
                                 ),
                                 () {
+                                  if (isSaved) {
+                                    final countDigits = BriskDigits.localize(
+                                      '${allRoomMessages.length}',
+                                      isPersian: s.isRtl,
+                                    );
+                                    return Text(
+                                      s.isRtl
+                                          ? 'فضای شخصی رمزنگاری‌شده · $countDigits مورد'
+                                          : 'Encrypted personal space · $countDigits items',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: BriskType.caption(
+                                        isPersian: s.isRtl,
+                                        color: colors.textMuted,
+                                        tabular: true,
+                                      ),
+                                    );
+                                  }
                                   final typing = c.typingLabelForRoom(room.id);
                                   if (typing != null) {
                                     return Text(
                                       typing,
-                                      style: TextStyle(
-                                        fontSize: 11.2,
-                                        color: p.accent,
-                                        fontWeight: FontWeight.w500,
+                                      style: BriskType.caption(
+                                        isPersian: s.isRtl,
+                                        color: colors.glacierAccent,
+                                        weight: FontWeight.w500,
                                       ),
                                     );
                                   }
@@ -1363,25 +1542,32 @@ class _TimelinePaneState extends State<TimelinePane> {
                                       );
                                       return Text(
                                         label,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: peerInfo.isOnline ? p.accent : p.mutedText,
-                                          fontWeight: peerInfo.isOnline
+                                        style: BriskType.caption(
+                                          isPersian: s.isRtl,
+                                          color: peerInfo.isOnline
+                                              ? colors.statusOnline
+                                              : colors.textMuted,
+                                          weight: peerInfo.isOnline
                                               ? FontWeight.w500
                                               : FontWeight.w400,
                                         ),
                                       );
                                     }
                                     return Text(
-                                      room.isEncrypted
-                                          ? (s.isRtl ? 'گفتگوی خصوصی رمزنگاری‌شده' : 'Private chat · encrypted')
-                                          : (s.isRtl ? 'گفتگوی خصوصی' : 'Private chat'),
-                                      style: TextStyle(fontSize: 11, color: p.mutedText),
+                                      s.isRtl ? 'گفتگوی خصوصی' : 'Private chat',
+                                      style: BriskType.caption(
+                                        isPersian: s.isRtl,
+                                        color: colors.textMuted,
+                                      ),
                                     );
                                   }
                                   return Text(
-                                    '${room.memberCount} ${s.members}',
-                                    style: TextStyle(fontSize: 11, color: p.mutedText),
+                                    '${BriskDigits.localize('${room.memberCount}', isPersian: s.isRtl)} ${s.members}',
+                                    style: BriskType.caption(
+                                      isPersian: s.isRtl,
+                                      color: colors.textMuted,
+                                      tabular: true,
+                                    ),
                                   );
                                 }(),
                               ],
@@ -1392,26 +1578,17 @@ class _TimelinePaneState extends State<TimelinePane> {
                     ),
                   ),
                 ),
-                if (widget.callController != null && !room.isAdminRoom && !room.isInvite) ...[
+                if (widget.callController != null &&
+                    !room.isAdminRoom &&
+                    !room.isInvite &&
+                    !c.isSavedMessagesRoom(room.id)) ...[
                   if (!room.isDirect)
-                    IconButton(
+                    BriskIconButton(
                       tooltip: s.isRtl ? 'صحنه تماس گروهی' : 'Group call stage',
-                      style: IconButton.styleFrom(
-                        hoverColor: p.hoverChat,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      icon: BriskGroupCallGlyph(
-                        size: 20,
-                        color: (widget.callController!.isInCall &&
-                                widget.callController!.roomId == room.id &&
-                                widget.callController!.isGroupCall)
-                            ? p.accent
-                            : p.mutedText,
-                        active: widget.callController!.isInCall &&
-                            widget.callController!.roomId == room.id &&
-                            widget.callController!.isGroupCall,
-                        animate: animate,
-                      ),
+                      isActive: widget.callController!.isInCall &&
+                          widget.callController!.roomId == room.id &&
+                          widget.callController!.isGroupCall,
+                      icon: const Icon(LucideIcons.users, size: 18),
                       onPressed: () async {
                         final discovery = await c.matrixService.checkMatrixRtcSupport();
                         if (!context.mounted) return;
@@ -1436,24 +1613,13 @@ class _TimelinePaneState extends State<TimelinePane> {
                         layoutCtrl.dispose();
                       },
                     ),
-                  IconButton(
+                  const SizedBox(width: BriskSpacing.sp4),
+                  BriskIconButton(
                     tooltip: s.call,
-                    style: IconButton.styleFrom(
-                      hoverColor: p.hoverChat,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: BriskVoiceCallGlyph(
-                      size: 19,
-                      color: (widget.callController!.isInCall &&
-                              widget.callController!.roomId == room.id &&
-                              !widget.callController!.isVideo)
-                          ? p.accent
-                          : p.mutedText,
-                      ringing: widget.callController!.isInCall &&
-                          widget.callController!.roomId == room.id &&
-                          !widget.callController!.isVideo,
-                      animate: animate,
-                    ),
+                    isActive: widget.callController!.isInCall &&
+                        widget.callController!.roomId == room.id &&
+                        !widget.callController!.isVideo,
+                    icon: const Icon(LucideIcons.phone, size: 18),
                     onPressed: () => widget.callController!.startCall(
                       targetRoomId: room.id,
                       targetPeerName: room.displayName,
@@ -1461,24 +1627,13 @@ class _TimelinePaneState extends State<TimelinePane> {
                       isGroupCall: !room.isDirect,
                     ),
                   ),
-                  IconButton(
+                  const SizedBox(width: BriskSpacing.sp4),
+                  BriskIconButton(
                     tooltip: s.videoCall,
-                    style: IconButton.styleFrom(
-                      hoverColor: p.hoverChat,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: BriskVideoCallGlyph(
-                      size: 20,
-                      color: (widget.callController!.isInCall &&
-                              widget.callController!.roomId == room.id &&
-                              widget.callController!.isVideo)
-                          ? p.accent
-                          : p.mutedText,
-                      live: widget.callController!.isInCall &&
-                          widget.callController!.roomId == room.id &&
-                          widget.callController!.isVideo,
-                      animate: animate,
-                    ),
+                    isActive: widget.callController!.isInCall &&
+                        widget.callController!.roomId == room.id &&
+                        widget.callController!.isVideo,
+                    icon: const Icon(LucideIcons.video, size: 18),
                     onPressed: () => widget.callController!.startCall(
                       targetRoomId: room.id,
                       targetPeerName: room.displayName,
@@ -1488,12 +1643,29 @@ class _TimelinePaneState extends State<TimelinePane> {
                   ),
                 ],
                 if (room.isAdminRoom && !room.isInvite) ...[
-                  _AdminRoomModePill(
-                    isConsole: isConsoleOpen,
+                  _AdminModeSwitcher(
+                    selectedIndex: isConsoleOpen ? 0 : (isBotThread ? 2 : 1),
+                    botUnreadCount: unreadBotCount,
                     isRtl: s.isRtl,
-                    onChanged: (console) {
-                      c.setAdminConsoleMode(console);
-                      if (!console) {
+                    compact: isCompactHeader,
+                    onSelect: (index) {
+                      if (index == 0) {
+                        c.setAdminConsoleMode(true);
+                      } else if (index == 1) {
+                        c.setAdminConsoleMode(false);
+                        c.setAdminBotThread(false);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _focusNode.requestFocus();
+                        });
+                      } else {
+                        if (botMessages.isNotEmpty) {
+                          c.markBotThreadSeen(
+                            room.id,
+                            botMessages.last.timestampMs,
+                          );
+                        }
+                        c.setAdminConsoleMode(false);
+                        c.setAdminBotThread(true);
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (mounted) _focusNode.requestFocus();
                         });
@@ -1502,24 +1674,47 @@ class _TimelinePaneState extends State<TimelinePane> {
                   ),
                   const SizedBox(width: 6),
                 ],
-                if (!room.isAdminRoom || !isConsoleOpen)
-                  IconButton(
+                if (!room.isAdminRoom || !isConsoleOpen) ...[
+                  const SizedBox(width: BriskSpacing.sp4),
+                  BriskIconButton(
                     tooltip: searchInChatLabel,
-                    style: IconButton.styleFrom(
-                      hoverColor: p.hoverChat,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: Icon(
-                      Icons.search_rounded,
-                      size: 19,
-                      color: c.showInChatSearch ? p.accent : p.mutedText,
-                    ),
+                    isActive: c.showInChatSearch,
+                    icon: const Icon(LucideIcons.search, size: 18),
                     onPressed: c.toggleInChatSearch,
                   ),
+                ],
+                if (!room.isInvite) ...[
+                  const SizedBox(width: BriskSpacing.sp4),
+                  BriskIconButton(
+                    tooltip: s.roomInfo,
+                    icon: const Icon(LucideIcons.panelRight, size: 18),
+                    onPressed: widget.onToggleInfo ?? c.toggleInfoPanel,
+                  ),
+                ],
               ],
+            );
+              },
             ),
           ),
           ),
+          if (widget.showBackButton &&
+              (c.syncState == SyncConnectionState.disconnected ||
+                  c.syncState == SyncConnectionState.error))
+            BriskStatusBanner(
+              message: c.syncState == SyncConnectionState.error
+                  ? (s.isRtl
+                      ? 'خطای همگام‌سازی — در حال تلاش مجدد…'
+                      : 'Connection issue — messages will queue until reconnected')
+                  : (s.isRtl
+                      ? 'آفلاین — پیام‌ها در صف ذخیره می‌شوند'
+                      : 'Offline — messages will queue until reconnected'),
+              variant: c.syncState == SyncConnectionState.error
+                  ? BriskStatusBannerVariant.error
+                  : BriskStatusBannerVariant.offline,
+              actionLabel: s.retry,
+              onAction: () => unawaited(c.matrixService.startSync()),
+              isPersian: s.isRtl,
+            ),
           AnimatedSize(
             duration: animate ? BriskDurations.fast : Duration.zero,
             curve: BriskCurves.easeOut,
@@ -1527,15 +1722,18 @@ class _TimelinePaneState extends State<TimelinePane> {
                 ? Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                     decoration: BoxDecoration(
-                      color: p.headerBg,
-                      border: Border(bottom: BorderSide(color: p.divider)),
+                      color: colors.surface1,
+                      border: Border(bottom: BorderSide(color: colors.borderSubtle)),
                     ),
                     child: SizedBox(
-                      height: 34,
+                      height: 36,
                       child: TextField(
                         autofocus: true,
                         onChanged: c.setInChatSearchQuery,
-                        style: const TextStyle(fontSize: 12.5),
+                        style: BriskType.bodyCompact(
+                          isPersian: s.isRtl,
+                          color: colors.textPrimary,
+                        ),
                         decoration: InputDecoration(
                           hintText: searchInChatLabel,
                           prefixIcon: const Icon(Icons.search_rounded, size: 16),
@@ -1554,43 +1752,51 @@ class _TimelinePaneState extends State<TimelinePane> {
           ),
           if (pinnedMsg != null)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
-                color: p.headerBg.withValues(alpha: 0.96),
-                border: Border(bottom: BorderSide(color: p.divider)),
+                color: colors.surface1,
+                border: Border(bottom: BorderSide(color: colors.borderSubtle)),
               ),
               child: Row(
                 children: [
-                  Container(
-                    width: 2.5,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      color: p.accent,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(width: 9),
+                  BriskPinIndicator(size: 14, color: colors.glacierAccent),
+                  const SizedBox(width: BriskSpacing.sp8),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          s.pinnedMessage,
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: p.accent),
+                    child: InkWell(
+                      borderRadius: BriskRadius.sm,
+                      onTap: () => _jumpToEventId(pinnedMsg.id),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              s.pinnedMessage,
+                              style: BriskType.caption(
+                                isPersian: s.isRtl,
+                                color: colors.glacierAccent,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                            BriskEmojiText(
+                              pinnedMsg.body,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: BriskType.bodyCompact(
+                                isPersian: BidiDetector.detect(pinnedMsg.body) ==
+                                    TextDirection.rtl,
+                                color: colors.textSecondary,
+                              ),
+                            ),
+                          ],
                         ),
-                        Text(
-                          pinnedMsg.body,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close_rounded, size: 15),
+                  BriskIconButton(
+                    tooltip: s.unpin,
+                    icon: const Icon(Icons.close_rounded, size: 16),
                     onPressed: () => c.togglePin(room, pinnedMsg),
                   ),
                 ],
@@ -1633,23 +1839,6 @@ class _TimelinePaneState extends State<TimelinePane> {
               ),
             )
           else ...[
-          if (room.isAdminRoom)
-            _AdminThreadSwitcherBar(
-              isBotThread: isBotThread,
-              botUnreadCount: unreadBotCount,
-              humanCount: humanAdminMessages.length,
-              botCount: botMessages.length,
-              isRtl: s.isRtl,
-              onSelectThread: (botThread) {
-                if (botThread && botMessages.isNotEmpty) {
-                  c.markBotThreadSeen(room.id, botMessages.last.timestampMs);
-                }
-                c.setAdminBotThread(botThread);
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) _focusNode.requestFocus();
-                });
-              },
-            ),
           if (room.isAdminRoom && isBotThread)
             Container(
               width: double.infinity,
@@ -1675,6 +1864,42 @@ class _TimelinePaneState extends State<TimelinePane> {
                 ],
               ),
             ),
+          if (isSaved && activeTagFilter != null)
+            Container(
+              key: const ValueKey('saved-active-tag-bar'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              decoration: BoxDecoration(
+                color: colors.brandSubtle,
+                border: Border(bottom: BorderSide(color: colors.borderSelected)),
+              ),
+              child: Row(
+                children: [
+                  Icon(LucideIcons.hash, size: 14, color: colors.brandPrimary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      s.isRtl
+                          ? 'نمایش پیام‌های دارای برچسب #$activeTagFilter (${BriskDigits.localize('${messages.length}', isPersian: true)})'
+                          : 'Filtering by #$activeTagFilter (${messages.length})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: BriskType.caption(
+                        isPersian: s.isRtl,
+                        color: colors.brandPrimary,
+                        weight: FontWeight.w600,
+                        tabular: true,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('saved-clear-tag-filter'),
+                    onPressed: c.clearSavedTagFilter,
+                    child: Text(s.isRtl ? 'حذف فیلتر' : 'Clear'),
+                  ),
+                ],
+              ),
+            ),
           if (hasUnavailableKeyMessages)
             _DesktopRestoreKeysBanner(
               isRtl: s.isRtl,
@@ -1690,7 +1915,9 @@ class _TimelinePaneState extends State<TimelinePane> {
                     isRtl: s.isRtl,
                     onForward: () => _forwardMessages(selectedMessages),
                     onCopy: () => _copySelectedMessages(selectedMessages),
-                    onSave: () => _saveSelectedMessages(room, selectedMessages),
+                    onSave: isSaved
+                        ? null
+                        : () => _saveSelectedMessages(room, selectedMessages),
                     onDelete: allSelectedAreOwn
                         ? () => _animateDeleteMany(selectedMessages)
                         : null,
@@ -1712,6 +1939,11 @@ class _TimelinePaneState extends State<TimelinePane> {
                   isBotThread,
                 );
                 _latestEntries = entries;
+                _syncEntranceEntries(
+                  room.id,
+                  entries,
+                  isLoading: c.isLoadingCurrentRoom,
+                );
                 return Stack(
               key: _timelineViewportKey,
               clipBehavior: Clip.hardEdge,
@@ -1851,7 +2083,7 @@ class _TimelinePaneState extends State<TimelinePane> {
                         ),
                         controller: _scrollController,
                         reverse: true,
-                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        padding: const EdgeInsets.fromLTRB(0, 14, 0, 10),
                         itemCount: entries.length + 1,
                         itemBuilder: (_, reverseIndex) {
                           if (reverseIndex == entries.length) {
@@ -1904,10 +2136,11 @@ class _TimelinePaneState extends State<TimelinePane> {
                                 onCallBack = null;
                               }
                             }
-                            return Column(
+                            return RepaintBoundary(
                               key: ValueKey('call-row-${entry.key}'),
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
                                 if (showDateSep)
                                   Padding(
                                     padding: const EdgeInsets.symmetric(vertical: 9),
@@ -1946,6 +2179,7 @@ class _TimelinePaneState extends State<TimelinePane> {
                                   ),
                                 ),
                               ],
+                              ),
                             );
                           }
 
@@ -1973,122 +2207,139 @@ class _TimelinePaneState extends State<TimelinePane> {
                               ? _avatarUrlForMember(members, entry.senderId)
                               : null;
 
-                          return Column(
+                          return RepaintBoundary(
                             key: ValueKey('msg-row-${entry.key}'),
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (showDateSep)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 9),
-                                  child: Container(
-                                    key: _keyForDateSep(entry.key),
-                                    height: _stickyPillHeight,
-                                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                                    decoration: BoxDecoration(
-                                      color: p.datePillBg,
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                    child: Column(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          _formatDateHeader(entry.timestamp, s.isRtl),
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            height: 1.0,
-                                            color: p.datePillText,
-                                          ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (showDateSep)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 10),
+                                    child: Container(
+                                      key: _keyForDateSep(entry.key),
+                                      height: _stickyPillHeight,
+                                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                                      decoration: BoxDecoration(
+                                        color: colors.surface2,
+                                        borderRadius: BriskRadius.full,
+                                        border: Border.all(
+                                          color: colors.borderSubtle,
+                                          width: 1.0,
                                         ),
-                                      ],
+                                      ),
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            _formatDateHeader(entry.timestamp, s.isRtl),
+                                            style: BriskType.micro(
+                                              isPersian: s.isRtl,
+                                              color: colors.textSecondary,
+                                              weight: FontWeight.w600,
+                                              tabular: true,
+                                            ).copyWith(height: 1.0),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                ),
-                            AnimatedSize(
-                              duration: animate ? BriskDurations.fast : Duration.zero,
-                              curve: BriskCurves.easeOut,
-                              child: AnimatedOpacity(
-                                duration: animate ? BriskDurations.fast : Duration.zero,
-                                opacity: isDeleting ? 0.0 : 1.0,
-                                child: isDeleting
-                                    ? const SizedBox(width: double.infinity, height: 0)
-                                    : Container(
-                                        key: _keyForEntry(entry.key),
-                                        child: entry.isAlbum
-                                            ? _AlbumBubbleRow(
-                                                items: entry.items,
-                                                showSender: !groupedWithPrev && !room.isDirect,
-                                                showAvatar: !room.isDirect,
-                                                senderAvatarUrl: memberAvatar,
-                                                senderAvatarBytes:
-                                                    c.cachedAvatarBytes(memberAvatar),
-                                                senderAvatarLoader: memberAvatar != null &&
-                                                        memberAvatar.isNotEmpty
-                                                    ? () => c.getAvatarBytes(memberAvatar)
-                                                    : null,
-                                                groupedWithPrev: groupedWithPrev,
-                                                groupedWithNext: groupedWithNext,
-                                                strings: s,
-                                                fontSize: c.messageFontSize,
-                                                bubbleRadius: c.bubbleRadius,
-                                                animationsEnabled: animate,
-                                                animateEntrance: reverseIndex < 3,
-                                                isPinned: entry.items.any(
-                                                  (m) => room.pinnedEventIds.contains(m.id),
-                                                ),
-                                                repliedMessage: replied,
-                                                mediaLoader: c.getMediaBytes,
-                                                uploadProgressFor: c.uploadProgressFor,
-                                                onCancelUpload: c.cancelUpload,
-                                                onOpenMedia: (m) =>
-                                                    _openGalleryForMessage(m, galleryMessages),
-                                                selectionMode: _selectionMode,
-                                                isSelected: isSelected,
-                                                onSelectStart: () =>
-                                                    _startSelectionForEntry(entry),
-                                                onToggleSelect: () =>
-                                                    _toggleSelectionForEntry(entry),
-                                                onAvatarTap: widget.onOpenUserProfile,
-                                                onMentionTap: widget.onOpenUserProfile,
-                                                onReply: () {
-                                                  c.startReply(entry.first);
-                                                  _focusNode.requestFocus();
-                                                },
-                                                onDelete: entry.isOwn
-                                                    ? () => _animateDeleteMany(entry.items)
-                                                    : null,
-                                                onReact: (emoji) =>
-                                                    c.reactToMessage(entry.last, emoji),
-                                                onTogglePin: () =>
-                                                    c.togglePin(room, entry.first),
-                                                onSave: () =>
-                                                    _saveSelectedMessages(room, entry.items),
-                                                onForward: () => _forwardMessages(entry.items),
-                                                onCopy: () => _copySelectedMessages(entry.items),
-                                              )
-                                            : () {
-                                                final msg = entry.singleMessage!;
-                                                final isLocalUploading =
-                                                    msg.id.startsWith('local-');
-                                                return MessageBubble(
-                                                  message: msg,
-                                                  showSender: !groupedWithPrev && !room.isDirect,
-                                                  showAvatar: !room.isDirect,
-                                                  senderAvatarUrl: memberAvatar,
-                                                  senderAvatarBytes:
-                                                      c.cachedAvatarBytes(memberAvatar),
-                                                  senderAvatarLoader: memberAvatar != null &&
-                                                          memberAvatar.isNotEmpty
-                                                      ? () => c.getAvatarBytes(memberAvatar)
-                                                      : null,
-                                                  groupedWithPrev: groupedWithPrev,
-                                                  groupedWithNext: groupedWithNext,
-                                                  strings: s,
-                                                  fontSize: c.messageFontSize,
-                                                  bubbleRadius: c.bubbleRadius,
-                                                  animationsEnabled: animate,
-                                                  animateEntrance: reverseIndex < 3,
+                            if (isDeleting)
+                              const SizedBox(width: double.infinity, height: 0)
+                            else
+                              () {
+                                final isHighlighted = _highlightedEventId != null &&
+                                    entry.messageIds.contains(_highlightedEventId);
+                                final animateRowEntrance =
+                                    _freshEntryKeys.contains(entry.key);
+                                return KeyedSubtree(
+                                  key: _keyForEntry(entry.key),
+                                  child: entry.isAlbum
+                                      ? BriskJumpHighlight(
+                                          highlighted: isHighlighted,
+                                          enabled: animate,
+                                          pulseKey: _highlightPulseNonce,
+                                          borderRadius: BriskRadius.md,
+                                          child: _AlbumBubbleRow(
+                                            items: entry.items,
+                                            showSender: !groupedWithPrev && !room.isDirect,
+                                            showAvatar: !room.isDirect,
+                                            senderAvatarUrl: memberAvatar,
+                                            senderAvatarBytes:
+                                                c.cachedAvatarBytes(memberAvatar),
+                                            senderAvatarLoader: memberAvatar != null &&
+                                                    memberAvatar.isNotEmpty
+                                                ? () => c.getAvatarBytes(memberAvatar)
+                                                : null,
+                                            groupedWithPrev: groupedWithPrev,
+                                            groupedWithNext: groupedWithNext,
+                                            strings: s,
+                                            fontSize: c.messageFontSize,
+                                            bubbleRadius: c.bubbleRadius,
+                                            animationsEnabled: animate,
+                                            animateEntrance: animateRowEntrance,
+                                            isPinned: entry.items.any(
+                                              (m) => room.pinnedEventIds.contains(m.id),
+                                            ),
+                                            repliedMessage: replied,
+                                            mediaLoader: c.getMediaBytes,
+                                            uploadProgressFor: c.uploadProgressFor,
+                                            onCancelUpload: c.cancelUpload,
+                                            onOpenMedia: (m) =>
+                                                _openGalleryForMessage(m, galleryMessages),
+                                            selectionMode: _selectionMode,
+                                            isSelected: isSelected,
+                                            onSelectStart: () =>
+                                                _startSelectionForEntry(entry),
+                                            onToggleSelect: () =>
+                                                _toggleSelectionForEntry(entry),
+                                            onAvatarTap: widget.onOpenUserProfile,
+                                            onMentionTap: widget.onOpenUserProfile,
+                                            onReply: () {
+                                              c.startReply(entry.first);
+                                              _focusNode.requestFocus();
+                                            },
+                                            onDelete: entry.isOwn
+                                                ? () => _animateDeleteMany(entry.items)
+                                                : null,
+                                            onReact: (emoji) =>
+                                                c.reactToMessage(entry.last, emoji),
+                                            onTogglePin: () =>
+                                                c.togglePin(room, entry.first),
+                                            onSave: isSaved
+                                                ? null
+                                                : () => _saveSelectedMessages(
+                                                    room,
+                                                    entry.items,
+                                                  ),
+                                            onForward: () => _forwardMessages(entry.items),
+                                            onCopy: () => _copySelectedMessages(entry.items),
+                                          ),
+                                        )
+                                      : () {
+                                          final msg = entry.singleMessage!;
+                                          final isLocalUploading =
+                                              msg.id.startsWith('local-');
+                                          return MessageBubble(
+                                            message: msg,
+                                            showSender: !groupedWithPrev && !room.isDirect,
+                                            showAvatar: !room.isDirect,
+                                            senderAvatarUrl: memberAvatar,
+                                            senderAvatarBytes:
+                                                c.cachedAvatarBytes(memberAvatar),
+                                            senderAvatarLoader: memberAvatar != null &&
+                                                    memberAvatar.isNotEmpty
+                                                ? () => c.getAvatarBytes(memberAvatar)
+                                                : null,
+                                            groupedWithPrev: groupedWithPrev,
+                                            groupedWithNext: groupedWithNext,
+                                            strings: s,
+                                            fontSize: c.messageFontSize,
+                                            bubbleRadius: c.bubbleRadius,
+                                            animationsEnabled: animate,
+                                            animateEntrance: animateRowEntrance,
+                                            highlighted: isHighlighted,
+                                            highlightPulseKey: _highlightPulseNonce,
                                                   isPinned: room.pinnedEventIds.contains(msg.id),
                                                   repliedMessage: replied,
                                                   mediaLoader: c.getMediaBytes,
@@ -2108,6 +2359,18 @@ class _TimelinePaneState extends State<TimelinePane> {
                                                       _toggleSelectionForEntry(entry),
                                                   onAvatarTap: widget.onOpenUserProfile,
                                                   onMentionTap: widget.onOpenUserProfile,
+                                                  onRetry: msg.deliveryStatus == DeliveryStatus.failed
+                                                      ? () {
+                                                          final match = pending
+                                                              .where((q) =>
+                                                                  q.localId == msg.id ||
+                                                                  q.body == msg.body)
+                                                              .firstOrNull;
+                                                          if (match != null) {
+                                                            c.retryPending(match);
+                                                          }
+                                                        }
+                                                      : null,
                                                   mentionResolver: c.resolveMentionPreview,
                                                   onReply: () {
                                                     c.startReply(msg);
@@ -2122,32 +2385,43 @@ class _TimelinePaneState extends State<TimelinePane> {
                                                   onReact: (emoji) =>
                                                       c.reactToMessage(msg, emoji),
                                                   onTogglePin: () => c.togglePin(room, msg),
-                                                  onSave: () {
-                                                    c.savedMessagesStore.addForwarded(
-                                                      text: msg.body,
-                                                      sourceRoom: room.displayName,
-                                                      sourceSender: msg.senderName,
-                                                    );
-                                                    ScaffoldMessenger.of(context).showSnackBar(
-                                                      SnackBar(
-                                                        content: Text(
-                                                          s.isRtl
-                                                              ? 'در پیام‌های ذخیره‌شده قرار گرفت'
-                                                              : 'Saved to Saved Messages',
-                                                        ),
-                                                        duration:
-                                                            const Duration(milliseconds: 1600),
-                                                      ),
-                                                    );
-                                                  },
+                                                  onEditTags: isSaved
+                                                      ? () => _openTagsEditor(msg)
+                                                      : null,
+                                                  savedTags: isSaved
+                                                      ? c.tagsForSavedMessage(msg)
+                                                      : const [],
+                                                  onTagTap: isSaved
+                                                      ? c.setSavedTagFilter
+                                                      : null,
+                                                  onSave: isSaved
+                                                      ? null
+                                                      : () async {
+                                                          await c.saveMessageToSavedMessages(
+                                                            room: room,
+                                                            message: msg,
+                                                          );
+                                                          if (!context.mounted) return;
+                                                          ScaffoldMessenger.of(context).showSnackBar(
+                                                            SnackBar(
+                                                              content: Text(
+                                                                s.isRtl
+                                                                    ? 'در پیام‌های ذخیره‌شده قرار گرفت'
+                                                                    : 'Saved to Saved Messages',
+                                                              ),
+                                                              duration:
+                                                                  const Duration(milliseconds: 1600),
+                                                            ),
+                                                          );
+                                                        },
                                                   onForward: () => _showForwardDialog(msg),
                                                 );
                                               }(),
-                                      ),
-                              ),
+                                );
+                              }(),
+                              ],
                             ),
-                          ],
-                        );
+                          );
                       },
                     ),
                   ),
@@ -2170,49 +2444,31 @@ class _TimelinePaneState extends State<TimelinePane> {
                               duration: animate ? _stickyFadeDuration : Duration.zero,
                               curve: Curves.easeOutCubic,
                               child: Center(
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(12),
-                                  child: BackdropFilter(
-                                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                                    child: Container(
-                                      height: _stickyPillHeight,
-                                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                                      decoration: BoxDecoration(
-                                        color: p.datePillBg,
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: Theme.of(context).brightness == Brightness.dark
-                                              ? Colors.white.withValues(alpha: 0.10)
-                                              : Colors.black.withValues(alpha: 0.06),
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(
-                                              alpha: Theme.of(context).brightness == Brightness.dark
-                                                  ? 0.26
-                                                  : 0.10,
-                                            ),
-                                            blurRadius: 10,
-                                            offset: const Offset(0, 3),
-                                          ),
-                                        ],
-                                      ),
-                                      child: Column(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            _stickyDateLabel!,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
-                                              height: 1.0,
-                                              color: p.datePillText,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                child: Container(
+                                  height: _stickyPillHeight,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  decoration: BoxDecoration(
+                                    color: colors.surface2,
+                                    borderRadius: BriskRadius.full,
+                                    border: Border.all(
+                                      color: colors.borderSubtle,
+                                      width: 1.0,
                                     ),
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        _stickyDateLabel!,
+                                        style: BriskType.micro(
+                                          isPersian: s.isRtl,
+                                          color: colors.textSecondary,
+                                          weight: FontWeight.w600,
+                                          tabular: true,
+                                        ).copyWith(height: 1.0),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
@@ -2231,10 +2487,10 @@ class _TimelinePaneState extends State<TimelinePane> {
                       visible: _showScrollToBottom,
                       unreadCount: room.unreadCount,
                       enabled: animate,
-                      backgroundColor: p.surfaceElevated,
-                      iconColor: p.mutedText,
-                      borderColor: p.divider,
-                      badgeColor: p.accent,
+                      backgroundColor: colors.elevated,
+                      iconColor: colors.textSecondary,
+                      borderColor: colors.borderSubtle,
+                      badgeColor: colors.brandPrimary,
                       onTap: _scrollToBottom,
                     ),
                   ),
@@ -2247,45 +2503,106 @@ class _TimelinePaneState extends State<TimelinePane> {
           for (final item in pending)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              color: Colors.redAccent.withValues(alpha: 0.14),
-              child: Row(
-                children: [
-                  const Icon(Icons.error_outline_rounded, size: 16, color: Colors.redAccent),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      item.body,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12),
-                    ),
+              decoration: BoxDecoration(
+                color: item.status == PendingSendStatus.failedPermanent
+                    ? colors.statusDangerSubtle
+                    : item.status == PendingSendStatus.pausedTransient
+                        ? colors.statusWarningSubtle
+                        : colors.glacierSubtle,
+                border: Border(
+                  top: BorderSide(
+                    color: item.status == PendingSendStatus.failedPermanent
+                        ? colors.statusDangerBorder
+                        : item.status == PendingSendStatus.pausedTransient
+                            ? colors.statusWarningBorder
+                            : colors.borderSelected,
                   ),
-                  TextButton(onPressed: () => c.retryPending(item), child: Text(s.retry)),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 15),
-                    onPressed: () => c.dismissPending(item.localId),
+                ),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: BriskSpacing.timelineMaxWidth),
+                  child: Row(
+                    children: [
+                      Icon(
+                        item.status == PendingSendStatus.failedPermanent
+                            ? Icons.error_outline_rounded
+                            : item.status == PendingSendStatus.pausedTransient
+                                ? Icons.pause_circle_outline_rounded
+                                : Icons.schedule_rounded,
+                        size: 16,
+                        color: item.status == PendingSendStatus.failedPermanent
+                            ? colors.statusDangerText
+                            : item.status == PendingSendStatus.pausedTransient
+                                ? colors.statusWarning
+                                : colors.glacierAccent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          item.error.isNotEmpty ? '${item.body} · ${item.error}' : item.body,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: BriskType.caption(
+                            isPersian: s.isRtl,
+                            color: item.status == PendingSendStatus.failedPermanent
+                                ? colors.statusDangerText
+                                : item.status == PendingSendStatus.pausedTransient
+                                    ? colors.statusWarning
+                                    : colors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      if (item.status != PendingSendStatus.sending)
+                        BriskButton(
+                          label: s.retry,
+                          variant: BriskButtonVariant.secondary,
+                          compact: true,
+                          isPersian: s.isRtl,
+                          onPressed: () => c.retryPending(item),
+                        ),
+                      const SizedBox(width: 4),
+                      BriskIconButton(
+                        tooltip: s.isRtl ? 'بستن' : 'Dismiss',
+                        icon: const Icon(Icons.close_rounded, size: 15),
+                        onPressed: () => c.dismissPending(item.localId),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           if (c.isUploading)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              color: p.headerBg,
-              child: Row(
-                children: [
-                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                  const SizedBox(width: 10),
-                  Text(s.uploading, style: TextStyle(fontSize: 12, color: p.mutedText)),
-                ],
+              decoration: BoxDecoration(
+                color: colors.surface1,
+                border: Border(top: BorderSide(color: colors.borderSubtle)),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: BriskSpacing.timelineMaxWidth),
+                  child: Row(
+                    children: [
+                      Icon(Icons.upload_rounded, size: 15, color: colors.glacierAccent),
+                      const SizedBox(width: 8),
+                      Text(
+                        s.uploading,
+                        style: BriskType.caption(
+                          isPersian: s.isRtl,
+                          color: colors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           if (c.sendError != null && pending.isEmpty)
-            Container(
-              width: double.infinity,
-              color: Colors.redAccent.withValues(alpha: 0.16),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: Text(c.sendError!, style: const TextStyle(fontSize: 12, color: Colors.redAccent)),
+            BriskStatusBanner(
+              message: c.sendError!,
+              variant: BriskStatusBannerVariant.error,
+              isPersian: s.isRtl,
             ),
           if (room.isAdminRoom && isBotThread)
             AdminShortcutsBar(
@@ -2303,38 +2620,52 @@ class _TimelinePaneState extends State<TimelinePane> {
             curve: BriskCurves.easeOut,
             child: (c.replyingTo != null || c.editingMessage != null)
                 ? Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
-                      color: p.headerBg,
-                      border: Border(top: BorderSide(color: p.divider)),
+                      color: colors.surface1,
+                      border: Border(top: BorderSide(color: colors.borderSubtle)),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          c.editingMessage != null ? Icons.edit_rounded : Icons.reply_rounded,
-                          size: 16,
-                          color: p.accent,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: BriskSpacing.timelineMaxWidth,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            c.editingMessage != null
-                                ? '${s.edit}: ${c.editingMessage!.body}'
-                                : '${s.reply} · ${c.replyingTo!.senderName}: ${c.replyingTo!.body}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
-                          ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              c.editingMessage != null
+                                  ? Icons.edit_rounded
+                                  : Icons.reply_rounded,
+                              size: 16,
+                              color: c.editingMessage != null
+                                  ? colors.brandText
+                                  : colors.glacierAccent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: BriskEmojiText(
+                                c.editingMessage != null
+                                    ? '${s.edit}: ${c.editingMessage!.body}'
+                                    : '${s.reply} · ${c.replyingTo!.senderName}: ${c.replyingTo!.body}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: BriskType.bodyCompact(
+                                  isPersian: s.isRtl,
+                                  color: colors.textSecondary,
+                                ),
+                              ),
+                            ),
+                            BriskIconButton(
+                              tooltip: s.isRtl ? 'لغو' : 'Cancel',
+                              icon: const Icon(Icons.close_rounded, size: 16),
+                              onPressed: () {
+                                c.clearReplyOrEdit();
+                                _composer.clear();
+                              },
+                            ),
+                          ],
                         ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.close_rounded, size: 16),
-                          onPressed: () {
-                            c.clearReplyOrEdit();
-                            _composer.clear();
-                          },
-                        ),
-                      ],
+                      ),
                     ),
                   )
                 : const SizedBox.shrink(),
@@ -2343,35 +2674,23 @@ class _TimelinePaneState extends State<TimelinePane> {
             duration: animate ? BriskDurations.normal : Duration.zero,
             curve: BriskCurves.easeOut,
             child: _showEmojiPicker
-                ? Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: p.surfaceElevated,
-                      border: Border(top: BorderSide(color: p.divider)),
-                    ),
-                    child: Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
-                        for (final e in _quickEmojis)
-                          PressScale(
-                            enabled: animate,
-                            onTap: () => _insertEmoji(e),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                              child: Text(e, style: const TextStyle(fontSize: 20)),
-                            ),
-                          ),
-                      ],
+                ? SizedBox(
+                    height: 380,
+                    width: double.infinity,
+                    child: ExpressionPanel(
+                      fullWidth: true,
+                      animationsEnabled: animate,
+                      onSelectEmoji: _insertEmoji,
+                      onClose: () => setState(() => _showEmojiPicker = false),
                     ),
                   )
                 : const SizedBox.shrink(),
           ),
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
             decoration: BoxDecoration(
-              color: p.headerBg,
-              border: Border(top: BorderSide(color: p.divider)),
+              color: colors.surface1,
+              border: Border(top: BorderSide(color: colors.borderSubtle)),
             ),
             child: ValueListenableBuilder<TextEditingValue>(
               valueListenable: _composer,
@@ -2379,21 +2698,16 @@ class _TimelinePaneState extends State<TimelinePane> {
                 final hasText = value.text.trim().isNotEmpty || c.editingMessage != null;
                 final inputDir = BidiDetector.detect(value.text, fallback: s.direction);
                 final isMultiline = value.text.contains('\n');
-                final isDark = Theme.of(context).brightness == Brightness.dark;
+                final isInputPersian = inputDir == TextDirection.rtl;
 
                 return Row(
                   crossAxisAlignment:
                       isMultiline ? CrossAxisAlignment.end : CrossAxisAlignment.center,
                   children: [
-                    SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: IconButton(
-                        tooltip: s.attachFile,
-                        padding: EdgeInsets.zero,
-                        icon: Icon(Icons.attach_file_rounded, color: p.mutedText, size: 20),
-                        onPressed: c.isUploading ? null : _pickAndSendFile,
-                      ),
+                    BriskIconButton(
+                      tooltip: s.attachFile,
+                      icon: const Icon(LucideIcons.paperclip, size: 19),
+                      onPressed: c.isUploading ? null : _pickAndSendFile,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
@@ -2424,117 +2738,125 @@ class _TimelinePaneState extends State<TimelinePane> {
                           }
                           return KeyEventResult.ignored;
                         },
-                        child: Container(
-                          constraints: const BoxConstraints(minHeight: 38),
-                          decoration: BoxDecoration(
-                            color: p.searchFill,
-                            borderRadius: BorderRadius.circular(19),
-                            border: Border.all(
-                              color: isDark
-                                  ? Colors.white.withValues(alpha: 0.08)
-                                  : Colors.black.withValues(alpha: 0.08),
+                        child: ListenableBuilder(
+                          listenable: _focusNode,
+                          builder: (_, _) => Container(
+                            constraints: const BoxConstraints(minHeight: 40),
+                            decoration: BoxDecoration(
+                              color: colors.surface2,
+                              borderRadius: BriskRadius.md,
+                              border: Border.all(
+                                color: _focusNode.hasFocus
+                                    ? colors.brandPrimary
+                                    : colors.borderSubtle,
+                                width: _focusNode.hasFocus ? 1.5 : 1.0,
+                              ),
                             ),
-                          ),
-                          child: Row(
-                            crossAxisAlignment:
-                                isMultiline ? CrossAxisAlignment.end : CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: _composer,
-                                  focusNode: _focusNode,
-                                  minLines: 1,
-                                  maxLines: 7,
-                                  textDirection: inputDir,
-                                  style: TextStyle(
-                                    fontSize: c.messageFontSize,
-                                    fontWeight: FontWeight.w400,
-                                    height: 1.32,
-                                  ),
-                                  onChanged: (t) => c.updateDraft(room.id, t),
-                                  decoration: InputDecoration(
-                                    filled: false,
-                                    hintText: room.isAdminRoom && isBotThread
-                                        ? s.adminCommandHint
-                                        : s.messageHint,
-                                    hintStyle: TextStyle(fontSize: 13.2, color: p.mutedText),
-                                    border: InputBorder.none,
-                                    enabledBorder: InputBorder.none,
-                                    focusedBorder: InputBorder.none,
-                                    isDense: true,
-                                    contentPadding: const EdgeInsets.fromLTRB(15, 9, 6, 9),
+                            child: Row(
+                              crossAxisAlignment: isMultiline
+                                  ? CrossAxisAlignment.end
+                                  : CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _composer,
+                                    focusNode: _focusNode,
+                                    minLines: 1,
+                                    maxLines: 7,
+                                    textDirection: inputDir,
+                                    cursorColor: colors.brandPrimary,
+                                    style: BriskType.body(
+                                      isPersian: isInputPersian,
+                                      color: colors.textPrimary,
+                                    ).copyWith(fontSize: c.messageFontSize),
+                                    onChanged: (t) => c.updateDraft(room.id, t),
+                                    decoration: InputDecoration(
+                                      filled: false,
+                                      hintText: room.isAdminRoom && isBotThread
+                                          ? s.adminCommandHint
+                                          : s.messageHint,
+                                      hintStyle: BriskType.bodyCompact(
+                                        isPersian: s.isRtl,
+                                        color: colors.textMuted,
+                                      ),
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                                    ),
                                   ),
                                 ),
-                              ),
-                              SizedBox(
-                                width: 34,
-                                height: 34,
-                                child: IconButton(
+                                BriskIconButton(
                                   tooltip: s.emoji,
-                                  padding: EdgeInsets.zero,
+                                  isActive: _showEmojiPicker,
                                   icon: Icon(
                                     _showEmojiPicker
-                                        ? Icons.keyboard_rounded
-                                        : Icons.sentiment_satisfied_alt_outlined,
-                                    color: _showEmojiPicker ? p.accent : p.mutedText,
-                                    size: 19,
+                                        ? LucideIcons.x
+                                        : LucideIcons.smile,
+                                    size: 18,
                                   ),
                                   onPressed: widget.onToggleExpressions ??
                                       () => setState(() => _showEmojiPicker = !_showEmojiPicker),
                                 ),
-                              ),
-                              const SizedBox(width: 4),
-                            ],
+                                const SizedBox(width: 2),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    SizedBox(
-                      width: 38,
-                      height: 38,
-                      child: AnimatedSwitcher(
-                        duration: animate ? BriskDurations.fast : Duration.zero,
-                        transitionBuilder: (child, anim) => ScaleTransition(
-                          scale: CurvedAnimation(parent: anim, curve: BriskCurves.spring),
-                          child: FadeTransition(opacity: anim, child: child),
+                    AnimatedSwitcher(
+                      duration: animate ? BriskDurations.fast : Duration.zero,
+                      switchInCurve: BriskCurves.easeOut,
+                      switchOutCurve: BriskCurves.easeOut,
+                      transitionBuilder: (child, animation) => FadeTransition(
+                        opacity: animation,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.85, end: 1.0)
+                              .animate(animation),
+                          child: child,
                         ),
-                        child: (hasText || room.isAdminRoom)
-                            ? PressScale(
-                                key: ValueKey(c.editingMessage != null ? 'btn-save' : 'btn-send'),
-                                enabled: animate,
-                                child: IconButton.filled(
-                                  tooltip: s.send,
-                                  style: IconButton.styleFrom(
-                                    backgroundColor: p.accent,
-                                    minimumSize: const Size(38, 38),
-                                    padding: EdgeInsets.zero,
-                                  ),
-                                  icon: Icon(
-                                    c.editingMessage != null
-                                        ? Icons.check_rounded
-                                        : Icons.arrow_upward_rounded,
-                                    color: Colors.white,
-                                    size: 20,
-                                  ),
-                                  onPressed: _handleSend,
-                                ),
-                              )
-                            : IconButton(
-                                key: const ValueKey('btn-mic'),
-                                tooltip: s.voiceMessage,
-                                padding: EdgeInsets.zero,
-                                icon: Icon(Icons.mic_none_rounded, color: p.mutedText, size: 22),
-                                onPressed: () {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(s.voiceRecorderNotWired),
-                                      duration: const Duration(seconds: 2),
-                                    ),
-                                  );
-                                },
-                              ),
                       ),
+                      child: (hasText || room.isAdminRoom)
+                          ? BriskIconButton(
+                              key: ValueKey(
+                                c.editingMessage != null ? 'btn-save' : 'btn-send',
+                              ),
+                              tooltip: s.send,
+                              size: 40,
+                              backgroundColor: hasText
+                                  ? colors.brandPrimary
+                                  : colors.surface2,
+                              hoverColor: hasText
+                                  ? colors.brandPrimaryHover
+                                  : colors.surface2,
+                              color: hasText
+                                  ? colors.brandOnPrimary
+                                  : colors.textMuted,
+                              icon: Icon(
+                                c.editingMessage != null
+                                    ? LucideIcons.check
+                                    : LucideIcons.sendHorizontal,
+                                size: 18,
+                              ),
+                              onPressed: _handleSend,
+                            )
+                          : BriskIconButton(
+                              key: const ValueKey('btn-mic'),
+                              tooltip: s.voiceMessage,
+                              size: 40,
+                              icon: const Icon(LucideIcons.mic, size: 19),
+                              onPressed: () {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(s.voiceRecorderNotWired),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                            ),
                     ),
                   ],
                 );
@@ -2606,7 +2928,7 @@ class _SelectionActionBar extends StatelessWidget {
     required this.isRtl,
     required this.onForward,
     required this.onCopy,
-    required this.onSave,
+    this.onSave,
     this.onDelete,
     required this.onCancel,
   });
@@ -2616,17 +2938,13 @@ class _SelectionActionBar extends StatelessWidget {
   final bool isRtl;
   final VoidCallback onForward;
   final VoidCallback onCopy;
-  final VoidCallback onSave;
+  final VoidCallback? onSave;
   final VoidCallback? onDelete;
   final VoidCallback onCancel;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark
-        ? const Color(0xCC171B22)
-        : const Color(0xDCFFFFFF);
+    final c = context.briskColors;
 
     Widget actionBtn({
       required IconData icon,
@@ -2634,9 +2952,9 @@ class _SelectionActionBar extends StatelessWidget {
       required VoidCallback onTap,
       Color? color,
     }) {
-      final col = color ?? Theme.of(context).colorScheme.onSurface;
+      final col = color ?? c.textPrimary;
       return InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BriskRadius.sm,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -2647,9 +2965,8 @@ class _SelectionActionBar extends StatelessWidget {
               const SizedBox(width: 5),
               Text(
                 label,
-                style: TextStyle(
-                  fontSize: 12.2,
-                  fontWeight: FontWeight.w600,
+                style: BriskType.labelStrong(
+                  isPersian: isRtl,
                   color: col,
                 ),
               ),
@@ -2659,81 +2976,75 @@ class _SelectionActionBar extends StatelessWidget {
       );
     }
 
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          decoration: BoxDecoration(
-            color: bg,
-            border: Border(bottom: BorderSide(color: p.divider)),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      decoration: BoxDecoration(
+        color: c.surface1,
+        border: Border(bottom: BorderSide(color: c.borderSubtle)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+            decoration: BoxDecoration(
+              color: c.surfaceSelected,
+              borderRadius: BriskRadius.full,
+              border: Border.all(color: c.borderSelected),
+            ),
+            child: Text(
+              isRtl ? '$count انتخاب‌شده' : '$count selected',
+              style: BriskType.caption(
+                isPersian: isRtl,
+                color: c.brandText,
+                weight: FontWeight.w600,
+                tabular: true,
+              ),
+            ),
           ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                decoration: BoxDecoration(
-                  color: p.accent.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  isRtl ? '$count انتخاب‌شده' : '$count Selected',
-                  style: TextStyle(
-                    fontSize: 12.2,
-                    fontWeight: FontWeight.w700,
-                    color: p.accent,
+          const SizedBox(width: 10),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  actionBtn(
+                    icon: Icons.shortcut_rounded,
+                    label: isRtl ? 'فوروارد' : 'Forward',
+                    color: c.brandText,
+                    onTap: onForward,
                   ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      actionBtn(
-                        icon: Icons.shortcut_rounded,
-                        label: isRtl ? 'فوروارد' : 'Forward',
-                        color: p.accent,
-                        onTap: onForward,
-                      ),
-                      actionBtn(
-                        icon: Icons.copy_rounded,
-                        label: isRtl ? 'کپی' : 'Copy',
-                        onTap: onCopy,
-                      ),
-                      actionBtn(
-                        icon: Icons.bookmark_add_outlined,
-                        label: isRtl ? 'ذخیره' : 'Save',
-                        onTap: onSave,
-                      ),
-                      if (canDelete && onDelete != null)
-                        actionBtn(
-                          icon: Icons.delete_outline_rounded,
-                          label: isRtl ? 'حذف' : 'Delete',
-                          color: const Color(0xFFE56065),
-                          onTap: onDelete!,
-                        ),
-                    ],
+                  actionBtn(
+                    icon: Icons.copy_rounded,
+                    label: isRtl ? 'کپی' : 'Copy',
+                    onTap: onCopy,
                   ),
-                ),
+                  if (onSave != null)
+                    actionBtn(
+                      icon: Icons.bookmark_add_outlined,
+                      label: isRtl ? 'ذخیره' : 'Save',
+                      onTap: onSave!,
+                    ),
+                  if (canDelete && onDelete != null)
+                    actionBtn(
+                      icon: Icons.delete_outline_rounded,
+                      label: isRtl ? 'حذف' : 'Delete',
+                      color: c.statusDangerText,
+                      onTap: onDelete!,
+                    ),
+                ],
               ),
-              const SizedBox(width: 8),
-              TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                ),
-                onPressed: onCancel,
-                child: Text(
-                  isRtl ? 'لغو' : 'Cancel',
-                  style: TextStyle(fontSize: 12.2, color: p.mutedText),
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(width: 8),
+          BriskButton(
+            label: isRtl ? 'لغو' : 'Cancel',
+            variant: BriskButtonVariant.ghost,
+            compact: true,
+            isPersian: isRtl,
+            onPressed: onCancel,
+          ),
+        ],
       ),
     );
   }
@@ -2836,7 +3147,6 @@ class _AlbumBubbleRow extends StatelessWidget {
 
   void _showContextMenu(BuildContext context, Offset position) {
     final screen = MediaQuery.sizeOf(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final first = items.first;
     final menuWidth = 228.0;
     final estimatedHeight = 290.0;
@@ -2864,30 +3174,27 @@ class _AlbumBubbleRow extends StatelessWidget {
         ),
       ),
       pageBuilder: (ctx, _, _) {
-        final glassBg =
-            isDark ? const Color(0xCC171B22) : const Color(0xD6FFFFFF);
-        final borderCol = isDark
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.black.withValues(alpha: 0.10);
-        final textCol = isDark ? Colors.white : const Color(0xFF1A1F24);
+        final c = ctx.briskColors;
+        final shadow = BriskElevation.floating(Theme.of(ctx).brightness);
 
         Widget row(IconData icon, String label, String value, {Color? color}) {
+          final fg = color ?? c.textPrimary;
           return InkWell(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BriskRadius.sm,
             onTap: () => Navigator.of(ctx).pop(value),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: Row(
                 children: [
-                  Icon(icon, size: 16, color: color ?? textCol),
+                  Icon(icon, size: 16, color: fg),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       label,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: color ?? textCol,
+                      style: BriskType.bodyCompact(
+                        isPersian: strings.isRtl,
+                        color: fg,
+                        weight: FontWeight.w500,
                       ),
                     ),
                   ),
@@ -2912,70 +3219,57 @@ class _AlbumBubbleRow extends StatelessWidget {
               Positioned(
                 left: left,
                 top: top,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                    child: Container(
-                      width: menuWidth,
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      decoration: BoxDecoration(
-                        color: glassBg,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: borderCol),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.14),
-                            blurRadius: 24,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (onReply != null && !first.id.startsWith('local-'))
-                            row(Icons.reply_rounded, strings.reply, 'reply'),
-                          if (onCopy != null)
-                            row(
-                              Icons.copy_rounded,
-                              strings.isRtl ? 'کپی' : 'Copy',
-                              'copy',
-                            ),
-                          if (onTogglePin != null && !first.id.startsWith('local-'))
-                            row(
-                              isPinned
-                                  ? Icons.push_pin_rounded
-                                  : Icons.push_pin_outlined,
-                              isPinned ? strings.unpin : strings.pin,
-                              'pin',
-                            ),
-                          if (onSave != null)
-                            row(
-                              Icons.bookmark_add_outlined,
-                              strings.isRtl ? 'ذخیره آلبوم' : 'Save Album',
-                              'save',
-                            ),
-                          if (onForward != null)
-                            row(Icons.shortcut_rounded, strings.forward, 'forward'),
-                          if (onSelectStart != null)
-                            row(
-                              Icons.check_circle_outline_rounded,
-                              strings.isRtl ? 'انتخاب' : 'Select',
-                              'select',
-                            ),
-                          if (first.isOwn && onDelete != null) ...[
-                            Divider(height: 10, thickness: 0.6, color: borderCol),
-                            row(
-                              Icons.delete_outline_rounded,
-                              strings.delete,
-                              'delete',
-                              color: const Color(0xFFE56065),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
+                child: Container(
+                  width: menuWidth,
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  decoration: BoxDecoration(
+                    color: c.elevated,
+                    borderRadius: BriskRadius.md,
+                    boxShadow: shadow,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (onReply != null && !first.id.startsWith('local-'))
+                        row(Icons.reply_rounded, strings.reply, 'reply'),
+                      if (onCopy != null)
+                        row(
+                          Icons.copy_rounded,
+                          strings.isRtl ? 'کپی' : 'Copy',
+                          'copy',
+                        ),
+                      if (onTogglePin != null && !first.id.startsWith('local-'))
+                        row(
+                          isPinned
+                              ? Icons.push_pin_rounded
+                              : Icons.push_pin_outlined,
+                          isPinned ? strings.unpin : strings.pin,
+                          'pin',
+                        ),
+                      if (onSave != null)
+                        row(
+                          Icons.bookmark_add_outlined,
+                          strings.isRtl ? 'ذخیره آلبوم' : 'Save album',
+                          'save',
+                        ),
+                      if (onForward != null)
+                        row(Icons.shortcut_rounded, strings.forward, 'forward'),
+                      if (onSelectStart != null)
+                        row(
+                          Icons.check_circle_outline_rounded,
+                          strings.isRtl ? 'انتخاب' : 'Select',
+                          'select',
+                        ),
+                      if (first.isOwn && onDelete != null) ...[
+                        Divider(height: 10, thickness: 1, color: c.borderSubtle),
+                        row(
+                          Icons.delete_outline_rounded,
+                          strings.delete,
+                          'delete',
+                          color: c.statusDangerText,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -2996,7 +3290,7 @@ class _AlbumBubbleRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final first = items.first;
     final last = items.last;
     final isOwn = first.isOwn;
@@ -3009,66 +3303,55 @@ class _AlbumBubbleRow extends StatelessWidget {
         .firstOrNull;
     final hasCaption = sharedCaption != null && sharedCaption.isNotEmpty;
 
-    final rOuter = bubbleRadius;
-    final rInner = (bubbleRadius * 0.34).clamp(4.0, 8.0);
-    final showTail = !groupedWithNext;
-    final radius = BorderRadius.only(
-      topLeft: Radius.circular(!isOwn && groupedWithPrev ? rInner : rOuter),
-      topRight: Radius.circular(isOwn && groupedWithPrev ? rInner : rOuter),
-      bottomLeft: Radius.circular(!isOwn ? (showTail ? 3 : rInner) : rOuter),
-      bottomRight: Radius.circular(isOwn ? (showTail ? 3 : rInner) : rOuter),
-    );
+    final radius = isOwn
+        ? BriskRadius.outgoingBubble(
+            isFirstInGroup: !groupedWithPrev,
+            isLastInGroup: !groupedWithNext,
+          )
+        : BriskRadius.incomingBubble(
+            isFirstInGroup: !groupedWithPrev,
+            isLastInGroup: !groupedWithNext,
+          );
 
-    final bodyTextColor =
-        isOwn ? p.outgoingText : Theme.of(context).colorScheme.onSurface;
-    final metaColor = isOwn ? p.outgoingMeta : p.mutedText;
-    final readTickColor =
-        (Theme.of(context).brightness == Brightness.light && isOwn)
-            ? p.outgoingText
-            : p.accent;
+    final bodyTextColor = isOwn ? c.bubbleOutgoingText : c.textPrimary;
+    final metaColor = isOwn ? c.bubbleOutgoingMeta : c.textMuted;
+    final readTickColor = isOwn ? c.bubbleOutgoingRead : c.glacierAccent;
 
-    Widget buildFrostedMetaPill() {
-      const pillTextColor = Color(0xF2FFFFFF);
-      const pillReadColor = Color(0xFF5FC3FF);
+    Widget buildSolidMetaPill() {
+      const pillTextColor = Color(0xFFF5F8FF);
       return IgnorePointer(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
-              decoration: BoxDecoration(
-                color: const Color(0x8A0E1217),
-                borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+          decoration: BoxDecoration(
+            color: c.mediaTimestampPill,
+            borderRadius: BriskRadius.full,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isPinned) ...[
+                const BriskPinGlyph(size: 10, color: pillTextColor),
+                const SizedBox(width: 3),
+              ],
+              Text(
+                _timeFmt.format(last.timestamp),
+                style: BriskType.micro(
+                  color: pillTextColor,
+                  tabular: true,
+                ).copyWith(fontSize: 10.5, height: 1.1),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (isPinned) ...[
-                    const BriskPinGlyph(size: 10, color: pillTextColor),
-                    const SizedBox(width: 3),
-                  ],
-                  Text(
-                    _timeFmt.format(last.timestamp),
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w500,
-                      color: pillTextColor,
-                    ),
-                  ),
-                  if (isOwn) ...[
-                    const SizedBox(width: 3),
-                    BriskDeliveryTick(
-                      status: status,
-                      size: 12,
-                      color: pillTextColor,
-                      readColor: pillReadColor,
-                      animate: animationsEnabled,
-                    ),
-                  ],
-                ],
-              ),
-            ),
+              if (isOwn) ...[
+                const SizedBox(width: 3),
+                BriskDeliveryTick(
+                  status: status,
+                  size: 12.5,
+                  color: pillTextColor,
+                  readColor: c.bubbleOutgoingRead,
+                  errorColor: c.statusDanger,
+                  animate: animationsEnabled,
+                ),
+              ],
+            ],
           ),
         ),
       );
@@ -3083,15 +3366,19 @@ class _AlbumBubbleRow extends StatelessWidget {
         ],
         Text(
           _timeFmt.format(last.timestamp),
-          style: TextStyle(fontSize: 10, color: metaColor),
+          style: BriskType.micro(
+            color: metaColor,
+            tabular: true,
+          ).copyWith(fontSize: 10.5, height: 1.1),
         ),
         if (isOwn) ...[
           const SizedBox(width: 3),
           BriskDeliveryTick(
             status: status,
-            size: 12.5,
+            size: 13,
             color: metaColor,
             readColor: readTickColor,
+            errorColor: c.statusDanger,
             animate: animationsEnabled,
           ),
         ],
@@ -3128,153 +3415,138 @@ class _AlbumBubbleRow extends StatelessWidget {
     final hasHeaderAbove =
         first.isForwarded || (showSender && !isOwn) || repliedMessage != null;
 
-    final bubbleWidget = Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Container(
-          padding: EdgeInsets.all(!hasCaption && !hasHeaderAbove ? 3.5 : 5),
-          decoration: BoxDecoration(
-            gradient: isOwn
-                ? LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [p.outgoingBubbleTop, p.outgoingBubbleBottom],
-                  )
-                : null,
-            color: isOwn ? null : p.incomingBubble,
-            borderRadius: radius,
-            border: isOwn ? null : Border.all(color: p.incomingBorder, width: 0.8),
-          ),
-          child: Column(
-            crossAxisAlignment:
-                isOwn ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (first.isForwarded)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 2, 4, 5),
-                  child: Text(
-                    strings.isRtl
-                        ? 'ارسال‌شده از ${first.forwardedFromSender}'
-                        : 'Forwarded from ${first.forwardedFromSender}',
-                    style: TextStyle(
-                      fontSize: 10.8,
-                      fontWeight: FontWeight.w600,
-                      color: isOwn ? p.outgoingText.withValues(alpha: 0.85) : p.accent,
-                    ),
-                  ),
+    final bubbleWidget = Container(
+      padding: EdgeInsets.all(!hasCaption && !hasHeaderAbove ? 4 : 6),
+      decoration: BoxDecoration(
+        color: isOwn ? c.bubbleOutgoing : c.bubbleIncoming,
+        borderRadius: radius,
+        border: isOwn ? null : Border.all(color: c.borderSubtle, width: 1.0),
+      ),
+      child: Column(
+        crossAxisAlignment:
+            isOwn ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (first.isForwarded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 2, 4, 5),
+              child: BriskEmojiText(
+                strings.isRtl
+                    ? 'ارسال‌شده از ${first.forwardedFromSender}'
+                    : 'Forwarded from ${first.forwardedFromSender}',
+                style: BriskType.caption(
+                  isPersian: strings.isRtl,
+                  color: isOwn ? c.bubbleOutgoingMeta : c.glacierAccent,
+                  weight: FontWeight.w600,
                 ),
-              if (showSender && !isOwn)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 1, 4, 4),
-                  child: GestureDetector(
-                    onTap: onAvatarTap != null
-                        ? () => onAvatarTap!(first.senderId)
-                        : null,
-                    child: Text(
-                      first.senderName,
-                      style: TextStyle(
-                        fontSize: (fontSize - 1.5).clamp(10.5, 14.0),
-                        fontWeight: FontWeight.w600,
-                        color: _senderColor(first.senderId),
-                      ),
-                    ),
-                  ),
-                ),
-              if (repliedMessage != null)
-                Container(
-                  margin: const EdgeInsets.fromLTRB(2, 0, 2, 5),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: (isOwn ? Colors.black : p.accent).withValues(alpha: 0.14),
-                    border: Border(
-                      left: BorderSide(
-                        color: isOwn
-                            ? p.outgoingText.withValues(alpha: 0.72)
-                            : p.accent,
-                        width: 2.6,
-                      ),
-                    ),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        repliedMessage!.senderName,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isOwn ? p.outgoingText : p.accent,
-                        ),
-                      ),
-                      Text(
-                        repliedMessage!.body,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: metaColor),
-                      ),
-                    ],
-                  ),
-                ),
-              MediaAlbumGrid(
-                tiles: tiles,
-                maxWidth: 360,
-                radius: (bubbleRadius - 4).clamp(8.0, 14.0),
-                onTileTap: (tileIdx) {
-                  if (tileIdx >= 0 && tileIdx < items.length) {
-                    onOpenMedia(items[tileIdx]);
-                  }
-                },
-                metadataOverlay: hasCaption ? null : buildFrostedMetaPill(),
               ),
-              if (hasCaption)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 5, 6, 2),
-                  child: Wrap(
-                    alignment: WrapAlignment.end,
-                    crossAxisAlignment: WrapCrossAlignment.end,
-                    spacing: 10,
-                    runSpacing: 2,
+            ),
+          if (showSender && !isOwn)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 1, 4, 4),
+              child: GestureDetector(
+                onTap: onAvatarTap != null
+                    ? () => onAvatarTap!(first.senderId)
+                    : null,
+                child: BriskEmojiText(
+                  first.senderName,
+                  style: BriskType.labelStrong(
+                    color: _senderColor(first.senderId),
+                  ),
+                ),
+              ),
+            ),
+          if (repliedMessage != null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(2, 0, 2, 5),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: isOwn ? c.bubbleOutgoingQuoteBg : c.incomingQuoteBg,
+                border: Border.all(
+                  color: isOwn ? c.bubbleOutgoingQuoteBorder : c.borderSubtle,
+                  width: 1.0,
+                ),
+                borderRadius: BriskRadius.sm,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Directionality(
-                        textDirection: BidiDetector.detect(sharedCaption),
+                      Icon(
+                        Icons.reply_rounded,
+                        size: 13,
+                        color: isOwn ? c.bubbleOutgoingRead : c.glacierAccent,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
                         child: Text(
-                          sharedCaption,
-                          style: TextStyle(
-                            height: 1.36,
-                            fontSize: fontSize,
-                            color: bodyTextColor,
+                          repliedMessage!.senderName,
+                          style: BriskType.caption(
+                            color: isOwn ? c.bubbleOutgoingRead : c.glacierAccent,
+                            weight: FontWeight.w600,
                           ),
                         ),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 1),
-                        child: metaRow,
-                      ),
                     ],
                   ),
-                ),
-            ],
-          ),
-        ),
-        if (showTail)
-          Positioned(
-            bottom: 0,
-            right: isOwn ? -5.0 : null,
-            left: isOwn ? null : -5.0,
-            child: BriskBubbleTail(
-              isOutgoing: isOwn,
-              color: isOwn ? p.outgoingBubbleBottom : p.incomingBubble,
-              borderColor: isOwn ? null : p.incomingBorder,
-              size: const Size(7, 11),
+                  Text(
+                    repliedMessage!.body,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.caption(
+                      color: isOwn ? c.bubbleOutgoingMeta : c.textSecondary,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ],
+              ),
             ),
+          MediaAlbumGrid(
+            tiles: tiles,
+            maxWidth: 360,
+            radius: BriskRadius.md.topLeft.x,
+            onTileTap: (tileIdx) {
+              if (tileIdx >= 0 && tileIdx < items.length) {
+                onOpenMedia(items[tileIdx]);
+              }
+            },
+            metadataOverlay: hasCaption ? null : buildSolidMetaPill(),
           ),
-      ],
+          if (hasCaption)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 5, 6, 2),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.end,
+                spacing: 10,
+                runSpacing: 2,
+                children: [
+                  Directionality(
+                    textDirection: BidiDetector.detect(sharedCaption),
+                    child: Text(
+                      sharedCaption,
+                      style: BriskType.body(
+                        isPersian:
+                            BidiDetector.detect(sharedCaption) == TextDirection.rtl,
+                        color: bodyTextColor,
+                      ).copyWith(fontSize: fontSize),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 1),
+                    child: metaRow,
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
 
     return BubbleEntrance(
-      enabled: animationsEnabled && (isOwn || animateEntrance),
+      enabled: animationsEnabled && animateEntrance,
       isOwn: isOwn,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -3294,153 +3566,166 @@ class _AlbumBubbleRow extends StatelessWidget {
             _showContextMenu(context, d.globalPosition);
           }
         },
-        child: AnimatedContainer(
-          duration: animationsEnabled
-              ? const Duration(milliseconds: 140)
-              : Duration.zero,
-          curve: Curves.easeOutCubic,
+        child: Container(
           width: double.infinity,
-          color: isSelected
-              ? p.accent.withValues(alpha: 0.16)
-              : Colors.transparent,
+          color: isSelected ? c.surfaceSelected : Colors.transparent,
           padding: EdgeInsets.only(
-            top: groupedWithPrev ? 3 : 7,
-            bottom: groupedWithNext ? 3 : 7,
-            left: 18,
-            right: 18,
+            top: groupedWithPrev ? BriskSpacing.sp3 : BriskSpacing.sp8,
+            bottom: groupedWithNext ? BriskSpacing.sp3 : BriskSpacing.sp4,
+            left: BriskSpacing.sp16,
+            right: BriskSpacing.sp16,
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              AnimatedSize(
-                duration: animationsEnabled
-                    ? const Duration(milliseconds: 160)
-                    : Duration.zero,
-                curve: Curves.easeOutCubic,
-                child: selectionMode
-                    ? Padding(
-                        padding: const EdgeInsetsDirectional.only(end: 12),
-                        child: AnimatedContainer(
-                          duration: animationsEnabled
-                              ? const Duration(milliseconds: 140)
-                              : Duration.zero,
-                          width: 22,
-                          height: 22,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: isSelected
-                                ? p.accent
-                                : Colors.black.withValues(alpha: 0.16),
-                            border: Border.all(
-                              color: isSelected
-                                  ? p.accent
-                                  : Colors.white.withValues(alpha: 0.55),
-                              width: 1.8,
-                            ),
-                          ),
-                          child: AnimatedOpacity(
-                            duration: animationsEnabled
-                                ? const Duration(milliseconds: 120)
-                                : Duration.zero,
-                            opacity: isSelected ? 1.0 : 0.0,
-                            child: const Icon(
-                              Icons.check_rounded,
-                              size: 14,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
+              if (selectionMode)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 12),
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isSelected ? c.brandPrimary : c.surface2,
+                      border: Border.all(
+                        color: isSelected ? c.brandPrimary : c.borderStrong,
+                        width: 1.5,
+                      ),
+                    ),
+                    child: isSelected
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 14,
+                            color: c.brandOnPrimary,
+                          )
+                        : null,
+                  ),
+                ),
               Expanded(
                 child: IgnorePointer(
                   ignoring: selectionMode,
-                  child: Row(
-                    mainAxisAlignment:
-                        isOwn ? MainAxisAlignment.end : MainAxisAlignment.start,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      if (showAvatar && !isOwn) ...[
-                        if (!groupedWithNext)
-                          MouseRegion(
-                            cursor: onAvatarTap != null
-                                ? SystemMouseCursors.click
-                                : MouseCursor.defer,
-                            child: GestureDetector(
-                              onTap: onAvatarTap != null
-                                  ? () => onAvatarTap!(first.senderId)
-                                  : null,
-                              child: BriskAvatar(
-                                initials: first.senderName.trim().isEmpty
-                                    ? '?'
-                                    : String.fromCharCodes(
-                                        first.senderName.trim().runes.take(2),
-                                      ).toUpperCase(),
-                                color: _senderColor(first.senderId),
-                                size: 28,
-                                fontSize: 10.5,
-                                imageBytes: senderAvatarBytes,
-                                imageKey: senderAvatarUrl,
-                                imageLoader: senderAvatarLoader,
+                  child: Align(
+                    alignment:
+                        isOwn ? Alignment.centerRight : Alignment.centerLeft,
+                    child: Row(
+                      textDirection: TextDirection.ltr,
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment:
+                          isOwn ? MainAxisAlignment.end : MainAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (showAvatar && !isOwn) ...[
+                          if (!groupedWithNext)
+                            MouseRegion(
+                              cursor: onAvatarTap != null
+                                  ? SystemMouseCursors.click
+                                  : MouseCursor.defer,
+                              child: GestureDetector(
+                                onTap: onAvatarTap != null
+                                    ? () => onAvatarTap!(first.senderId)
+                                    : null,
+                                child: BriskAvatar(
+                                  initials: first.senderName.trim().isEmpty
+                                      ? '?'
+                                      : String.fromCharCodes(
+                                          first.senderName.trim().runes.take(2),
+                                        ).toUpperCase(),
+                                  color: _senderColor(first.senderId),
+                                  size: 28,
+                                  fontSize: 10.5,
+                                  imageBytes: senderAvatarBytes,
+                                  imageKey: senderAvatarUrl,
+                                  imageLoader: senderAvatarLoader,
+                                ),
                               ),
-                            ),
-                          )
-                        else
-                          const SizedBox(width: 28),
-                        const SizedBox(width: 8),
-                      ],
-                      Flexible(
-                        child: Column(
-                          crossAxisAlignment: isOwn
-                              ? CrossAxisAlignment.end
-                              : CrossAxisAlignment.start,
-                          children: [
-                            bubbleWidget,
-                            if (reactionTotals.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 3),
-                                child: Wrap(
-                                  spacing: 4,
-                                  runSpacing: 4,
-                                  children: [
-                                    for (final entry in reactionTotals.entries)
-                                      ReactionPop(
-                                        enabled: animationsEnabled,
-                                        trigger: entry.value.count,
-                                        child: InkWell(
-                                          borderRadius: BorderRadius.circular(12),
-                                          onTap: () => onReact?.call(entry.key),
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 7,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: entry.value.byMe
-                                                  ? p.accent.withValues(alpha: 0.28)
-                                                  : p.incomingBubble,
-                                              borderRadius: BorderRadius.circular(12),
-                                              border: Border.all(
-                                                color: entry.value.byMe
-                                                    ? p.accent
-                                                    : p.divider,
+                            )
+                          else
+                            const SizedBox(width: 28),
+                          const SizedBox(width: 8),
+                        ],
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: isOwn
+                                ? CrossAxisAlignment.end
+                                : CrossAxisAlignment.start,
+                            children: [
+                              bubbleWidget,
+                              if (reactionTotals.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Wrap(
+                                    spacing: 4,
+                                    runSpacing: 4,
+                                    children: [
+                                      for (final entry in reactionTotals.entries)
+                                        ReactionPop(
+                                          enabled: animationsEnabled,
+                                          trigger: entry.value.count,
+                                          child: InkWell(
+                                            borderRadius: BriskRadius.full,
+                                            onTap: () => onReact?.call(entry.key),
+                                            child: Container(
+                                              height: 26,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 8,
                                               ),
-                                            ),
-                                            child: Text(
-                                              '${entry.key} ${entry.value.count}',
-                                              style: const TextStyle(fontSize: 11.5),
+                                              decoration: BoxDecoration(
+                                                color: entry.value.byMe
+                                                    ? c.brandSubtle
+                                                    : c.surface1,
+                                                borderRadius: BriskRadius.full,
+                                                border: Border.all(
+                                                  color: entry.value.byMe
+                                                      ? c.borderSelected
+                                                      : c.borderSubtle,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment.center,
+                                                children: [
+                                                  Text(
+                                                    entry.key,
+                                                    style: const TextStyle(
+                                                      fontSize: 13,
+                                                      height: 1.0,
+                                                      fontFamilyFallback: <String>[
+                                                        'Apple Color Emoji',
+                                                        'Segoe UI Emoji',
+                                                        'Noto Color Emoji',
+                                                        'Apple Symbols',
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    BriskDigits.localize(
+                                                      '${entry.value.count}',
+                                                      isPersian: strings.isRtl,
+                                                    ),
+                                                    style: BriskType.micro(
+                                                      isPersian: strings.isRtl,
+                                                      color: entry.value.byMe
+                                                          ? c.brandText
+                                                          : c.textSecondary,
+                                                      weight: FontWeight.w600,
+                                                      tabular: true,
+                                                    ).copyWith(fontSize: 11.5),
+                                                  ),
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -3467,105 +3752,42 @@ class _LoadOlderMessagesHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    if (!isLoading) return const SizedBox.shrink();
+    final c = context.briskColors;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
       child: Center(
-        child: AnimatedSwitcher(
-          duration: animate ? BriskDurations.fast : Duration.zero,
-          child: isLoading
-              ? Column(
-                  key: const ValueKey('loading-older'),
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: p.datePillBg,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: p.divider),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: p.accent,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            isRtl ? 'در حال بارگذاری پیام‌های قدیمی‌تر…' : 'Loading older messages…',
-                            style: TextStyle(fontSize: 11.5, color: p.datePillText),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    // Subtle animated placeholder rows while history loads.
-                    Opacity(
-                      opacity: 0.45,
-                      child: Column(
-                        children: [
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Container(
-                              width: 170,
-                              height: 26,
-                              decoration: BoxDecoration(
-                                color: p.incomingBubble,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: Container(
-                              width: 130,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: p.outgoingBubbleBottom.withValues(alpha: 0.6),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                )
-              : InkWell(
-                  key: const ValueKey('load-older-btn'),
-                  borderRadius: BorderRadius.circular(18),
-                  onTap: onTap,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: p.datePillBg,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: p.divider),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.history_rounded, size: 14, color: p.accent),
-                        const SizedBox(width: 6),
-                        Text(
-                          isRtl ? 'بارگذاری پیام‌های قدیمی‌تر' : 'Load older messages',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: p.datePillText,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: c.surface2,
+            borderRadius: BriskRadius.full,
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: c.brandPrimary,
                 ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                isRtl
+                    ? 'در حال بارگذاری پیام‌های قدیمی‌تر…'
+                    : 'Loading older messages…',
+                style: BriskType.micro(
+                  isPersian: isRtl,
+                  color: c.textSecondary,
+                  tabular: false,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -3665,102 +3887,67 @@ class _EmptyHistoryCard extends StatelessWidget {
   }
 }
 
-class _AdminThreadSwitcherBar extends StatelessWidget {
-  const _AdminThreadSwitcherBar({
-    required this.isBotThread,
+class _AdminModeSwitcher extends StatelessWidget {
+  const _AdminModeSwitcher({
+    required this.selectedIndex,
     required this.botUnreadCount,
-    required this.humanCount,
-    required this.botCount,
     required this.isRtl,
-    required this.onSelectThread,
+    required this.onSelect,
+    this.compact = false,
   });
 
-  final bool isBotThread;
+  final int selectedIndex;
   final int botUnreadCount;
-  final int humanCount;
-  final int botCount;
   final bool isRtl;
-  final ValueChanged<bool> onSelectThread;
+  final ValueChanged<int> onSelect;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    Widget tab({
-      required bool active,
+    final c = context.briskColors;
+    Widget segment({
+      required int index,
       required IconData icon,
       required String label,
-      int? count,
-      int unread = 0,
-      bool muted = false,
-      required Color activeColor,
-      required VoidCallback onTap,
+      int badge = 0,
     }) {
-      return Expanded(
+      final active = selectedIndex == index;
+      return Tooltip(
+        message: label,
         child: InkWell(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => onSelect(index),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 7 : 10,
+              vertical: 5,
+            ),
             decoration: BoxDecoration(
-              color: active ? activeColor.withValues(alpha: 0.10) : Colors.transparent,
-              border: Border(
-                bottom: BorderSide(
-                  color: active ? activeColor : Colors.transparent,
-                  width: 2.2,
-                ),
-              ),
+              color: active ? c.brandPrimary : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 15, color: active ? activeColor : p.mutedText),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.2,
-                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                      color: active ? activeColor : p.mutedText,
-                    ),
-                  ),
+                Icon(
+                  icon,
+                  size: 13.5,
+                  color: active ? c.brandOnPrimary : c.textSecondary,
                 ),
-                if (muted) ...[
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.notifications_off_outlined,
-                    size: 12.5,
-                    color: active ? activeColor.withValues(alpha: 0.8) : p.mutedText,
-                  ),
-                ],
-                if (unread > 0) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                    decoration: BoxDecoration(
-                      color: muted ? Colors.orangeAccent : p.accent,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      unread > 99 ? '99+' : '$unread',
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ] else if (count != null && count > 0) ...[
+                if (!compact) ...[
                   const SizedBox(width: 5),
                   Text(
-                    '$count',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: active ? activeColor.withValues(alpha: 0.78) : p.mutedText,
+                    label,
+                    style: BriskType.caption(
+                      isPersian: isRtl,
+                      color: active ? c.brandOnPrimary : c.textSecondary,
+                      weight: active ? FontWeight.w600 : FontWeight.w500,
                     ),
                   ),
+                ],
+                if (badge > 0 && !active) ...[
+                  const SizedBox(width: 4),
+                  BriskBadge(count: badge, isPersian: isRtl),
                 ],
               ],
             ),
@@ -3770,109 +3957,30 @@ class _AdminThreadSwitcherBar extends StatelessWidget {
     }
 
     return Container(
-      decoration: BoxDecoration(
-        color: p.headerBg,
-        border: Border(bottom: BorderSide(color: p.divider)),
-      ),
-      child: Row(
-        children: [
-          tab(
-            active: !isBotThread,
-            icon: Icons.forum_outlined,
-            label: isRtl ? 'چت مدیران' : 'Admins Chat',
-            count: humanCount,
-            activeColor: p.accent,
-            onTap: () => onSelectThread(false),
-          ),
-          Container(width: 1, height: 24, color: p.divider),
-          tab(
-            active: isBotThread,
-            icon: Icons.terminal_rounded,
-            label: isRtl ? 'ترد ربات' : 'Bot Thread',
-            count: botCount,
-            unread: botUnreadCount,
-            muted: true,
-            activeColor: Colors.orangeAccent,
-            onTap: () => onSelectThread(true),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _AdminRoomModePill extends StatelessWidget {
-  const _AdminRoomModePill({
-    required this.isConsole,
-    required this.isRtl,
-    required this.onChanged,
-  });
-
-  final bool isConsole;
-  final bool isRtl;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    Widget segment({
-      required bool active,
-      required IconData icon,
-      required String label,
-      required VoidCallback onTap,
-    }) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(9),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: active ? p.accent : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13.5, color: active ? Colors.white : p.mutedText),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: active ? Colors.white : p.mutedText,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Container(
       padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: p.divider),
+        color: c.surface2,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: c.borderSubtle),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           segment(
-            active: isConsole,
-            icon: Icons.dashboard_outlined,
-            label: isRtl ? 'داشبورد' : 'Console',
-            onTap: () => onChanged(true),
+            index: 0,
+            icon: LucideIcons.layoutDashboard,
+            label: isRtl ? 'کنسول' : 'Console',
           ),
           segment(
-            active: !isConsole,
-            icon: Icons.forum_outlined,
-            label: isRtl ? 'چت' : 'Chat',
-            onTap: () => onChanged(false),
+            index: 1,
+            icon: LucideIcons.messageSquare,
+            label: isRtl ? 'گفتگو' : 'Chat',
+          ),
+          segment(
+            index: 2,
+            icon: LucideIcons.bot,
+            label: isRtl ? 'ربات' : 'Bot',
+            badge: botUnreadCount,
           ),
         ],
       ),
@@ -3880,18 +3988,10 @@ class _AdminRoomModePill extends StatelessWidget {
   }
 }
 
-class _TimelineSkeleton extends StatefulWidget {
-  const _TimelineSkeleton({super.key, this.animate = true});
+class _TimelineSkeleton extends StatelessWidget {
+  const _TimelineSkeleton({super.key, this.animate = false});
 
   final bool animate;
-
-  @override
-  State<_TimelineSkeleton> createState() => _TimelineSkeletonState();
-}
-
-class _TimelineSkeletonState extends State<_TimelineSkeleton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse;
 
   static const _rows = <({bool isOwn, double width, double height, bool grouped})>[
     (isOwn: true, width: 168, height: 36, grouped: false),
@@ -3904,98 +4004,55 @@ class _TimelineSkeletonState extends State<_TimelineSkeleton>
   ];
 
   @override
-  void initState() {
-    super.initState();
-    _pulse = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 950),
-    );
-    if (widget.animate) {
-      _pulse.repeat(reverse: true);
-    } else {
-      _pulse.value = 0.5;
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant _TimelineSkeleton oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.animate != oldWidget.animate) {
-      if (widget.animate) {
-        _pulse.repeat(reverse: true);
-      } else {
-        _pulse.stop();
-        _pulse.value = 0.5;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final incomingBase = isDark
-        ? Color.lerp(p.incomingBubble, Colors.white, 0.06)!
-        : Color.lerp(p.incomingBubble, Colors.black, 0.06)!;
-    final outgoingBase = Color.lerp(p.outgoingBubbleBottom, p.incomingBubble, 0.55)!;
-
-    return AnimatedBuilder(
-      animation: _pulse,
-      builder: (_, _) {
-        final t = _pulse.value;
-        final alpha = 0.52 + (0.34 * t);
-        return Align(
-          alignment: Alignment.bottomCenter,
-          child: SingleChildScrollView(
-            reverse: true,
-            physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Container(
-                    width: 82,
-                    height: 20,
-                    decoration: BoxDecoration(
-                      color: p.datePillBg.withValues(alpha: alpha),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
+    final c = context.briskColors;
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: BriskSpacing.timelineMaxWidth),
+        child: SingleChildScrollView(
+          reverse: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: BriskSkeletonBlock(
+                  width: 82,
+                  height: 22,
+                  borderRadius: BriskRadius.full,
                 ),
-                for (final row in _rows.reversed)
-                  Padding(
-                    padding: EdgeInsets.only(top: row.grouped ? 4 : 9),
-                    child: Align(
-                      alignment: row.isOwn ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        width: row.width,
-                        height: row.height,
-                        decoration: BoxDecoration(
-                          color: (row.isOwn ? outgoingBase : incomingBase)
-                              .withValues(alpha: alpha),
-                          borderRadius: BorderRadius.only(
-                            topLeft: Radius.circular(!row.isOwn && row.grouped ? 6 : 16),
-                            topRight: Radius.circular(row.isOwn && row.grouped ? 6 : 16),
-                            bottomLeft: Radius.circular(!row.isOwn ? 4 : 16),
-                            bottomRight: Radius.circular(row.isOwn ? 4 : 16),
-                          ),
-                        ),
+              ),
+              for (final row in _rows.reversed)
+                Padding(
+                  padding: EdgeInsets.only(top: row.grouped ? 4 : 10),
+                  child: Align(
+                    alignment:
+                        row.isOwn ? Alignment.centerRight : Alignment.centerLeft,
+                    child: Container(
+                      width: row.width,
+                      height: row.height,
+                      decoration: BoxDecoration(
+                        color: row.isOwn ? c.surfaceSelected : c.surface2,
+                        borderRadius: row.isOwn
+                            ? BriskRadius.outgoingBubble(
+                                isFirstInGroup: !row.grouped,
+                                isLastInGroup: true,
+                              )
+                            : BriskRadius.incomingBubble(
+                                isFirstInGroup: !row.grouped,
+                                isLastInGroup: true,
+                              ),
                       ),
                     ),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -4011,80 +4068,17 @@ class _DesktopRestoreKeysBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    const warnColor = Color(0xFFFF9F0A);
-
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          decoration: BoxDecoration(
-            color: Color.alphaBlend(
-              warnColor.withValues(alpha: isDark ? 0.14 : 0.10),
-              p.headerBg.withValues(alpha: isDark ? 0.88 : 0.92),
-            ),
-            border: Border(
-              bottom: BorderSide(
-                color: warnColor.withValues(alpha: 0.28),
-                width: 0.8,
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.key_rounded,
-                size: 16,
-                color: warnColor,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  isRtl
-                      ? 'پیام‌های رمزنگاری‌شده قدیمی به کلید بازیابی یا خروجی کلید نیاز دارند'
-                      : 'Older encrypted messages need your recovery key or key export',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.92)
-                        : const Color(0xFF2B2111),
-                  ),
-                ),
-              ),
-              if (onRestore != null) ...[
-                const SizedBox(width: 10),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    backgroundColor: warnColor,
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    minimumSize: const Size(0, 26),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  onPressed: onRestore,
-                  child: Text(
-                    isRtl ? 'بازیابی کلیدها' : 'Restore Keys',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1.0,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
+    return BriskStatusBanner(
+      message: isRtl
+          ? 'پیام‌های رمزنگاری‌شده قدیمی به کلید بازیابی یا خروجی کلید نیاز دارند'
+          : 'Older encrypted messages need your recovery key or key export',
+      variant: BriskStatusBannerVariant.warning,
+      icon: Icons.key_rounded,
+      actionLabel: onRestore != null
+          ? (isRtl ? 'بازیابی کلیدها' : 'Restore keys')
+          : null,
+      onAction: onRestore,
+      isPersian: isRtl,
     );
   }
 }
@@ -4112,24 +4106,26 @@ class _DesktopTimelineCallLogCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = context.briskColors;
     final timeStr = _timeFmt.format(
       DateTime.fromMillisecondsSinceEpoch(entry.timestampMs),
     );
 
     final Color accentColor;
+    final Color accentBg;
     final IconData arrowIcon;
     final String kindText;
 
     if (entry.outcome == CallOutcome.missed) {
-      accentColor = const Color(0xFFFF453A);
+      accentColor = c.statusDangerText;
+      accentBg = c.statusDangerSubtle;
       arrowIcon = Icons.call_missed_rounded;
       kindText = entry.isVideo
           ? (isRtl ? 'تماس تصویری بی‌پاسخ' : 'Missed video call')
           : (isRtl ? 'تماس صوتی بی‌پاسخ' : 'Missed voice call');
     } else if (entry.outcome == CallOutcome.declined) {
-      accentColor = const Color(0xFFFF453A);
+      accentColor = c.statusDangerText;
+      accentBg = c.statusDangerSubtle;
       arrowIcon = entry.direction == CallDirection.incoming
           ? Icons.call_missed_rounded
           : Icons.call_missed_outgoing_rounded;
@@ -4137,19 +4133,22 @@ class _DesktopTimelineCallLogCard extends StatelessWidget {
           ? (isRtl ? 'تماس تصویری رد شده' : 'Declined video call')
           : (isRtl ? 'تماس صوتی رد شده' : 'Declined voice call');
     } else if (entry.outcome == CallOutcome.cancelled) {
-      accentColor = const Color(0xFF4F8FF7);
+      accentColor = c.brandText;
+      accentBg = c.surfaceSelected;
       arrowIcon = Icons.call_made_rounded;
       kindText = entry.isVideo
           ? (isRtl ? 'تماس تصویری لغو شده' : 'Cancelled video call')
           : (isRtl ? 'تماس صوتی لغو شده' : 'Cancelled voice call');
     } else if (entry.direction == CallDirection.incoming) {
-      accentColor = const Color(0xFF34C759);
+      accentColor = c.statusOnline;
+      accentBg = c.surface2;
       arrowIcon = Icons.call_received_rounded;
       kindText = entry.isVideo
           ? (isRtl ? 'تماس تصویری ورودی' : 'Incoming video call')
           : (isRtl ? 'تماس صوتی ورودی' : 'Incoming voice call');
     } else {
-      accentColor = const Color(0xFF4F8FF7);
+      accentColor = c.brandText;
+      accentBg = c.surfaceSelected;
       arrowIcon = Icons.call_made_rounded;
       kindText = entry.isVideo
           ? (isRtl ? 'تماس تصویری خروجی' : 'Outgoing video call')
@@ -4161,116 +4160,90 @@ class _DesktopTimelineCallLogCard extends StatelessWidget {
         : kindText;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Center(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 360),
-              padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 8, 8),
-              decoration: BoxDecoration(
-                color: (isDark ? p.surfaceElevated : Colors.white)
-                    .withValues(alpha: isDark ? 0.86 : 0.92),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.10)
-                      : Colors.black.withValues(alpha: 0.08),
-                  width: 0.8,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 360),
+          padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 8, 8),
+          decoration: BoxDecoration(
+            color: c.surface1,
+            borderRadius: BriskRadius.md,
+            border: Border.all(color: c.borderSubtle, width: 1.0),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: accentBg,
+                  shape: BoxShape.circle,
                 ),
+                child: Icon(arrowIcon, size: 16, color: accentColor),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: accentColor.withValues(alpha: 0.15),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(arrowIcon, size: 16, color: accentColor),
-                  ),
-                  const SizedBox(width: 9),
-                  Flexible(
-                    child: Column(
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              entry.isVideo
-                                  ? Icons.videocam_rounded
-                                  : Icons.call_rounded,
-                              size: 13.5,
+                        Icon(
+                          entry.isVideo
+                              ? Icons.videocam_rounded
+                              : Icons.call_rounded,
+                          size: 13.5,
+                          color: entry.outcome == CallOutcome.missed
+                              ? accentColor
+                              : c.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: BriskType.labelStrong(
+                              isPersian: isRtl,
                               color: entry.outcome == CallOutcome.missed
                                   ? accentColor
-                                  : p.mutedText,
+                                  : c.textPrimary,
+                              tabular: true,
                             ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: entry.outcome == CallOutcome.missed
-                                      ? accentColor
-                                      : Theme.of(context).colorScheme.onSurface,
-                                  height: 1.2,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          timeStr,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: p.mutedText,
-                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  if (onCallBack != null) ...[
-                    const SizedBox(width: 10),
-                    PressScale(
-                      enabled: animate,
-                      onTap: onCallBack,
-                      child: Tooltip(
-                        message: entry.isVideo
-                            ? (isRtl ? 'تماس تصویری مجدد' : 'Call back (video)')
-                            : (isRtl ? 'تماس صوتی مجدد' : 'Call back (voice)'),
-                        child: Container(
-                          width: 30,
-                          height: 30,
-                          decoration: BoxDecoration(
-                            color: p.accent.withValues(alpha: 0.14),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            entry.isVideo
-                                ? Icons.videocam_rounded
-                                : Icons.call_rounded,
-                            size: 16,
-                            color: p.accent,
-                          ),
-                        ),
+                    const SizedBox(height: 1),
+                    Text(
+                      timeStr,
+                      style: BriskType.micro(
+                        color: c.textMuted,
+                        tabular: true,
                       ),
                     ),
                   ],
-                ],
+                ),
               ),
-            ),
+              if (onCallBack != null) ...[
+                const SizedBox(width: 8),
+                BriskIconButton(
+                  tooltip: entry.isVideo
+                      ? (isRtl ? 'تماس تصویری مجدد' : 'Call back (video)')
+                      : (isRtl ? 'تماس صوتی مجدد' : 'Call back (voice)'),
+                  backgroundColor: c.surfaceSelected,
+                  color: c.brandText,
+                  icon: Icon(
+                    entry.isVideo ? Icons.videocam_rounded : Icons.call_rounded,
+                    size: 16,
+                  ),
+                  onPressed: onCallBack,
+                ),
+              ],
+            ],
           ),
         ),
       ),

@@ -5,6 +5,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/theme.dart';
+import '../widgets/motion.dart';
 
 /// Original spring physics definitions for Brisk mobile interactions.
 abstract final class MobileSprings {
@@ -192,6 +193,7 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
     final velocityPx = details.velocity.pixelsPerSecond.dx;
     final directionalVelocity = widget.isRtl ? -velocityPx : velocityPx;
     final progress = _controller.value;
+    final motionEnabled = BriskMotion.isEnabled(context, settingEnabled: widget.enabled);
 
     _dragging = false;
 
@@ -199,11 +201,15 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
         directionalVelocity > _kFlingVelocityThreshold) {
       _completing = true;
       MobileHaptics.tap();
-      await _controller.animateTo(
-        1.0,
-        duration: const Duration(milliseconds: 180),
-        curve: MobileCurves.edgeBack,
-      );
+      if (motionEnabled) {
+        await _controller.animateTo(
+          1.0,
+          duration: const Duration(milliseconds: 180),
+          curve: MobileCurves.edgeBack,
+        );
+      } else {
+        _controller.value = 1.0;
+      }
       if (!mounted) return;
       widget.onBack();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -211,7 +217,7 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
         _completing = false;
         _controller.value = 0.0;
       });
-    } else {
+    } else if (motionEnabled) {
       final simulation = SpringSimulation(
         MobileSprings.interactive,
         progress,
@@ -219,12 +225,18 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
         (directionalVelocity / _containerWidth).clamp(-4.0, 4.0),
       );
       await _controller.animateWith(simulation);
+    } else {
+      _controller.value = 0.0;
     }
   }
 
   void _onDragCancel() {
     if (!_dragging || _completing) return;
     _dragging = false;
+    if (!BriskMotion.isEnabled(context, settingEnabled: widget.enabled)) {
+      _controller.value = 0.0;
+      return;
+    }
     final simulation = SpringSimulation(
       MobileSprings.interactive,
       _controller.value,
@@ -420,7 +432,8 @@ class _MobileSwipeToReplyState extends State<MobileSwipeToReply>
     }
 
     _snapStartTravel = _travel.value;
-    if (_snapStartTravel.abs() < 0.5) {
+    if (_snapStartTravel.abs() < 0.5 ||
+        !BriskMotion.isEnabled(context, settingEnabled: widget.enabled)) {
       _travel.value = 0.0;
       return;
     }
@@ -561,12 +574,23 @@ class _MobileScaleTapState extends State<MobileScaleTap>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _scaleAnim;
+  bool _motionEnabled = true;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController.unbounded(vsync: this, value: 1.0);
     _scaleAnim = _ClampedScaleAnimation(_controller, 0.88, 1.04);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _motionEnabled = BriskMotion.isEnabled(context);
+    if (!_motionEnabled) {
+      _controller.stop();
+      _controller.value = 1.0;
+    }
   }
 
   @override
@@ -578,6 +602,10 @@ class _MobileScaleTapState extends State<MobileScaleTap>
   bool get _interactive => widget.onTap != null || widget.onLongPress != null;
 
   void _animateTo(double target) {
+    if (!_motionEnabled) {
+      _controller.value = 1.0;
+      return;
+    }
     final simulation = SpringSimulation(
       MobileSprings.snappy,
       _controller.value,

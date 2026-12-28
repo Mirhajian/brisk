@@ -10,6 +10,7 @@ import 'package:brisk/ui/mobile/mobile_shell.dart';
 import 'package:brisk/ui/mobile/mobile_timeline_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'widget_test.dart' show FakeMatrixService;
@@ -81,7 +82,7 @@ void main() {
     expect(find.text('سلام، حالت چطوره؟'), findsOneWidget);
 
     // Navigate back to chat list
-    await tester.tap(find.byIcon(Icons.chevron_left_rounded).first);
+    await tester.tap(find.byIcon(LucideIcons.chevronLeftDir).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(MobileTimelineView), findsNothing);

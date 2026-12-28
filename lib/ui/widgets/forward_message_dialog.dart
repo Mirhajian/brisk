@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme.dart';
 import '../../services/models.dart';
-import 'brisk_icons.dart';
+import '../../core/emoji/brisk_emoji.dart';
+import '../design/design_system.dart';
 import 'motion.dart';
 
 /// Reserved target identifier representing the user's Saved Messages space.
@@ -119,16 +121,6 @@ class _ForwardMessageDialogContentState
   bool _hideSender = false;
   String _query = '';
 
-  static const List<Color> _paletteSwatches = [
-    Color(0xFF4C8BF5),
-    Color(0xFF34A853),
-    Color(0xFFAB47BC),
-    Color(0xFFE67E22),
-    Color(0xFF26A69A),
-    Color(0xFFEF5350),
-    Color(0xFF5C6BC0),
-  ];
-
   @override
   void dispose() {
     _searchCtrl.dispose();
@@ -138,12 +130,6 @@ class _ForwardMessageDialogContentState
 
   int get _selectedCount =>
       _selectedRoomIds.length + (_includeSavedMessages ? 1 : 0);
-
-  Color _defaultColorFor(RoomSummary room) {
-    if (room.isAdminRoom) return const Color(0xFFE88D38);
-    final hash = room.id.codeUnits.fold<int>(0, (acc, c) => acc * 31 + c);
-    return _paletteSwatches[hash.abs() % _paletteSwatches.length];
-  }
 
   List<RoomSummary> get _filteredRooms {
     final q = _query.trim().toLowerCase();
@@ -235,9 +221,6 @@ class _ForwardMessageDialogContentState
     final primaryText = isDark ? Colors.white : const Color(0xFF141B22);
     final rooms = _filteredRooms;
     final showSaved = _showSavedMessages;
-    final borderColor = isDark
-        ? Colors.white.withValues(alpha: 0.14)
-        : Colors.black.withValues(alpha: 0.10);
     final viewSize = MediaQuery.sizeOf(context);
     final maxDialogHeight = (viewSize.height * 0.84).clamp(400.0, 620.0);
 
@@ -255,12 +238,13 @@ class _ForwardMessageDialogContentState
               maxWidth: 420,
               maxHeight: maxDialogHeight,
             ),
-            child: BriskGlassSurface(
-              borderRadius: BorderRadius.circular(20),
-              blurSigma: 26,
-              borderColor: borderColor,
-              borderWidth: 1.0,
-              opacity: isDark ? 0.86 : 0.90,
+            child: Container(
+              decoration: BoxDecoration(
+                color: context.briskColors.elevated,
+                borderRadius: BriskRadius.lg,
+                border: Border.all(color: context.briskColors.borderSubtle),
+              ),
+              clipBehavior: Clip.antiAlias,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -279,17 +263,17 @@ class _ForwardMessageDialogContentState
                           hintStyle:
                               TextStyle(fontSize: 13, color: p.mutedText),
                           prefixIcon: Icon(
-                            Icons.search_rounded,
-                            size: 17,
-                            color: p.mutedText,
+                            LucideIcons.search,
+                            size: 16,
+                            color: context.briskColors.textMuted,
                           ),
                           suffixIcon: _query.isNotEmpty
                               ? IconButton(
                                   padding: EdgeInsets.zero,
                                   icon: Icon(
-                                    Icons.close_rounded,
+                                    LucideIcons.x,
                                     size: 15,
-                                    color: p.mutedText,
+                                    color: context.briskColors.textMuted,
                                   ),
                                   onPressed: () {
                                     _searchCtrl.clear();
@@ -339,6 +323,7 @@ class _ForwardMessageDialogContentState
                                   title: rtl
                                       ? 'پیام‌های ذخیره‌شده'
                                       : 'Saved Messages',
+                                  isEncrypted: true,
                                   subtitle: rtl
                                       ? 'ذخیره در یادداشت‌های شخصی'
                                       : 'Save to your personal notes',
@@ -349,24 +334,16 @@ class _ForwardMessageDialogContentState
                                     height: 40,
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topLeft,
-                                        end: Alignment.bottomRight,
-                                        colors: [
-                                          Color.lerp(
-                                            const Color(0xFF42B5FF),
-                                            Colors.white,
-                                            0.08,
-                                          )!,
-                                          const Color(0xFF1F87EA),
-                                        ],
+                                      color: context.briskColors.brandSubtle,
+                                      border: Border.all(
+                                        color: context.briskColors.borderSelected,
                                       ),
                                     ),
                                     alignment: Alignment.center,
-                                    child: const Icon(
-                                      Icons.bookmark_rounded,
-                                      size: 20,
-                                      color: Colors.white,
+                                    child: Icon(
+                                      LucideIcons.bookmark,
+                                      size: 18,
+                                      color: context.briskColors.brandText,
                                     ),
                                   ),
                                   onTap: _toggleSavedMessages,
@@ -394,10 +371,15 @@ class _ForwardMessageDialogContentState
                                   primaryText: primaryText,
                                   mutedText: p.mutedText,
                                   avatar: BriskAvatar(
-                                    initials: room.initials,
+                                    initials: BriskAvatarHelper.initialsFor(
+                                      room.displayName,
+                                    ),
                                     color: widget.avatarColorForRoom
                                             ?.call(room) ??
-                                        _defaultColorFor(room),
+                                        BriskAvatarHelper.toneFor(
+                                          room.id,
+                                          context.briskColors,
+                                        ),
                                     size: 40,
                                     imageKey: room.avatarUrl != null
                                         ? '${room.id}:${room.avatarUrl}'
@@ -493,7 +475,7 @@ class _ForwardMessageDialogContentState
               ),
               alignment: Alignment.center,
               child: Icon(
-                Icons.close_rounded,
+                LucideIcons.x,
                 size: 17,
                 color: p.mutedText,
               ),
@@ -546,7 +528,7 @@ class _ForwardMessageDialogContentState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      BriskEmojiText(
                         _hideSender
                             ? (rtl
                                 ? 'فرستنده پنهان می‌شود'
@@ -561,7 +543,7 @@ class _ForwardMessageDialogContentState
                         ),
                       ),
                       const SizedBox(height: 1),
-                      Text(
+                      BriskEmojiText(
                         snippet,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -589,10 +571,12 @@ class _ForwardMessageDialogContentState
                   children: [
                     Icon(
                       _hideSender
-                          ? Icons.visibility_off_outlined
-                          : Icons.visibility_outlined,
-                      size: 16,
-                      color: _hideSender ? p.accent : p.mutedText,
+                          ? LucideIcons.eyeOff
+                          : LucideIcons.eye,
+                      size: 15,
+                      color: _hideSender
+                          ? context.briskColors.brandText
+                          : context.briskColors.textMuted,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -658,18 +642,9 @@ class _ForwardMessageDialogContentState
                   padding: const EdgeInsets.symmetric(horizontal: 18),
                   decoration: BoxDecoration(
                     color: canSend
-                        ? p.accent
-                        : p.accent.withValues(alpha: isDark ? 0.28 : 0.34),
-                    borderRadius: BorderRadius.circular(19),
-                    boxShadow: canSend
-                        ? [
-                            BoxShadow(
-                              color: p.accent.withValues(alpha: 0.30),
-                              blurRadius: 12,
-                              offset: const Offset(0, 3),
-                            ),
-                          ]
-                        : null,
+                        ? context.briskColors.brandPrimary
+                        : context.briskColors.brandPrimary.withValues(alpha: 0.35),
+                    borderRadius: BriskRadius.md,
                   ),
                   alignment: Alignment.center,
                   child: Text(
@@ -762,12 +737,16 @@ class _TargetRowState extends State<_TargetRow> {
                   children: [
                     Row(
                       children: [
-                        if (widget.isEncrypted) ...[
-                          const BriskLockGlyph(size: 11.5),
+                        if (!widget.isEncrypted) ...[
+                          Icon(
+                            LucideIcons.shieldOff,
+                            size: 12.5,
+                            color: context.briskColors.statusWarning,
+                          ),
                           const SizedBox(width: 5),
                         ],
                         Expanded(
-                          child: Text(
+                          child: BriskEmojiText(
                             widget.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -781,7 +760,7 @@ class _TargetRowState extends State<_TargetRow> {
                       ],
                     ),
                     const SizedBox(height: 1.5),
-                    Text(
+                    BriskEmojiText(
                       widget.subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -847,7 +826,7 @@ class _CheckBadge extends StatelessWidget {
         duration: duration,
         curve: BriskCurves.spring,
         child: const Icon(
-          Icons.check_rounded,
+          LucideIcons.check,
           size: 14,
           color: Colors.white,
         ),

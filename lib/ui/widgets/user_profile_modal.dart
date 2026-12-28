@@ -1,16 +1,16 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/localization.dart';
-import '../../core/theme.dart';
+import '../../core/text_direction.dart';
 import '../../services/presence_store.dart';
-import 'brisk_icons.dart';
+import '../design/design_system.dart';
 
-/// Standard macOS/iOS green online presence indicator color.
-const Color kBriskOnlineGreen = Color(0xFF34C759);
+/// Online presence dot color (aligned with `BriskColors.statusOnline`).
+const Color kBriskOnlineGreen = Color(0xFF16A34A);
 
 /// Curated quick status emojis shown in the inline status editor.
 const List<String> kBriskQuickStatusEmojis = [
@@ -24,31 +24,31 @@ const List<String> kBriskQuickStatusEmojis = [
   '🔇',
 ];
 
-/// Returns the accent color associated with an [ActivityKind].
+/// Returns the semantic accent color associated with an [ActivityKind].
 Color activityKindColor(ActivityKind kind) {
   return switch (kind) {
-    ActivityKind.videoCall => const Color(0xFF34C759),
-    ActivityKind.voiceCall => const Color(0xFF30B0C7),
-    ActivityKind.screenSharing => const Color(0xFF5E5CE6),
-    ActivityKind.playing => const Color(0xFFBF5AF2),
-    ActivityKind.listening => const Color(0xFFFF375F),
-    ActivityKind.coding => const Color(0xFF0A84FF),
-    ActivityKind.custom => const Color(0xFFFF9F0A),
-    ActivityKind.none => const Color(0xFF8E8E93),
+    ActivityKind.videoCall => const Color(0xFF16A34A),
+    ActivityKind.voiceCall => const Color(0xFF0EA5E9),
+    ActivityKind.screenSharing => const Color(0xFF6366F1),
+    ActivityKind.playing => const Color(0xFF9333EA),
+    ActivityKind.listening => const Color(0xFFE11D48),
+    ActivityKind.coding => const Color(0xFF246BFD),
+    ActivityKind.custom => const Color(0xFFD97706),
+    ActivityKind.none => const Color(0xFF64748B),
   };
 }
 
-/// Returns the icon associated with an [ActivityKind].
+/// Returns the Lucide icon associated with an [ActivityKind].
 IconData activityKindIcon(ActivityKind kind) {
   return switch (kind) {
-    ActivityKind.videoCall => Icons.videocam_rounded,
-    ActivityKind.voiceCall => Icons.call_rounded,
-    ActivityKind.screenSharing => Icons.screen_share_rounded,
-    ActivityKind.playing => Icons.sports_esports_rounded,
-    ActivityKind.listening => Icons.headphones_rounded,
-    ActivityKind.coding => Icons.code_rounded,
-    ActivityKind.custom => Icons.bolt_rounded,
-    ActivityKind.none => Icons.auto_awesome_rounded,
+    ActivityKind.videoCall => LucideIcons.video,
+    ActivityKind.voiceCall => LucideIcons.phone,
+    ActivityKind.screenSharing => LucideIcons.monitorUp,
+    ActivityKind.playing => LucideIcons.gamepad2,
+    ActivityKind.listening => LucideIcons.headphones,
+    ActivityKind.coding => LucideIcons.code,
+    ActivityKind.custom => LucideIcons.zap,
+    ActivityKind.none => LucideIcons.sparkles,
   };
 }
 
@@ -66,25 +66,7 @@ String activityKindLabel(ActivityKind kind, {required bool isRtl}) {
   };
 }
 
-/// Deterministic avatar accent color for a user ID.
-Color briskAvatarColorForUser(String id) {
-  const palette = [
-    Color(0xFF4F8FF7),
-    Color(0xFF39A87B),
-    Color(0xFFE08B3E),
-    Color(0xFFD9647A),
-    Color(0xFF816EE8),
-    Color(0xFF3FA6B8),
-    Color(0xFF2EA66B),
-    Color(0xFFE06D53),
-    Color(0xFF5B86E5),
-    Color(0xFFC471ED),
-  ];
-  final hash = id.codeUnits.fold<int>(0, (acc, c) => (acc * 37 + c) & 0x7fffffff);
-  return palette[hash % palette.length];
-}
-
-/// Sleek capsule badge displaying a user's custom emoji + status text.
+/// Flat tonal capsule badge displaying a user's custom emoji + status text.
 class ProfileStatusPill extends StatelessWidget {
   const ProfileStatusPill({
     super.key,
@@ -101,45 +83,44 @@ class ProfileStatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final cleanEmoji = emoji.trim();
     final cleanText = text.trim();
     final isEmpty = cleanEmoji.isEmpty && cleanText.isEmpty;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryText = isDark ? const Color(0xFFF2F6FA) : const Color(0xFF141B22);
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
 
     final content = Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: isEmpty
-            ? p.surfaceElevated.withValues(alpha: 0.65)
-            : p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
-        borderRadius: BorderRadius.circular(999),
+        color: isEmpty ? c.surface2 : c.brandSubtle,
+        borderRadius: BriskRadius.full,
         border: Border.all(
-          color: isEmpty
-              ? p.divider
-              : p.accent.withValues(alpha: isDark ? 0.30 : 0.24),
+          color: isEmpty ? c.borderSubtle : c.borderSelected,
+          width: 1.0,
         ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (isEmpty) ...[
-            Icon(Icons.add_reaction_outlined, size: 14, color: p.mutedText),
+            Icon(LucideIcons.smilePlus, size: 14, color: c.textMuted),
             const SizedBox(width: 6),
             Text(
-              placeholder ?? 'Set status',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: p.mutedText,
+              placeholder ?? (isRtl ? 'تنظیم وضعیت' : 'Set status'),
+              style: BriskType.caption(
+                isPersian: isRtl,
+                color: c.textMuted,
               ),
             ),
           ] else ...[
             if (cleanEmoji.isNotEmpty)
               Text(
                 cleanEmoji,
-                style: const TextStyle(fontSize: 13.5, height: 1.1),
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  height: 1.1,
+                  fontFamilyFallback: BriskType.emojiFallback,
+                ),
               ),
             if (cleanEmoji.isNotEmpty && cleanText.isNotEmpty)
               const SizedBox(width: 6),
@@ -149,17 +130,21 @@ class ProfileStatusPill extends StatelessWidget {
                   cleanText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: primaryText,
+                  textDirection: BidiDetector.detect(
+                    cleanText,
+                    fallback: isRtl ? TextDirection.rtl : TextDirection.ltr,
+                  ),
+                  style: BriskType.caption(
+                    isPersian: BidiDetector.containsRtl(cleanText),
+                    color: c.textPrimary,
+                    weight: FontWeight.w500,
                   ),
                 ),
               ),
           ],
           if (onTap != null && !isEmpty) ...[
             const SizedBox(width: 6),
-            Icon(Icons.edit_rounded, size: 12, color: p.mutedText),
+            Icon(LucideIcons.pencil, size: 12, color: c.textMuted),
           ],
         ],
       ),
@@ -168,9 +153,9 @@ class ProfileStatusPill extends StatelessWidget {
     if (onTap == null) return content;
     return Material(
       color: Colors.transparent,
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BriskRadius.full,
       child: InkWell(
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BriskRadius.full,
         onTap: onTap,
         child: content,
       ),
@@ -178,8 +163,8 @@ class ProfileStatusPill extends StatelessWidget {
   }
 }
 
-/// Rich real-time activity card with vibrant icon badge, formatted subtitle,
-/// optional detail line, and a live ticking elapsed timer badge.
+/// Flat tonal real-time activity card with solid icon badge, formatted subtitle,
+/// optional detail line, and a live ticking elapsed timer badge (zero glow/blur).
 class ProfileActivityCard extends StatefulWidget {
   const ProfileActivityCard({
     super.key,
@@ -238,31 +223,30 @@ class _ProfileActivityCardState extends State<ProfileActivityCard> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final info = widget.presence;
     if (!info.hasActivity) return const SizedBox.shrink();
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryText = isDark ? const Color(0xFFF2F6FA) : const Color(0xFF141B22);
     final accent = activityKindColor(info.activityKind);
     final icon = activityKindIcon(info.activityKind);
     final subtitle = formatActivitySubtitle(info, isRtl: widget.isRtl) ??
         activityKindLabel(info.activityKind, isRtl: widget.isRtl);
-    final elapsed = formatActivityElapsed(info.activityStartedAt);
+    final rawElapsed = formatActivityElapsed(info.activityStartedAt);
+    final elapsed = BriskDigits.localize(rawElapsed, isPersian: widget.isRtl);
     final detail = info.activityDetail.trim();
     final title = info.activityTitle.trim();
 
-    final headline = title.isNotEmpty ? subtitle : activityKindLabel(info.activityKind, isRtl: widget.isRtl);
+    final headline = title.isNotEmpty
+        ? subtitle
+        : activityKindLabel(info.activityKind, isRtl: widget.isRtl);
     final badgeSize = widget.compact ? 36.0 : 40.0;
 
     return Container(
       padding: EdgeInsets.all(widget.compact ? 10 : 12),
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: isDark ? 0.12 : 0.08),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: accent.withValues(alpha: isDark ? 0.30 : 0.24),
-        ),
+        color: c.surface2,
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: c.borderSubtle, width: 1.0),
       ),
       child: Row(
         children: [
@@ -270,27 +254,17 @@ class _ProfileActivityCardState extends State<ProfileActivityCard> {
             width: badgeSize,
             height: badgeSize,
             decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  accent,
-                  Color.lerp(accent, Colors.black, 0.22)!,
-                ],
-              ),
-              borderRadius: BorderRadius.circular(widget.compact ? 10 : 11),
-              boxShadow: [
-                BoxShadow(
-                  color: accent.withValues(alpha: 0.30),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
-                ),
-              ],
+              color: accent,
+              borderRadius: BriskRadius.sm,
             ),
             alignment: Alignment.center,
-            child: Icon(icon, size: widget.compact ? 18 : 20, color: Colors.white),
+            child: Icon(
+              icon,
+              size: widget.compact ? 17 : 19,
+              color: Colors.white,
+            ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: BriskSpacing.sp12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -299,48 +273,48 @@ class _ProfileActivityCardState extends State<ProfileActivityCard> {
                 Row(
                   children: [
                     Text(
-                      widget.isRtl ? 'فعالیت فعلی' : 'CURRENT ACTIVITY',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: widget.isRtl ? 0 : 0.6,
-                        color: accent,
+                      widget.isRtl ? 'فعالیت فعلی' : 'Current activity',
+                      style: BriskType.micro(
+                        isPersian: widget.isRtl,
+                        color: c.textMuted,
+                        weight: FontWeight.w600,
+                        tabular: false,
                       ),
                     ),
                     if (elapsed.isNotEmpty) ...[
-                      const SizedBox(width: 8),
+                      const SizedBox(width: BriskSpacing.sp8),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 1.5,
                         ),
                         decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(999),
+                          color: c.surfaceSelected,
+                          borderRadius: BriskRadius.full,
                         ),
                         child: Text(
                           elapsed,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: accent,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                          textDirection: TextDirection.ltr,
+                          style: BriskType.micro(
+                            isPersian: widget.isRtl,
+                            color: c.brandText,
+                            weight: FontWeight.w600,
+                            tabular: true,
+                          ).copyWith(fontSize: 10),
                         ),
                       ),
                     ],
                   ],
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 2),
                 Text(
                   headline,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: widget.compact ? 12.5 : 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: primaryText,
-                    height: 1.25,
+                  style: BriskType.bodyCompact(
+                    isPersian: BidiDetector.containsRtl(headline),
+                    color: c.textPrimary,
+                    weight: FontWeight.w600,
                   ),
                 ),
                 if (detail.isNotEmpty && !headline.contains(detail)) ...[
@@ -349,9 +323,9 @@ class _ProfileActivityCardState extends State<ProfileActivityCard> {
                     detail,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: p.mutedText,
+                    style: BriskType.caption(
+                      isPersian: BidiDetector.containsRtl(detail),
+                      color: c.textSecondary,
                     ),
                   ),
                 ],
@@ -365,7 +339,7 @@ class _ProfileActivityCardState extends State<ProfileActivityCard> {
   }
 }
 
-/// Opens a sleek frosted [UserProfileModal] dialog for any user avatar or mention.
+/// Opens a solid flat-tonal [UserProfileModal] dialog for any user avatar or mention.
 Future<void> showUserProfileModal({
   required BuildContext context,
   required String userId,
@@ -373,6 +347,7 @@ Future<void> showUserProfileModal({
   required AppStrings strings,
   String? avatarUrl,
   UserPresenceInfo? presence,
+  PresenceStore? presenceStore,
   LastSeenPrivacy lastSeenPrivacy = LastSeenPrivacy.everybody,
   bool isContact = true,
   bool isOwnProfile = false,
@@ -385,55 +360,55 @@ Future<void> showUserProfileModal({
   void Function(String emoji, String text)? onStatusSaved,
   void Function(ActivityKind kind, String title, String detail)? onActivitySaved,
 }) {
+  final reducedMotion = MediaQuery.disableAnimationsOf(context);
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: strings.close,
-    barrierColor: Colors.black.withValues(alpha: 0.36),
-    transitionDuration: const Duration(milliseconds: 190),
+    barrierColor: const Color(0x8A080B10),
+    transitionDuration:
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 170),
     pageBuilder: (dialogContext, animation, secondaryAnimation) {
-      return BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Material(
-                color: Colors.transparent,
-                child: UserProfileModal(
-                  userId: userId,
-                  displayName: displayName,
-                  strings: strings,
-                  avatarUrl: avatarUrl,
-                  presence: presence,
-                  lastSeenPrivacy: lastSeenPrivacy,
-                  isContact: isContact,
-                  isOwnProfile: isOwnProfile,
-                  role: role,
-                  avatarLoader: avatarLoader,
-                  onMessage: onMessage != null
-                      ? () {
-                          Navigator.of(dialogContext).pop();
-                          onMessage();
-                        }
-                      : null,
-                  onVoiceCall: onVoiceCall != null
-                      ? () {
-                          Navigator.of(dialogContext).pop();
-                          onVoiceCall();
-                        }
-                      : null,
-                  onVideoCall: onVideoCall != null
-                      ? () {
-                          Navigator.of(dialogContext).pop();
-                          onVideoCall();
-                        }
-                      : null,
-                  onBioSaved: onBioSaved,
-                  onStatusSaved: onStatusSaved,
-                  onActivitySaved: onActivitySaved,
-                  onClose: () => Navigator.of(dialogContext).pop(),
-                ),
+      return SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Material(
+              color: Colors.transparent,
+              child: UserProfileModal(
+                userId: userId,
+                displayName: displayName,
+                strings: strings,
+                avatarUrl: avatarUrl,
+                presence: presence,
+                presenceStore: presenceStore,
+                lastSeenPrivacy: lastSeenPrivacy,
+                isContact: isContact,
+                isOwnProfile: isOwnProfile,
+                role: role,
+                avatarLoader: avatarLoader,
+                onMessage: onMessage != null
+                    ? () {
+                        Navigator.of(dialogContext).pop();
+                        onMessage();
+                      }
+                    : null,
+                onVoiceCall: onVoiceCall != null
+                    ? () {
+                        Navigator.of(dialogContext).pop();
+                        onVoiceCall();
+                      }
+                    : null,
+                onVideoCall: onVideoCall != null
+                    ? () {
+                        Navigator.of(dialogContext).pop();
+                        onVideoCall();
+                      }
+                    : null,
+                onBioSaved: onBioSaved,
+                onStatusSaved: onStatusSaved,
+                onActivitySaved: onActivitySaved,
+                onClose: () => Navigator.of(dialogContext).pop(),
               ),
             ),
           ),
@@ -441,6 +416,7 @@ Future<void> showUserProfileModal({
       );
     },
     transitionBuilder: (_, animation, _, child) {
+      if (reducedMotion) return child;
       final curved = CurvedAnimation(
         parent: animation,
         curve: Curves.easeOutCubic,
@@ -449,7 +425,7 @@ Future<void> showUserProfileModal({
       return FadeTransition(
         opacity: curved,
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
           child: child,
         ),
       );
@@ -457,7 +433,7 @@ Future<void> showUserProfileModal({
   );
 }
 
-/// Compact frosted user profile card shown when clicking an avatar or `@mention`.
+/// Compact solid L3 user profile card shown when clicking an avatar or `@mention`.
 class UserProfileModal extends StatefulWidget {
   const UserProfileModal({
     super.key,
@@ -466,6 +442,7 @@ class UserProfileModal extends StatefulWidget {
     required this.strings,
     this.avatarUrl,
     this.presence,
+    this.presenceStore,
     this.lastSeenPrivacy = LastSeenPrivacy.everybody,
     this.isContact = true,
     this.isOwnProfile = false,
@@ -485,6 +462,7 @@ class UserProfileModal extends StatefulWidget {
   final AppStrings strings;
   final String? avatarUrl;
   final UserPresenceInfo? presence;
+  final PresenceStore? presenceStore;
   final LastSeenPrivacy lastSeenPrivacy;
   final bool isContact;
   final bool isOwnProfile;
@@ -495,7 +473,8 @@ class UserProfileModal extends StatefulWidget {
   final VoidCallback? onVideoCall;
   final ValueChanged<String>? onBioSaved;
   final void Function(String emoji, String text)? onStatusSaved;
-  final void Function(ActivityKind kind, String title, String detail)? onActivitySaved;
+  final void Function(ActivityKind kind, String title, String detail)?
+      onActivitySaved;
   final VoidCallback? onClose;
 
   @override
@@ -514,11 +493,27 @@ class _UserProfileModalState extends State<UserProfileModal> {
   late TextEditingController _activityDetailController;
   late ActivityKind _selectedActivityKind;
 
+  void _onPresenceStoreUpdate() {
+    final store = widget.presenceStore;
+    if (!mounted || store == null) return;
+    final live = store.profileFor(widget.userId);
+    if (live != null && live != _effectivePresence) {
+      setState(() {
+        _effectivePresence = live;
+        if (!_editing) {
+          _syncControllers();
+        }
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _effectivePresence =
-        widget.presence ?? UserPresenceInfo(userId: widget.userId);
+        widget.presenceStore?.profileFor(widget.userId) ??
+        widget.presence ??
+        UserPresenceInfo(userId: widget.userId);
     _bioController = TextEditingController(text: _effectivePresence.bio);
     _statusEmojiController =
         TextEditingController(text: _effectivePresence.statusEmoji);
@@ -529,11 +524,16 @@ class _UserProfileModalState extends State<UserProfileModal> {
         TextEditingController(text: _effectivePresence.activityTitle);
     _activityDetailController =
         TextEditingController(text: _effectivePresence.activityDetail);
+    widget.presenceStore?.addListener(_onPresenceStoreUpdate);
   }
 
   @override
   void didUpdateWidget(covariant UserProfileModal oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.presenceStore != widget.presenceStore) {
+      oldWidget.presenceStore?.removeListener(_onPresenceStoreUpdate);
+      widget.presenceStore?.addListener(_onPresenceStoreUpdate);
+    }
     if (oldWidget.presence != widget.presence && widget.presence != null) {
       _effectivePresence = widget.presence!;
       if (!_editing) {
@@ -553,24 +553,13 @@ class _UserProfileModalState extends State<UserProfileModal> {
 
   @override
   void dispose() {
+    widget.presenceStore?.removeListener(_onPresenceStoreUpdate);
     _bioController.dispose();
     _statusEmojiController.dispose();
     _statusTextController.dispose();
     _activityTitleController.dispose();
     _activityDetailController.dispose();
     super.dispose();
-  }
-
-  String _initials(String name) {
-    final clean = name.trim();
-    if (clean.isEmpty) return '?';
-    final parts = clean.split(RegExp(r'\s+'));
-    if (parts.length >= 2) {
-      final a = String.fromCharCode(parts[0].runes.first);
-      final b = String.fromCharCode(parts[1].runes.first);
-      return '$a$b'.toUpperCase();
-    }
-    return String.fromCharCodes(clean.runes.take(2)).toUpperCase();
   }
 
   void _copyUserId() {
@@ -629,27 +618,27 @@ class _UserProfileModalState extends State<UserProfileModal> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
+    final brightness = Theme.of(context).brightness;
     final s = widget.strings;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryText = isDark ? const Color(0xFFF2F6FA) : const Color(0xFF141B22);
-    final baseColor = briskAvatarColorForUser(widget.userId);
+    final isRtl = s.isRtl;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final avatarColor = BriskAvatarHelper.toneFor(widget.userId, c);
     final info = _effectivePresence;
     final isOnline = info.isOnline;
-    final lastSeenLabel = formatLastSeen(
-      info,
-      isRtl: s.isRtl,
-      privacy: widget.lastSeenPrivacy,
-      isContact: widget.isContact,
+    final lastSeenLabel = BriskDigits.localize(
+      formatLastSeen(
+        info,
+        isRtl: isRtl,
+        privacy: widget.lastSeenPrivacy,
+        isContact: widget.isContact,
+      ),
+      isPersian: isRtl,
     );
     final showOnlineTint = isOnline &&
         (widget.lastSeenPrivacy == LastSeenPrivacy.everybody ||
             (widget.lastSeenPrivacy == LastSeenPrivacy.contacts &&
                 widget.isContact));
-
-    final cardFill = isDark
-        ? p.sidebarBg.withValues(alpha: 0.88)
-        : Colors.white.withValues(alpha: 0.90);
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -662,376 +651,325 @@ class _UserProfileModalState extends State<UserProfileModal> {
           textDirection: s.direction,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 380, maxHeight: 680),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(22),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: cardFill,
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.12)
-                          : Colors.black.withValues(alpha: 0.08),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.16),
-                        blurRadius: 36,
-                        offset: const Offset(0, 16),
-                      ),
-                    ],
-                  ),
-                  child: SingleChildScrollView(
-                    child: Stack(
-                      children: [
-                        // Subtle top accent wash
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          top: 0,
-                          height: 112,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  baseColor.withValues(alpha: isDark ? 0.28 : 0.18),
-                                  baseColor.withValues(alpha: 0.0),
-                                ],
-                              ),
-                            ),
-                          ),
+            child: Container(
+              decoration: BoxDecoration(
+                color: c.elevated,
+                borderRadius: BriskRadius.lg,
+                boxShadow: BriskElevation.floating(brightness),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SingleChildScrollView(
+                child: Stack(
+                  children: [
+                    if (widget.onClose != null)
+                      PositionedDirectional(
+                        top: 10,
+                        end: 10,
+                        child: BriskIconButton(
+                          tooltip: s.close,
+                          size: 36,
+                          iconSize: 18,
+                          backgroundColor: c.surface2,
+                          color: c.textSecondary,
+                          icon: const Icon(LucideIcons.x),
+                          onPressed: widget.onClose,
                         ),
-                        if (widget.onClose != null)
-                          PositionedDirectional(
-                            top: 10,
-                            end: 10,
-                            child: IconButton(
-                              tooltip: s.close,
-                              visualDensity: VisualDensity.compact,
-                              style: IconButton.styleFrom(
-                                backgroundColor: isDark
-                                    ? Colors.black.withValues(alpha: 0.22)
-                                    : Colors.black.withValues(alpha: 0.05),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 26, 20, 20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Center(
+                            child: BriskAvatar(
+                              initials: BriskAvatarHelper.initialsFor(
+                                widget.displayName,
                               ),
-                              icon: Icon(
-                                Icons.close_rounded,
-                                size: 17,
-                                color: p.mutedText,
-                              ),
-                              onPressed: widget.onClose,
+                              color: avatarColor,
+                              size: 76,
+                              fontSize: 25,
+                              imageKey: widget.avatarUrl,
+                              imageLoader: widget.avatarUrl != null &&
+                                      widget.avatarLoader != null
+                                  ? () => widget.avatarLoader!(widget.avatarUrl!)
+                                  : null,
+                              isOnline: showOnlineTint,
+                              statusDotColor: c.statusOnline,
+                              statusRingColor: c.elevated,
                             ),
                           ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 26, 20, 20),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                          const SizedBox(height: BriskSpacing.sp12),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              // Avatar + online dot
-                              Center(
-                                child: Container(
-                                  padding: const EdgeInsets.all(3),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: showOnlineTint
-                                          ? kBriskOnlineGreen.withValues(alpha: 0.55)
-                                          : p.divider,
-                                      width: 1.5,
-                                    ),
+                              Flexible(
+                                child: Text(
+                                  widget.displayName,
+                                  textAlign: TextAlign.center,
+                                  textDirection: BidiDetector.detect(
+                                    widget.displayName,
+                                    fallback: s.direction,
                                   ),
-                                  child: BriskAvatar(
-                                    initials: _initials(widget.displayName),
-                                    color: baseColor,
-                                    size: 76,
-                                    fontSize: 25,
-                                    imageKey: widget.avatarUrl,
-                                    imageLoader: widget.avatarUrl != null &&
-                                            widget.avatarLoader != null
-                                        ? () => widget.avatarLoader!(widget.avatarUrl!)
-                                        : null,
-                                    showStatusDot: showOnlineTint,
-                                    statusDotColor: kBriskOnlineGreen,
-                                    statusRingColor: isDark ? p.sidebarBg : Colors.white,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              // Display name + role
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Flexible(
-                                    child: Text(
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: BriskType.pageTitle(
+                                    isPersian: BidiDetector.containsRtl(
                                       widget.displayName,
-                                      textAlign: TextAlign.center,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 19,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: -0.3,
-                                        color: primaryText,
-                                      ),
                                     ),
-                                  ),
-                                  if (widget.role != null &&
-                                      widget.role!.isNotEmpty &&
-                                      widget.role != 'Member') ...[
-                                    const SizedBox(width: 7),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: p.accent.withValues(alpha: 0.16),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        widget.role!,
-                                        style: TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: p.accent,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              const SizedBox(height: 5),
-                              // Copyable @username:domain
-                              Center(
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(8),
-                                  onTap: _copyUserId,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            widget.userId,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontFamily: 'SF Mono',
-                                              fontFamilyFallback: const [
-                                                'Menlo',
-                                                'monospace',
-                                              ],
-                                              color: p.mutedText,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Icon(
-                                          _copied
-                                              ? Icons.check_rounded
-                                              : Icons.copy_rounded,
-                                          size: 13,
-                                          color: _copied
-                                              ? kBriskOnlineGreen
-                                              : p.mutedText,
-                                        ),
-                                      ],
-                                    ),
+                                    color: c.textPrimary,
+                                    weight: FontWeight.w700,
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 6),
-                              // Live online / last-seen badge
-                              Center(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: showOnlineTint
-                                        ? kBriskOnlineGreen.withValues(alpha: 0.14)
-                                        : p.surfaceElevated.withValues(alpha: 0.85),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (showOnlineTint) ...[
-                                        Container(
-                                          width: 6.5,
-                                          height: 6.5,
-                                          decoration: const BoxDecoration(
-                                            color: kBriskOnlineGreen,
-                                            shape: BoxShape.circle,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 5),
-                                      ],
-                                      Text(
-                                        lastSeenLabel,
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: showOnlineTint
-                                              ? kBriskOnlineGreen
-                                              : p.mutedText,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              if (info.hasStatus) ...[
-                                const SizedBox(height: 10),
-                                Center(
-                                  child: ProfileStatusPill(
-                                    emoji: info.statusEmoji,
-                                    text: info.statusText,
-                                    onTap: widget.isOwnProfile
-                                        ? () => setState(() => _editing = true)
-                                        : null,
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 16),
-                              // Action buttons
-                              Row(
-                                children: [
-                                  if (widget.onMessage != null) ...[
-                                    Expanded(
-                                      child: _ModalActionButton(
-                                        icon: Icons.chat_bubble_outline_rounded,
-                                        label: s.isRtl ? 'پیام' : 'Message',
-                                        primary: true,
-                                        onTap: widget.onMessage!,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  if (widget.onVoiceCall != null) ...[
-                                    Expanded(
-                                      child: _ModalActionButton(
-                                        icon: Icons.call_outlined,
-                                        label: s.call,
-                                        onTap: widget.onVoiceCall!,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  if (widget.onVideoCall != null) ...[
-                                    Expanded(
-                                      child: _ModalActionButton(
-                                        icon: Icons.videocam_outlined,
-                                        label: s.videoCall,
-                                        onTap: widget.onVideoCall!,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  Expanded(
-                                    child: _ModalActionButton(
-                                      icon: _copied
-                                          ? Icons.check_rounded
-                                          : Icons.copy_rounded,
-                                      label: s.isRtl ? 'کپی ID' : 'Copy ID',
-                                      onTap: _copyUserId,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (info.hasActivity && !_editing) ...[
-                                const SizedBox(height: 14),
-                                ProfileActivityCard(
-                                  presence: info,
-                                  isRtl: s.isRtl,
-                                  compact: true,
-                                ),
-                              ],
-                              if (info.hasBio && !_editing) ...[
-                                const SizedBox(height: 12),
+                              if (widget.role != null &&
+                                  widget.role!.isNotEmpty &&
+                                  widget.role != 'Member') ...[
+                                const SizedBox(width: 7),
                                 Container(
-                                  padding: const EdgeInsets.all(12),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: p.surfaceElevated.withValues(alpha: 0.8),
-                                    borderRadius: BorderRadius.circular(13),
-                                    border: Border.all(color: p.divider),
+                                    color: c.brandSubtle,
+                                    borderRadius: BriskRadius.sm,
                                   ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        s.isRtl ? 'بیوگرافی' : 'BIO',
-                                        style: TextStyle(
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: s.isRtl ? 0 : 0.6,
-                                          color: p.mutedText,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      SelectableText(
-                                        info.bio,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          height: 1.4,
-                                          color: primaryText,
-                                        ),
-                                      ),
-                                    ],
+                                  child: Text(
+                                    widget.role!,
+                                    style: BriskType.micro(
+                                      color: c.brandText,
+                                      weight: FontWeight.w600,
+                                      tabular: false,
+                                    ),
                                   ),
-                                ),
-                              ],
-                              if (widget.isOwnProfile) ...[
-                                const SizedBox(height: 14),
-                                AnimatedSize(
-                                  duration: const Duration(milliseconds: 180),
-                                  curve: Curves.easeOutCubic,
-                                  child: _editing
-                                      ? _buildInlineEditor(p, s, primaryText, isDark)
-                                      : OutlinedButton.icon(
-                                          style: OutlinedButton.styleFrom(
-                                            foregroundColor: p.accent,
-                                            side: BorderSide(
-                                              color: p.accent.withValues(alpha: 0.4),
-                                            ),
-                                            padding: const EdgeInsets.symmetric(
-                                              vertical: 10,
-                                            ),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.circular(12),
-                                            ),
-                                          ),
-                                          onPressed: () {
-                                            _syncControllers();
-                                            setState(() => _editing = true);
-                                          },
-                                          icon: const Icon(Icons.edit_rounded, size: 16),
-                                          label: Text(
-                                            s.isRtl ? 'ویرایش پروفایل' : 'Edit Profile',
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
                                 ),
                               ],
                             ],
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 5),
+                          Center(
+                            child: InkWell(
+                              borderRadius: BriskRadius.sm,
+                              onTap: _copyUserId,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        widget.userId,
+                                        textDirection: TextDirection.ltr,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: BriskType.mono(
+                                          fontSize: 12,
+                                          color: c.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Icon(
+                                      _copied
+                                          ? LucideIcons.check
+                                          : LucideIcons.copy,
+                                      size: 13,
+                                      color: _copied
+                                          ? c.statusOnline
+                                          : c.textMuted,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.surface2,
+                                borderRadius: BriskRadius.full,
+                                border: Border.all(
+                                  color: c.borderSubtle,
+                                  width: 1.0,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (showOnlineTint) ...[
+                                    Container(
+                                      width: 6.5,
+                                      height: 6.5,
+                                      decoration: BoxDecoration(
+                                        color: c.statusOnline,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                  ],
+                                  Text(
+                                    lastSeenLabel,
+                                    style: BriskType.micro(
+                                      isPersian: isRtl,
+                                      color: showOnlineTint
+                                          ? c.statusOnline
+                                          : c.textMuted,
+                                      weight: FontWeight.w600,
+                                      tabular: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (info.hasStatus) ...[
+                            const SizedBox(height: 10),
+                            Center(
+                              child: ProfileStatusPill(
+                                emoji: info.statusEmoji,
+                                text: info.statusText,
+                                onTap: widget.isOwnProfile
+                                    ? () => setState(() => _editing = true)
+                                    : null,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: BriskSpacing.sp16),
+                          Row(
+                            children: [
+                              if (widget.onMessage != null) ...[
+                                Expanded(
+                                  child: _ModalActionButton(
+                                    icon: LucideIcons.messageSquare,
+                                    label: isRtl ? 'پیام' : 'Message',
+                                    isPersian: isRtl,
+                                    primary: true,
+                                    onTap: widget.onMessage!,
+                                  ),
+                                ),
+                                const SizedBox(width: BriskSpacing.sp8),
+                              ],
+                              if (widget.onVoiceCall != null) ...[
+                                Expanded(
+                                  child: _ModalActionButton(
+                                    icon: LucideIcons.phone,
+                                    label: s.call,
+                                    isPersian: isRtl,
+                                    onTap: widget.onVoiceCall!,
+                                  ),
+                                ),
+                                const SizedBox(width: BriskSpacing.sp8),
+                              ],
+                              if (widget.onVideoCall != null) ...[
+                                Expanded(
+                                  child: _ModalActionButton(
+                                    icon: LucideIcons.video,
+                                    label: s.videoCall,
+                                    isPersian: isRtl,
+                                    onTap: widget.onVideoCall!,
+                                  ),
+                                ),
+                                const SizedBox(width: BriskSpacing.sp8),
+                              ],
+                              Expanded(
+                                child: _ModalActionButton(
+                                  icon: _copied
+                                      ? LucideIcons.check
+                                      : LucideIcons.copy,
+                                  label: isRtl ? 'کپی ID' : 'Copy ID',
+                                  isPersian: isRtl,
+                                  onTap: _copyUserId,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (info.hasActivity && !_editing) ...[
+                            const SizedBox(height: 14),
+                            ProfileActivityCard(
+                              presence: info,
+                              isRtl: isRtl,
+                              compact: true,
+                            ),
+                          ],
+                          if (info.hasBio && !_editing) ...[
+                            const SizedBox(height: BriskSpacing.sp12),
+                            Container(
+                              padding: const EdgeInsets.all(BriskSpacing.sp12),
+                              decoration: BoxDecoration(
+                                color: c.surface2,
+                                borderRadius: BriskRadius.md,
+                                border: Border.all(
+                                  color: c.borderSubtle,
+                                  width: 1.0,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    isRtl ? 'بیوگرافی' : 'Bio',
+                                    style: BriskType.micro(
+                                      isPersian: isRtl,
+                                      color: c.textMuted,
+                                      weight: FontWeight.w600,
+                                      tabular: false,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  SelectableText(
+                                    info.bio,
+                                    textDirection: BidiDetector.detect(
+                                      info.bio,
+                                      fallback: s.direction,
+                                    ),
+                                    style: BriskType.bodyCompact(
+                                      isPersian: BidiDetector.containsRtl(
+                                        info.bio,
+                                      ),
+                                      color: c.textPrimary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          if (widget.isOwnProfile) ...[
+                            const SizedBox(height: 14),
+                            AnimatedSize(
+                              duration: reducedMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 160),
+                              curve: Curves.easeOutCubic,
+                              child: _editing
+                                  ? _buildInlineEditor(c, s)
+                                  : BriskButton(
+                                      label: isRtl
+                                          ? 'ویرایش پروفایل'
+                                          : 'Edit Profile',
+                                      leadingIcon: LucideIcons.pencil,
+                                      variant: BriskButtonVariant.secondary,
+                                      expand: true,
+                                      isPersian: isRtl,
+                                      onPressed: () {
+                                        _syncControllers();
+                                        setState(() => _editing = true);
+                                      },
+                                    ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
@@ -1041,12 +979,8 @@ class _UserProfileModalState extends State<UserProfileModal> {
     );
   }
 
-  Widget _buildInlineEditor(
-    BriskPalette p,
-    AppStrings s,
-    Color primaryText,
-    bool isDark,
-  ) {
+  Widget _buildInlineEditor(BriskColors c, AppStrings s) {
+    final isRtl = s.isRtl;
     final presets = <ActivityKind>[
       ActivityKind.videoCall,
       ActivityKind.voiceCall,
@@ -1058,22 +992,46 @@ class _UserProfileModalState extends State<UserProfileModal> {
       ActivityKind.none,
     ];
 
+    InputDecoration fieldDeco(String hint, {EdgeInsets? padding}) =>
+        InputDecoration(
+          hintText: hint,
+          hintStyle: BriskType.caption(isPersian: isRtl, color: c.textMuted),
+          counterText: '',
+          filled: true,
+          fillColor: c.surface1,
+          isDense: true,
+          contentPadding: padding ??
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          border: OutlineInputBorder(
+            borderRadius: BriskRadius.sm,
+            borderSide: BorderSide(color: c.borderSubtle),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BriskRadius.sm,
+            borderSide: BorderSide(color: c.borderSubtle),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BriskRadius.sm,
+            borderSide: BorderSide(color: c.glacierAccent, width: 1.5),
+          ),
+        );
+
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(BriskSpacing.sp12),
       decoration: BoxDecoration(
-        color: p.surfaceElevated.withValues(alpha: isDark ? 0.92 : 0.95),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: p.divider),
+        color: c.surface2,
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: c.borderSubtle, width: 1.0),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            s.isRtl ? 'بیوگرافی' : 'Bio',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: p.mutedText,
+            isRtl ? 'بیوگرافی' : 'Bio',
+            style: BriskType.caption(
+              isPersian: isRtl,
+              color: c.textMuted,
+              weight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
@@ -1081,25 +1039,21 @@ class _UserProfileModalState extends State<UserProfileModal> {
             controller: _bioController,
             maxLines: 2,
             maxLength: 180,
-            style: TextStyle(fontSize: 13, color: primaryText),
-            decoration: InputDecoration(
-              hintText: s.isRtl ? 'چند کلمه درباره خودتان…' : 'Write a short bio…',
-              counterText: '',
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide.none,
-              ),
+            style: BriskType.bodyCompact(
+              isPersian: isRtl,
+              color: c.textPrimary,
+            ),
+            decoration: fieldDeco(
+              isRtl ? 'چند کلمه درباره خودتان…' : 'Write a short bio…',
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: BriskSpacing.sp12),
           Text(
-            s.isRtl ? 'وضعیت دلخواه' : 'Status',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: p.mutedText,
+            isRtl ? 'وضعیت دلخواه' : 'Status',
+            style: BriskType.caption(
+              isPersian: isRtl,
+              color: c.textMuted,
+              weight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
@@ -1109,24 +1063,31 @@ class _UserProfileModalState extends State<UserProfileModal> {
             children: [
               for (final emoji in kBriskQuickStatusEmojis)
                 InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => setState(() => _statusEmojiController.text = emoji),
+                  borderRadius: BriskRadius.sm,
+                  onTap: () =>
+                      setState(() => _statusEmojiController.text = emoji),
                   child: Container(
-                    width: 30,
-                    height: 30,
+                    width: 32,
+                    height: 32,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: _statusEmojiController.text.trim() == emoji
-                          ? p.accent.withValues(alpha: 0.22)
-                          : p.searchFill,
-                      borderRadius: BorderRadius.circular(8),
+                          ? c.surfaceSelected
+                          : c.surface1,
+                      borderRadius: BriskRadius.sm,
                       border: Border.all(
                         color: _statusEmojiController.text.trim() == emoji
-                            ? p.accent.withValues(alpha: 0.6)
-                            : Colors.transparent,
+                            ? c.borderSelected
+                            : c.borderSubtle,
                       ),
                     ),
-                    child: Text(emoji, style: const TextStyle(fontSize: 15)),
+                    child: Text(
+                      emoji,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontFamilyFallback: BriskType.emojiFallback,
+                      ),
+                    ),
                   ),
                 ),
             ],
@@ -1139,46 +1100,38 @@ class _UserProfileModalState extends State<UserProfileModal> {
                 child: TextField(
                   controller: _statusEmojiController,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 15),
-                  decoration: InputDecoration(
-                    hintText: '🙂',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontFamilyFallback: BriskType.emojiFallback,
+                  ),
+                  decoration: fieldDeco(
+                    '🙂',
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: BriskSpacing.sp8),
               Expanded(
                 child: TextField(
                   controller: _statusTextController,
-                  style: TextStyle(fontSize: 13, color: primaryText),
-                  decoration: InputDecoration(
-                    hintText: s.isRtl ? 'الان مشغول چی هستید؟' : 'Focusing, away…',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 9,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
+                  style: BriskType.bodyCompact(
+                    isPersian: isRtl,
+                    color: c.textPrimary,
+                  ),
+                  decoration: fieldDeco(
+                    isRtl ? 'الان مشغول چی هستید؟' : 'Focusing, away…',
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: BriskSpacing.sp12),
           Text(
-            s.isRtl ? 'فعالیت فعلی' : 'Activity',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: p.mutedText,
+            isRtl ? 'فعالیت فعلی' : 'Activity',
+            style: BriskType.caption(
+              isPersian: isRtl,
+              color: c.textMuted,
+              weight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
@@ -1189,8 +1142,9 @@ class _UserProfileModalState extends State<UserProfileModal> {
               for (final kind in presets)
                 _ActivityPresetChip(
                   kind: kind,
-                  label: activityKindLabel(kind, isRtl: s.isRtl),
+                  label: activityKindLabel(kind, isRtl: isRtl),
                   selected: _selectedActivityKind == kind,
+                  isPersian: isRtl,
                   onTap: () => setState(() {
                     _selectedActivityKind = kind;
                     if (kind == ActivityKind.none) {
@@ -1202,72 +1156,63 @@ class _UserProfileModalState extends State<UserProfileModal> {
             ],
           ),
           if (_selectedActivityKind != ActivityKind.none) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: BriskSpacing.sp8),
             TextField(
               controller: _activityTitleController,
-              style: TextStyle(fontSize: 13, color: primaryText),
-              decoration: InputDecoration(
-                hintText: switch (_selectedActivityKind) {
-                  ActivityKind.playing => s.isRtl ? 'نام بازی…' : 'Game name…',
-                  ActivityKind.listening => s.isRtl ? 'نام آهنگ یا پادکست…' : 'Track or playlist…',
+              style: BriskType.bodyCompact(
+                isPersian: isRtl,
+                color: c.textPrimary,
+              ),
+              decoration: fieldDeco(
+                switch (_selectedActivityKind) {
+                  ActivityKind.playing => isRtl ? 'نام بازی…' : 'Game name…',
+                  ActivityKind.listening =>
+                    isRtl ? 'نام آهنگ یا پادکست…' : 'Track or playlist…',
                   ActivityKind.videoCall || ActivityKind.voiceCall =>
-                    s.isRtl ? 'نام اتاق تماس…' : 'Call room (optional)…',
-                  ActivityKind.coding => s.isRtl ? 'نام پروژه…' : 'Project name (optional)…',
-                  _ => s.isRtl ? 'عنوان فعالیت…' : 'Activity title…',
+                    isRtl ? 'نام اتاق تماس…' : 'Call room (optional)…',
+                  ActivityKind.coding =>
+                    isRtl ? 'نام پروژه…' : 'Project name (optional)…',
+                  _ => isRtl ? 'عنوان فعالیت…' : 'Activity title…',
                 },
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 9,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
               ),
             ),
             const SizedBox(height: 6),
             TextField(
               controller: _activityDetailController,
-              style: TextStyle(fontSize: 12.5, color: primaryText),
-              decoration: InputDecoration(
-                hintText: s.isRtl ? 'جزئیات (اختیاری)' : 'Details (optional)',
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
+              style: BriskType.caption(
+                isPersian: isRtl,
+                color: c.textPrimary,
+              ),
+              decoration: fieldDeco(
+                isRtl ? 'جزئیات (اختیاری)' : 'Details (optional)',
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: BriskSpacing.sp12),
           Row(
             children: [
               Expanded(
-                child: TextButton(
+                child: BriskButton(
+                  label: s.cancel,
+                  variant: BriskButtonVariant.ghost,
+                  compact: true,
+                  isPersian: isRtl,
                   onPressed: () {
                     _syncControllers();
                     setState(() => _editing = false);
                   },
-                  child: Text(s.cancel),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: BriskSpacing.sp8),
               Expanded(
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: p.accent,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
+                child: BriskButton(
+                  label: isRtl ? 'ذخیره' : 'Save',
+                  variant: BriskButtonVariant.primary,
+                  compact: true,
+                  isPersian: isRtl,
                   onPressed: _saveEdits,
-                  child: Text(s.isRtl ? 'ذخیره' : 'Save'),
                 ),
               ),
             ],
@@ -1282,32 +1227,36 @@ class _ModalActionButton extends StatelessWidget {
   const _ModalActionButton({
     required this.icon,
     required this.label,
+    required this.isPersian,
     required this.onTap,
     this.primary = false,
   });
 
   final IconData icon;
   final String label;
+  final bool isPersian;
   final VoidCallback onTap;
   final bool primary;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final fg = primary ? Colors.white : Theme.of(context).colorScheme.onSurface;
-    final bg = primary ? p.accent : p.surfaceElevated;
+    final c = context.briskColors;
+    final fg = primary ? c.brandOnPrimary : c.textPrimary;
+    final bg = primary ? c.brandPrimary : c.surface2;
 
     return Material(
       color: bg,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BriskRadius.md,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BriskRadius.md,
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: primary ? null : Border.all(color: p.divider),
+            borderRadius: BriskRadius.md,
+            border: primary
+                ? null
+                : Border.all(color: c.borderSubtle, width: 1.0),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1318,10 +1267,11 @@ class _ModalActionButton extends StatelessWidget {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
+                style: BriskType.micro(
+                  isPersian: isPersian,
                   color: fg,
+                  weight: FontWeight.w600,
+                  tabular: false,
                 ),
               ),
             ],
@@ -1337,31 +1287,32 @@ class _ActivityPresetChip extends StatelessWidget {
     required this.kind,
     required this.label,
     required this.selected,
+    required this.isPersian,
     required this.onTap,
   });
 
   final ActivityKind kind;
   final String label;
   final bool selected;
+  final bool isPersian;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final accent =
-        kind == ActivityKind.none ? p.mutedText : activityKindColor(kind);
+        kind == ActivityKind.none ? c.textMuted : activityKindColor(kind);
     return InkWell(
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BriskRadius.full,
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.20) : p.searchFill,
-          borderRadius: BorderRadius.circular(999),
+          color: selected ? c.surfaceSelected : c.surface1,
+          borderRadius: BriskRadius.full,
           border: Border.all(
-            color: selected
-                ? accent.withValues(alpha: 0.55)
-                : p.divider,
+            color: selected ? c.borderSelected : c.borderSubtle,
+            width: 1.0,
           ),
         ),
         child: Row(
@@ -1369,18 +1320,19 @@ class _ActivityPresetChip extends StatelessWidget {
           children: [
             Icon(
               kind == ActivityKind.none
-                  ? Icons.close_rounded
+                  ? LucideIcons.x
                   : activityKindIcon(kind),
               size: 13,
-              color: selected ? accent : p.mutedText,
+              color: selected ? accent : c.textMuted,
             ),
             const SizedBox(width: 4),
             Text(
               label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: selected ? accent : p.mutedText,
+              style: BriskType.micro(
+                isPersian: isPersian,
+                color: selected ? c.textPrimary : c.textSecondary,
+                weight: FontWeight.w600,
+                tabular: false,
               ),
             ),
           ],

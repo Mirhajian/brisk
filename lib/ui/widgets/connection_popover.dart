@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme.dart';
 import '../../services/matrix_service.dart';
@@ -308,7 +309,7 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
         .trim()
         .replaceFirst(RegExp(r'^https?://'), '')
         .replaceAll(RegExp(r'/.*$'), '');
-    return stripped.isNotEmpty ? stripped : 'example.com';
+    return stripped.isNotEmpty ? stripped : 'Homeserver';
   }
 
   int _signalBars(BriskConnectivityStatus status) {
@@ -381,7 +382,7 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
 
   Color _accentForStatus(BriskConnectivityStatus status) => switch (status) {
         BriskConnectivityStatus.connected => const Color(0xFF2ECC71),
-        BriskConnectivityStatus.connecting => const Color(0xFF2EA6FF),
+        BriskConnectivityStatus.connecting => const Color(0xFF4CC3F7),
         BriskConnectivityStatus.reconnecting => const Color(0xFF38BDF8),
         BriskConnectivityStatus.slow => const Color(0xFFE59738),
         BriskConnectivityStatus.retrying => const Color(0xFFF5A524),
@@ -631,12 +632,6 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   color: statusColor,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: statusColor.withValues(alpha: 0.55),
-                                      blurRadius: 5,
-                                    ),
-                                  ],
                                 ),
                               ),
                             ),
@@ -764,8 +759,8 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
                                   ),
                                 ] else ...[
                                   Icon(
-                                    Icons.refresh_rounded,
-                                    size: 15,
+                                    LucideIcons.refreshCw,
+                                    size: 14,
                                     color: isDark
                                         ? Color.lerp(p.accent, Colors.white, 0.38)!
                                         : p.accent,
@@ -813,8 +808,8 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
                                     ),
                                   )
                                 : Icon(
-                                    Icons.network_check_rounded,
-                                    size: 16,
+                                    LucideIcons.activity,
+                                    size: 15,
                                     color: secondaryText,
                                   ),
                           ),

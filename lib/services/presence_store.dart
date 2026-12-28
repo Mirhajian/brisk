@@ -347,13 +347,15 @@ String sanitizePresenceAccountKey(String accountId) {
 /// and per-account persisted bio, custom status, and current activity state.
 class PresenceStore extends ChangeNotifier {
   PresenceStore({
-    this.typingExpiry = const Duration(seconds: 8),
+    this.typingExpiry = const Duration(seconds: 10),
+    this.onlineStaleTtl = const Duration(minutes: 5),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
   static const String _prefsPrefix = 'brisk.presence.v1.';
 
   final Duration typingExpiry;
+  final Duration onlineStaleTtl;
   final DateTime Function() _clock;
 
   String? _accountId;
@@ -363,6 +365,7 @@ class PresenceStore extends ChangeNotifier {
 
   LastSeenPrivacy _lastSeenPrivacy = LastSeenPrivacy.everybody;
   final Map<String, UserPresenceInfo> _profiles = {};
+  final Map<String, Timer> _onlineStaleTimers = {};
   final Map<String, List<String>> _typingByRoom = {};
   final Map<String, Timer> _typingTimers = {};
 
@@ -405,6 +408,10 @@ class PresenceStore extends ChangeNotifier {
       timer.cancel();
     }
     _typingTimers.clear();
+    for (final timer in _onlineStaleTimers.values) {
+      timer.cancel();
+    }
+    _onlineStaleTimers.clear();
     _typingByRoom.clear();
     _profiles.clear();
     _lastSeenPrivacy = LastSeenPrivacy.everybody;
@@ -464,6 +471,7 @@ class PresenceStore extends ChangeNotifier {
     bool clearLastActiveAt = false,
     String? statusEmoji,
     String? statusText,
+    bool clearStatusText = false,
     String? bio,
     ActivityKind? activityKind,
     String? activityTitle,
@@ -476,12 +484,13 @@ class PresenceStore extends ChangeNotifier {
     if (trimmed.isEmpty) return;
 
     final existing = _profiles[trimmed] ?? UserPresenceInfo(userId: trimmed);
+    final effectiveStatusText = clearStatusText ? '' : statusText;
     final updated = existing.copyWith(
       state: state,
       lastActiveAt: lastActiveAt,
       clearLastActiveAt: clearLastActiveAt,
       statusEmoji: statusEmoji,
-      statusText: statusText,
+      statusText: effectiveStatusText,
       bio: bio,
       activityKind: activityKind,
       activityTitle: activityTitle,
@@ -489,6 +498,22 @@ class PresenceStore extends ChangeNotifier {
       activityStartedAt: activityStartedAt,
       clearActivityStartedAt: clearActivityStartedAt,
     );
+
+    if (state != null) {
+      _onlineStaleTimers.remove(trimmed)?.cancel();
+      if (state == OnlineState.online && trimmed != _accountId) {
+        _onlineStaleTimers[trimmed] = Timer(onlineStaleTtl, () {
+          _onlineStaleTimers.remove(trimmed);
+          final cur = _profiles[trimmed];
+          if (cur == null || cur.state != OnlineState.online) return;
+          _profiles[trimmed] = cur.copyWith(
+            state: OnlineState.offline,
+            lastActiveAt: cur.lastActiveAt ?? _clock(),
+          );
+          _safeNotify();
+        });
+      }
+    }
 
     if (updated == existing && _profiles.containsKey(trimmed)) {
       return;
@@ -500,6 +525,15 @@ class PresenceStore extends ChangeNotifier {
     if (persist) {
       unawaited(_persist());
     }
+  }
+
+  /// Clears a single user's typing status in [roomId] immediately (e.g., when
+  /// they send a message).
+  void clearTypingUser(String roomId, String userId) {
+    final existing = _typingByRoom[roomId];
+    if (existing == null || !existing.contains(userId)) return;
+    final remaining = existing.where((id) => id != userId).toList();
+    setTypingUsers(roomId, remaining);
   }
 
   /// Sets the users currently typing in [roomId]. Automatically clears after
@@ -679,6 +713,10 @@ class PresenceStore extends ChangeNotifier {
       timer.cancel();
     }
     _typingTimers.clear();
+    for (final timer in _onlineStaleTimers.values) {
+      timer.cancel();
+    }
+    _onlineStaleTimers.clear();
     _typingByRoom.clear();
     super.dispose();
   }

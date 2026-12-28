@@ -1,10 +1,18 @@
 <p align="center">
-  <img src="assets/preview/brisk_banner.png" alt="Brisk — Lightweight, native Matrix client for macOS" width="100%" />
+  <img src="assets/preview/brisk_banner.png" alt="Brisk — Cross-platform Matrix client for macOS, Windows, and Android" width="100%" />
 </p>
 
 <p align="center">
-  A fast, lightweight Matrix client for macOS built with <strong>Flutter</strong>, the <strong>Rust <code>matrix-sdk</code></strong>, and <strong>WebRTC</strong>.<br />
-  End-to-end encrypted messaging, hardware-accelerated video calls, native macOS notifications, and a graphical Conduit admin console.
+  A fast, private Matrix client for <strong>macOS</strong>, <strong>Windows</strong>, and <strong>Android</strong> built with <strong>Flutter</strong>, the <strong>Rust <code>matrix-sdk</code></strong>, and <strong>WebRTC</strong>.<br />
+  End-to-end encrypted messaging, bilingual EN / FA RTL support, voice &amp; video calls with screen sharing, cloud Saved Messages, and a built-in Conduit admin console.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Android-0E1727?style=flat-square&labelColor=0B111B&color=1554DF" alt="Platforms: macOS, Windows, Android" />
+  <img src="https://img.shields.io/badge/UI-Flutter-0E1727?style=flat-square&labelColor=0B111B&color=0369A1" alt="Built with Flutter" />
+  <img src="https://img.shields.io/badge/core-Rust%20matrix--sdk-0E1727?style=flat-square&labelColor=0B111B&color=15803D" alt="Powered by Rust matrix-sdk" />
+  <img src="https://img.shields.io/badge/calls-WebRTC-0E1727?style=flat-square&labelColor=0B111B&color=4338CA" alt="WebRTC calls and screen sharing" />
+  <img src="https://img.shields.io/badge/version-v1.3.0-0E1727?style=flat-square&labelColor=0B111B&color=334155" alt="Version v1.3.0" />
 </p>
 
 ---
@@ -12,46 +20,117 @@
 ## Screenshots
 
 <p align="center">
-  <img src="assets/preview/screenshot_chat.png" alt="Brisk desktop chat workspace" width="100%" />
+  <img src="assets/preview/screenshot_chat.png" alt="Brisk desktop chat workspace in dark mode with bilingual English and Persian messages" width="100%" />
 </p>
 
-| Conduit Admin Console | Appearance & Liquid Glass Icons |
+| Settings &amp; Security (Porcelain Light) | Mobile Chat (Dark Mode) |
 | :---: | :---: |
-| <img src="assets/preview/screenshot_admin.png" alt="Brisk Conduit Admin Console" /> | <img src="assets/preview/screenshot_settings.png" alt="Brisk Appearance and Liquid Glass app icon picker" /> |
+| <img src="assets/preview/screenshot_settings.png" alt="Brisk redesigned Settings showing Privacy & Security, key backup, and active sessions" width="100%" /> | <img src="assets/preview/screenshot_mobile.png" alt="Brisk mobile chat view with bilingual English and Persian bubbles" width="240" /> |
 
-*Screenshots are rendered directly from the Brisk UI using placeholder accounts and data.*
+*All screenshots are rendered directly from the Brisk UI using placeholder accounts and documentation IPs.*
 
 ---
 
 ## Features
 
-### Messaging & Organization
-- **Three-column desktop layout**: folder rail, searchable chat list with pinned chats & unread badges, message timeline with wallpapers, and collapsible info/expression panel.
-- **Full Matrix messaging**: DMs, groups, invites, replies, inline editing, reactions, forwarding, pins, drafts, read receipts, typing indicators, presence, and multi-select actions.
-- **Media & albums**: drag-and-drop or clipboard paste, quick send vs. uncompressed file upload, album grouping, upload progress ring with cancel, built-in photo/video editor, full-screen gallery lightbox with keyboard navigation, and Save As / Save to Downloads.
-- **Saved Messages**: dedicated chat-style personal workspace isolated per account with links, media/files, code snippets, checklists, tags, reminders, inline editing, and delete confirmations.
-- **Bilingual EN / FA**: full English and Persian localization with automatic per-message bidi/RTL detection.
-- **Multi-account**: isolated account spaces with cached switching, active-session management, and lightweight background sync notifications clearly identifying the receiving account.
+### Redesigned UI & Bilingual EN / FA RTL
+- **Calm, zero-blur design system**: crisp desktop, tablet, and mobile layouts built on four curated themes (`Carbon Slate`, `Deep Graphite`, `Warm Porcelain`, `Porcelain`) and six accent colors (`Cobalt`, `Glacier`, `Emerald`, `Amber`, `Crimson`, `Indigo`).
+- **True bilingual localization**: full English and Persian interfaces with automatic per-message bidi/RTL detection, bundled `Vazirmatn` typography, and mirrored layouts that keep outgoing bubbles on the right and incoming bubbles on the left in both languages.
+- **Dedicated Settings workspace**: searchable split-view settings covering Account &amp; Profile, Privacy &amp; Security, Appearance &amp; Language, Notifications &amp; Sounds, Chat &amp; Calls, Data &amp; Storage, About Brisk, and quick access to the Admin Console.
 
-### Native macOS Integration
-- **Apple Liquid Glass icons**: 6 selectable app icon styles (`Glass`, `Midnight`, `Azure`, `Clear`, `Obsidian`, `Aurora`) with live Dock switching plus an `Brisk.icon` Icon Composer bundle.
-- **Native notifications**: `UNUserNotificationCenter` banners with circular sender/group avatars when unlocked, Brisk logo masking when locked, click-to-open room routing, and custom synthesized notification sounds.
-- **App Lock**: passcode protection, Touch ID unlock, idle auto-lock, and notification masking while locked.
-- **Floating mini call window**: frameless, resizable `NSPanel` across all Spaces and full-screen apps, backed by zero-copy `AVSampleBufferDisplayLayer` GPU video rendering with a mirrored local PiP tile.
+### End-to-End Encryption & Security
+- **Audited Rust `matrix-sdk` core**: SQLite state and crypto stores encrypted with OS Keychain/Keystore-backed passphrases (`flutter_secure_storage`).
+- **Key backup &amp; recovery**: cross-signing status, server-side key backup with key rotation (generating a fresh recovery key and invalidating old keys), recovery key restore (including space-separated Base58 keys), and encrypted Megolm room-key export/import.
+- **Session management**: inspect, rename, and revoke active devices from Privacy &amp; Security, with safety checks before signing out.
+- **Zero telemetry**: no analytics, ads, or third-party tracking. TURN credentials are fetched dynamically from your homeserver at runtime.
 
-### Calls & Media
-- **1:1 voice & video calls** over WebRTC using homeserver-provided TURN credentials (`m.call.*` signaling).
-- **Hardware-accelerated quality**: native `1280×720 @ 30fps` macOS capture constraints with H.264 codec preference and `MAINTAIN_RESOLUTION` degradation policy.
-- **Device & layout controls**: camera/mic/output selection, desktop & Android screen sharing (`MediaProjection` foreground service), dual-track camera+screen support for Brisk peers (with legacy single-track fallback), Google Meet-style grids and presenter filmstrips, inline call history cards & Recent Calls tab, live reactions, and synthesized acoustic ringtones.
+### Messaging, Cloud Saved Messages & Emoji
+- **Full Matrix messaging**: DMs, groups, invites, replies, inline edits, reactions, forwarding, pins, drafts, read receipts, typing indicators, presence, code blocks with one-tap copy, and multi-select actions.
+- **Unencrypted-room warnings**: clear indicators in both the chat list and room header whenever a conversation is not end-to-end encrypted.
+- **Cloud Saved Messages**: a private per-account Matrix workspace that syncs across devices with encrypted notes, `#tags` with instant filtering, link previews, media/files, code snippets, checklists, reminders, and pinned items.
+- **Rich media handling**: drag-and-drop or clipboard paste, compressed quick send vs. uncompressed file upload, album grouping, upload progress with cancel, built-in photo/video editor, gallery lightbox, and Save As / Save to Downloads.
+- **Unicode 16.0 CLDR Emoji**: keyboard-order emoji catalog powered by Microsoft Fluent 3D emoji artwork on Windows and Android, native system emoji on Apple platforms, and zero-jump keyboard-to-drawer switching.
+
+### Purposeful Motion & Accessibility
+- **Quiet, fast transitions**: calligraphic ribbon logo reveal masked over the exact Brisk vector mark (never delays startup), directional chat switching, smooth side-panel expansion, animated delivery ticks (`clock → tick → double tick`), message arrival lifts gated to new events, and calm accent wash highlights when jumping to pins, replies, or tags.
+- **Reduce-motion contract**: respects both the OS `disableAnimations` accessibility flag and the in-app toggle, snapping transitions to static equivalents when disabled.
+- **Low-end hardware friendly**: compositor-only animations with zero blur transitions (`BackdropFilter`) for steady 60 fps on mobile.
+
+### Voice, Video Calls & Screen Sharing
+- **1:1 voice &amp; video calls** over WebRTC (`m.call.*` signaling) with homeserver-provided TURN credentials, H.264 preference, and `MAINTAIN_RESOLUTION` degradation policy.
+- **Screen sharing &amp; flexible stage layouts**: desktop and Android screen sharing (`MediaProjection` foreground service), dual-track camera + screen streams (with single-track fallback), tiled grid and presenter filmstrip layouts, multi-pin, drag/resize controls, live reactions, and Recent Calls history.
+- **macOS floating mini call window**: frameless, resizable `NSPanel` visible across Spaces and full-screen apps with zero-copy `AVSampleBufferDisplayLayer` GPU video rendering and a mirrored local PiP tile.
+- **Original synthesized audio**: custom acoustic notification chimes, ringtones, and gentle ringback tones.
+
+### Multi-Account, App Lock & Icons
+- **Multi-account spaces**: isolated per-account storage, instant switching, and background sync notifications that clearly label the receiving account.
+- **App Lock**: PIN unlock on mobile, lock screen with passcode and Touch ID on macOS, idle auto-lock, and masked notification previews while locked.
+- **6 cross-platform app icons**: choose from `Midnight`, `Daylight`, `Cobalt`, `Slate`, `Ocean`, or `Mono` across macOS (plus `Brisk.icon`), Windows, and Android.
 
 ### Conduit Admin Console
-- Graphical dashboard for Conduit admin rooms with overview KPI cards, server memory charts, user/room/federation inspection, separate **Bot Thread** and **Admins Chat** views, quick actions, and destructive-command warnings.
+- Graphical dashboard for Conduit admin rooms with a clean `Console | Chat | Bot` switcher, overview KPIs, server memory charts, user/room/federation inspection, quick actions, and destructive-command warnings.
 
-### Security & Privacy
-- Powered by the audited Rust `matrix-sdk` with end-to-end encryption (SQLite store encrypted with Keychain/Keystore-backed passphrases), server-side key backup, recovery key restore (including space-separated Base58 keys), and encrypted Megolm room-key export/import.
-- Session tokens and passphrases are stored in macOS Keychain via `flutter_secure_storage`.
-- TURN credentials are fetched dynamically from the homeserver at runtime.
-- Zero analytics or third-party tracking.
+---
+
+## Releases & Installers
+
+Automated GitHub Actions workflows build signed/versioned release artifacts and publish SHA-256 checksums for every `v*` tag:
+
+| Platform | Artifact | Notes |
+| --- | --- | --- |
+| **macOS (arm64)** | `Brisk-macOS-arm64-vX.Y.Z.dmg` | Drag **Brisk.app** into `/Applications` (macOS 12+) |
+| **Windows (x64 Installer)** | `Brisk-Windows-x64-Setup-vX.Y.Z.exe` | Standard Inno Setup installer (Windows 10/11 x64) |
+| **Windows (x64 Portable)** | `Brisk-Windows-x64-vX.Y.Z.zip` | Extract and run without installation (Windows 10/11 x64) |
+| **Android (arm64)** | `Brisk-Android-arm64-vX.Y.Z.apk` | Direct APK install for `arm64-v8a` (Android 12–16) |
+
+Every artifact is accompanied by a matching `.sha256` file so you can verify integrity before installing.
+
+*iOS and Linux support are planned.*
+
+---
+
+## Build from Source
+
+### Prerequisites
+- Flutter SDK (`>= 3.14` Dart SDK)
+- Rust toolchain (`rustup`, `cargo`)
+- A standard Matrix homeserver (such as Conduit, Synapse, or Tuwunel), optionally paired with `coturn` for TURN relay calls
+
+### Fetch Dependencies & Run Tests
+
+```bash
+flutter pub get
+flutter test
+```
+
+### macOS (arm64)
+
+```bash
+cargo build --manifest-path rust/Cargo.toml --release --target aarch64-apple-darwin
+flutter build macos --release
+```
+
+Copy `rust/target/aarch64-apple-darwin/release/libbrisk_matrix_core.dylib` into `Brisk.app/Contents/Frameworks/` and sign the app bundle.
+
+### Windows (x64)
+
+```powershell
+cargo build --manifest-path rust/Cargo.toml --release --target x86_64-pc-windows-msvc
+flutter build windows --release
+```
+
+Place `rust/target/x86_64-pc-windows-msvc/release/brisk_matrix_core.dll` alongside `brisk.exe` in `build/windows/x64/runner/Release/`.
+
+### Android (arm64-v8a)
+
+Requires the Android SDK/NDK and [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk):
+
+```bash
+cd rust
+cargo ndk -t arm64-v8a --platform 24 -o ../android/app/src/main/jniLibs build --release
+cd ..
+flutter build apk --release --target-platform android-arm64
+```
 
 ---
 
@@ -60,85 +139,40 @@
 ```text
 .
 ├── assets/
-│   ├── icons/          # Selectable Liquid Glass app icons
+│   ├── icons/          # 6 cross-platform app icons (Midnight, Daylight, Cobalt, Slate, Ocean, Mono)
 │   ├── logo/           # Brisk SVG & PNG brand marks
-│   ├── preview/        # README banner and screenshots
+│   ├── onboarding/     # Onboarding artwork
+│   ├── preview/        # README hero banner and screenshots
 │   └── sounds/         # Original synthesized notification & call WAV audio
 ├── lib/
-│   ├── core/           # Theme, wallpapers, localization, bidi, admin parser
-│   ├── platform/       # Keychain, notifications, sounds, mini window, file save
-│   ├── services/       # Matrix bridge, WebRTC calls, presence, app lock, watcher
+│   ├── core/           # Themes, wallpapers, localization, bidi, emoji catalog, admin parser
+│   ├── platform/       # Keychain/Keystore, notifications, sounds, mini window, file save
+│   ├── services/       # Rust Matrix bridge, WebRTC calls, presence, app lock, Saved Messages helpers
 │   ├── state/          # AppController state & multi-account lifecycle
 │   ├── src/rust/       # flutter_rust_bridge generated Dart bindings
-│   └── ui/             # Desktop shell, timeline, admin console, settings, modals
+│   └── ui/             # Adaptive desktop/mobile shell, timeline, Settings, Admin Console, motion
 ├── android/            # Android native shell, MediaProjection FGS, BiometricPrompt
 ├── macos/              # Runner window, AVSampleBuffer mini panel, Brisk.icon
 ├── windows/            # Win32 dark-mode runner, tray notifications, sound & icon
-├── rust/               # Rust Matrix SDK core crate (matrix-sdk + tokio)
+├── rust/               # Rust Matrix core crate (matrix-sdk + matrix-sdk-ui + tokio)
 ├── .github/workflows/  # CI (analyze/test) and Release (macOS, Windows, Android)
 └── test/               # Unit and widget tests
 ```
 
 ---
 
-## Getting Started (macOS)
+## Credits & Third-Party Licenses
 
-### Prerequisites
-- macOS 12.0 or later (Xcode with Command Line Tools)
-- Flutter SDK (`>= 3.14` Dart SDK)
-- Rust toolchain (`rustup`, `cargo`)
-- A Matrix homeserver (e.g., Conduit, Synapse, or Tuwunel) with optional `coturn` TURN server for calls
+See [`LICENSES.md`](LICENSES.md) for the full dependency and SPDX license inventory. Key bundled assets and licenses:
 
-### 1. Build the Rust Core
-
-```bash
-cd rust
-cargo build --release
-```
-
-Make sure the compiled `libbrisk_matrix_core.dylib` is copied into the macOS app bundle's `Contents/Frameworks/` directory and signed with your development identity (or configure a Run Script build phase in Xcode).
-
-### 2. Fetch Dependencies & Run Tests
-
-```bash
-flutter pub get
-flutter test
-```
-
-### 3. Run or Build the macOS App
-
-```bash
-flutter run -d macos
-# or for a release bundle:
-flutter build macos --release
-```
-
----
-
-## Releases & Installers
-
-Automated GitHub Actions workflows build versioned installers for **macOS (arm64 `.dmg`)**, **Windows (x64 Setup `.exe` & portable `.zip`)**, and **Android (arm64 `.apk`)** on every `v*` tag (and via manual workflow dispatch):
-
-- **macOS (`Brisk-macOS-arm64-vX.Y.Z.dmg`)**: drag **Brisk.app** into `/Applications`.
-- **Windows (`Brisk-Windows-x64-Setup-vX.Y.Z.exe` / `Brisk-Windows-x64-vX.Y.Z.zip`)**: run the Inno Setup installer or extract the portable archive on Windows 10/11 (x64).
-- **Android (`Brisk-Android-arm64-vX.Y.Z.apk`)**: install directly on Android 12–16 (arm64-v8a).
-
-SHA-256 checksums are published alongside every release artifact.
-
----
-
-## Platform Status
-
-| Platform | Status |
-| --- | --- |
-| **macOS** | Supported (primary desktop target, automated `.dmg` releases) |
-| **Windows** | Supported (Windows 10/11 x64, automated Setup `.exe` & portable `.zip` releases) |
-| **Android** | Supported (Android 12–16 arm64-v8a, automated `.apk` releases) |
-| **iOS / Linux** | Planned |
+- **Brisk Rust Core (`brisk_matrix_core`)**: `Apache-2.0`
+- **Vazirmatn** (Persian/Arabic UI typeface): `OFL-1.1` — `rastikerdar/vazirmatn`
+- **Microsoft Fluent UI Emoji** (3D emoji assets on non-Apple platforms): `MIT` — [`microsoft/fluentui-emoji`](https://github.com/microsoft/fluentui-emoji)
+- **Unicode Emoji 16.0 CLDR Ordering Data**: `Unicode-3.0` — [`unicode.org/Public/emoji/16.0/`](https://unicode.org/Public/emoji/16.0/emoji-test.txt)
+- **Notification Tones & Ringtones**: original synthesized PCM audio documented in [`assets/sounds/CREDITS.txt`](assets/sounds/CREDITS.txt)
 
 ---
 
 ## Notes
-- **Homeserver URL**: Brisk works with any standard Matrix homeserver. Enter your own server URL (for example `https://matrix.example.com`) on the sign-in screen.
-- **Audio Assets**: All bundled notification tones and ringtones are original synthesized PCM audio files documented in [`assets/sounds/CREDITS.txt`](assets/sounds/CREDITS.txt).
-- **License**: No explicit open-source license has been added yet. All rights are reserved unless a `LICENSE` file is added by the repository owner.
+- **Homeserver URL**: Brisk works with any standard Matrix homeserver. Enter your own server URL (for example `https://matrix.example.org`) on the sign-in screen.
+- **License**: The `brisk_matrix_core` Rust crate is licensed under `Apache-2.0`. Check the repository root for the latest project license notice.

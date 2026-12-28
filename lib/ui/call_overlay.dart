@@ -8,6 +8,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../core/theme.dart';
 import '../services/call_controller.dart';
 import '../services/call_models.dart';
+import 'design/design_system.dart';
 
 class CallOverlayLayer extends StatefulWidget {
   const CallOverlayLayer({super.key, required this.callController});
@@ -211,7 +212,6 @@ class _ActiveCallMiniBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final screenW = MediaQuery.sizeOf(context).width;
     final safeTop = MediaQuery.paddingOf(context).top;
     final isNarrow = screenW < 860;
@@ -234,24 +234,12 @@ class _ActiveCallMiniBar extends StatelessWidget {
                 height: 40,
                 padding: const EdgeInsets.fromLTRB(12, 0, 6, 0),
                 decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      p.accent,
-                      Color.lerp(p.accent, const Color(0xFF1A6ED8), 0.35)!,
-                    ],
-                  ),
+                  color: context.briskColors.brandPrimary,
                   borderRadius: BorderRadius.circular(22),
                   border: Border.all(
                     color: Colors.white.withValues(alpha: 0.22),
                     width: 0.8,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: p.accent.withValues(alpha: 0.35),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -707,7 +695,7 @@ class _FullCallStage extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xE017212B),
+        color: const Color(0xE0161B22),
         borderRadius: BorderRadius.circular(28),
         border: Border.all(color: Colors.white12),
         boxShadow: const [
@@ -790,7 +778,7 @@ class _FullCallStage extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         decoration: BoxDecoration(
-          color: const Color(0xD917212B),
+          color: const Color(0xD9161B22),
           borderRadius: BorderRadius.circular(28),
           border: Border.all(color: Colors.white10),
           boxShadow: const [
@@ -960,20 +948,12 @@ class _FullCallStage extends StatelessWidget {
       Widget buildPresenterTile({required bool compact}) {
         return Container(
           decoration: BoxDecoration(
-            color: const Color(0xFF0A0F16),
+            color: const Color(0xFF0D1117),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: connected ? accent.withValues(alpha: 0.48) : Colors.white12,
+              color: connected ? accent : Colors.white12,
               width: connected ? 1.5 : 1,
             ),
-            boxShadow: (!compact && connected)
-                ? [
-                    BoxShadow(
-                      color: accent.withValues(alpha: 0.16),
-                      blurRadius: 20,
-                    ),
-                  ]
-                : null,
           ),
           clipBehavior: Clip.antiAlias,
           child: Stack(
@@ -1485,21 +1465,12 @@ class _VideoFrameTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF0A0F16),
+        color: const Color(0xFF0D1117),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: activeHalo ? accent.withValues(alpha: 0.55) : Colors.white12,
-          width: activeHalo ? 1.6 : 1,
+          color: activeHalo ? context.briskColors.glacierAccent : Colors.white12,
+          width: activeHalo ? 2.0 : 1,
         ),
-        boxShadow: activeHalo
-            ? [
-                BoxShadow(
-                  color: accent.withValues(alpha: 0.18),
-                  blurRadius: 20,
-                  spreadRadius: 0,
-                ),
-              ]
-            : null,
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -1794,7 +1765,7 @@ class _DevicePickerPopover extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.only(bottom: 88, left: 16, right: 16),
         child: Material(
-          color: const Color(0xF217212B),
+          color: const Color(0xF2161B22),
           elevation: 18,
           borderRadius: BorderRadius.circular(16),
           child: Container(
@@ -2222,7 +2193,7 @@ class _ReactionPickerBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: const Color(0xEB17212B),
+      color: const Color(0xEB161B22),
       elevation: 16,
       borderRadius: BorderRadius.circular(28),
       child: Container(
@@ -2778,7 +2749,7 @@ class _ScreenSourcePickerDialogState extends State<_ScreenSourcePickerDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      backgroundColor: const Color(0xFF17212B),
+      backgroundColor: const Color(0xFF161B22),
       title: Row(
         children: [
           const Expanded(
@@ -2821,7 +2792,7 @@ class _ScreenSourcePickerDialogState extends State<_ScreenSourcePickerDialog> {
                   onTap: () => Navigator.of(context).pop(src),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0E1621),
+                      color: const Color(0xFF0D1117),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: Colors.white24),
                     ),

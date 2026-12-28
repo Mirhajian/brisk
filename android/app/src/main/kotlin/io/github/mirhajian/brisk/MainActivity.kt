@@ -178,6 +178,11 @@ class MainActivity : FlutterFragmentActivity() {
                 flushPendingNotification()
             }
 
+            "reportFullyDrawn" -> {
+                reportFullyDrawn()
+                result.success(true)
+            }
+
             "playSound" -> {
                 val assetName = call.argument<String>("assetName") ?: ""
                 val loop = call.argument<Boolean>("loop") ?: false

@@ -1,53 +1,68 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
 import '../../services/models.dart';
 import '../../state/app_controller.dart';
-import 'brisk_icons.dart';
-import 'motion.dart';
+import '../design/design_system.dart';
 
-/// Far-left vertical icon navigation rail (`72px` wide) housing the window
-/// control safe area, chat folder icons with live unread badges, and Settings.
+/// Leading vertical navigation rail (`64px` wide, `DESIGN.md` Section 6).
+///
+/// Uses solid `surface1`, `1px` trailing `borderSubtle`, the untouched Brisk
+/// logo mark, and `40×40px` `rMd` active tiles styled with `surfaceSelected` +
+/// full `1px` `borderSelected` + `brandText` icon (never side-stripe bars).
 class FolderRail extends StatelessWidget {
   const FolderRail({
     super.key,
     required this.controller,
     required this.onOpenSettings,
     required this.onSelectFolder,
-    this.showTopSafeArea = true,
+    this.onSelectCalls,
+    this.showTopSafeArea = false,
     this.hasAdminRoom = false,
+    this.accountInitials,
+    this.accountAvatarBytes,
+    this.accountAvatarKey,
+    this.accountAvatarLoader,
+    this.accountTooltip,
+    this.onAccountSecondaryTap,
   });
 
   final AppController controller;
   final VoidCallback onOpenSettings;
   final ValueChanged<ChatFolder> onSelectFolder;
+  final VoidCallback? onSelectCalls;
   final bool showTopSafeArea;
   final bool hasAdminRoom;
+  final String? accountInitials;
+  final Uint8List? accountAvatarBytes;
+  final String? accountAvatarKey;
+  final Future<Uint8List?> Function()? accountAvatarLoader;
+  final String? accountTooltip;
+  final ValueChanged<Offset>? onAccountSecondaryTap;
 
-  static const MethodChannel _windowChannel = MethodChannel('io.github.mirhajian.brisk/mini_panel');
+  static const MethodChannel _windowChannel =
+      MethodChannel('io.github.mirhajian.brisk/mini_panel');
 
   @override
   Widget build(BuildContext context) {
     final c = controller;
-    final p = context.palette;
+    final colors = context.briskColors;
     final s = c.strings;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final railBg = isDark
-        ? Color.alphaBlend(Colors.black.withValues(alpha: 0.24), p.sidebarBg)
-        : Color.alphaBlend(Colors.black.withValues(alpha: 0.04), p.sidebarBg);
+    final isPersian = s.isRtl;
 
     final inChats = c.sidebarSection == AppSidebarSection.chats;
+    final inCalls = c.sidebarSection == AppSidebarSection.calls;
     final inSettings = c.sidebarSection == AppSidebarSection.settings;
-    final animate = c.animationsEnabled;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final animate = c.animationsEnabled && !reducedMotion;
 
     return Container(
-      width: 74,
+      width: BriskSpacing.navRailWidth,
       decoration: BoxDecoration(
-        color: railBg,
-        border: Border(
-          right: s.isRtl ? BorderSide.none : BorderSide(color: p.divider),
-          left: s.isRtl ? BorderSide(color: p.divider) : BorderSide.none,
+        color: colors.surface1,
+        border: BorderDirectional(
+          end: BorderSide(color: colors.borderSubtle, width: 1.0),
         ),
       ),
       child: Column(
@@ -56,68 +71,78 @@ class FolderRail extends StatelessWidget {
             GestureDetector(
               behavior: HitTestBehavior.translucent,
               onPanStart: (_) {
-                _windowChannel.invokeMethod<void>('startDrag').catchError((_) {});
+                _windowChannel
+                    .invokeMethod<void>('startDrag')
+                    .catchError((_) {});
               },
               child: const SizedBox(height: 36, width: double.infinity),
             ),
+          // Untouched Brisk brand mark.
+          Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 10),
+            child: Semantics(
+              label: s.appName,
+              image: true,
+              excludeSemantics: true,
+              child: SizedBox(
+                width: 28,
+                height: 28,
+                child: Image.asset(
+                  'assets/logo/brisk_logo.png',
+                  width: 28,
+                  height: 28,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                  errorBuilder: (_, _, _) => Icon(
+                    LucideIcons.messageSquare,
+                    size: 22,
+                    color: colors.brandPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+              padding: const EdgeInsets.symmetric(vertical: 4),
               child: Column(
                 children: [
-                  _RailItem(
-                    icon: Icons.forum_outlined,
-                    activeIcon: Icons.forum_rounded,
-                    label: s.isRtl ? 'همه' : 'All Chats',
-                    badgeCount: c.unreadCountForFolder(ChatFolder.all),
-                    active: inChats && c.activeFolder == ChatFolder.all,
+                  _RailTile(
+                    icon: LucideIcons.messageSquare,
+                    activeIcon: LucideIcons.messageSquare,
+                    label: isPersian ? 'گفتگوها' : 'Chats',
+                    tooltip: isPersian ? 'گفتگوها' : 'Chats',
+                    badgeCount: c.totalUnreadCount,
+                    active: inChats &&
+                        (!hasAdminRoom || c.activeFolder != ChatFolder.admin),
+                    isPersian: isPersian,
                     animate: animate,
                     onTap: () => onSelectFolder(ChatFolder.all),
                   ),
-                  if (c.visibleFolders.contains(ChatFolder.dms)) ...[
-                    const SizedBox(height: 4),
-                    _RailItem(
-                      icon: Icons.folder_shared_outlined,
-                      activeIcon: Icons.folder_shared_rounded,
-                      label: s.isRtl ? 'شخصی' : 'Personal',
-                      badgeCount: c.unreadCountForFolder(ChatFolder.dms),
-                      active: inChats && c.activeFolder == ChatFolder.dms,
+                  if (onSelectCalls != null) ...[
+                    const SizedBox(height: 6),
+                    _RailTile(
+                      icon: LucideIcons.phone,
+                      activeIcon: LucideIcons.phone,
+                      label: isPersian ? 'تماس‌ها' : 'Calls',
+                      tooltip: isPersian ? 'تماس‌ها' : 'Calls',
+                      active: inCalls,
+                      isPersian: isPersian,
                       animate: animate,
-                      onTap: () => onSelectFolder(ChatFolder.dms),
+                      onTap: onSelectCalls!,
                     ),
                   ],
-                  if (c.visibleFolders.contains(ChatFolder.unread)) ...[
-                    const SizedBox(height: 4),
-                    _RailItem(
-                      icon: Icons.mark_chat_unread_outlined,
-                      activeIcon: Icons.mark_chat_unread_rounded,
-                      label: s.folderUnread,
-                      badgeCount: c.unreadCountForFolder(ChatFolder.unread),
-                      active: inChats && c.activeFolder == ChatFolder.unread,
-                      animate: animate,
-                      onTap: () => onSelectFolder(ChatFolder.unread),
-                    ),
-                  ],
-                  if (c.visibleFolders.contains(ChatFolder.groups)) ...[
-                    const SizedBox(height: 4),
-                    _RailItem(
-                      icon: Icons.groups_outlined,
-                      activeIcon: Icons.groups_rounded,
-                      label: s.isRtl ? 'گروه‌ها' : 'Groups',
-                      badgeCount: c.unreadCountForFolder(ChatFolder.groups),
-                      active: inChats && c.activeFolder == ChatFolder.groups,
-                      animate: animate,
-                      onTap: () => onSelectFolder(ChatFolder.groups),
-                    ),
-                  ],
-                  if (hasAdminRoom && c.visibleFolders.contains(ChatFolder.admin)) ...[
-                    const SizedBox(height: 4),
-                    _RailItem(
-                      icon: Icons.admin_panel_settings_outlined,
-                      activeIcon: Icons.admin_panel_settings_rounded,
+                  if (hasAdminRoom &&
+                      c.visibleFolders.contains(ChatFolder.admin)) ...[
+                    const SizedBox(height: 6),
+                    _RailTile(
+                      icon: LucideIcons.shield,
+                      activeIcon: LucideIcons.shield,
                       label: s.folderAdmin,
+                      tooltip: s.folderAdmin,
                       badgeCount: c.unreadCountForFolder(ChatFolder.admin),
                       active: inChats && c.activeFolder == ChatFolder.admin,
+                      isPersian: isPersian,
                       animate: animate,
                       onTap: () => onSelectFolder(ChatFolder.admin),
                     ),
@@ -127,16 +152,28 @@ class FolderRail extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.only(bottom: 12, left: 6, right: 6),
-            child: _RailItem(
-              icon: Icons.tune_rounded,
-              activeIcon: Icons.tune_rounded,
-              label: '',
-              tooltip: s.isRtl ? 'مدیریت پوشه‌ها' : 'Edit Chat Folders',
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+          ),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _RailAccountTile(
+              tooltip: accountTooltip ?? s.settings,
+              label: s.settings,
               active: inSettings,
+              isPersian: isPersian,
               animate: animate,
-              compact: true,
+              initials: accountInitials,
+              avatarColor: BriskAvatarHelper.toneFor(
+                c.session?.userId ?? 'me',
+                colors,
+              ),
+              avatarBytes: accountAvatarBytes,
+              avatarKey: accountAvatarKey,
+              avatarLoader: accountAvatarLoader,
               onTap: onOpenSettings,
+              onSecondaryTap: onAccountSecondaryTap,
             ),
           ),
         ],
@@ -145,111 +182,286 @@ class FolderRail extends StatelessWidget {
   }
 }
 
-class _RailItem extends StatefulWidget {
-  const _RailItem({
+class _RailTile extends StatefulWidget {
+  const _RailTile({
     required this.icon,
     required this.activeIcon,
     required this.label,
+    required this.tooltip,
     required this.active,
+    required this.isPersian,
+    required this.animate,
     required this.onTap,
     this.badgeCount = 0,
-    this.animate = true,
-    this.compact = false,
-    this.tooltip,
   });
 
   final IconData icon;
   final IconData activeIcon;
   final String label;
+  final String tooltip;
   final bool active;
+  final bool isPersian;
+  final bool animate;
   final VoidCallback onTap;
   final int badgeCount;
-  final bool animate;
-  final bool compact;
-  final String? tooltip;
 
   @override
-  State<_RailItem> createState() => _RailItemState();
+  State<_RailTile> createState() => _RailTileState();
 }
 
-class _RailItemState extends State<_RailItem> {
+class _RailTileState extends State<_RailTile> {
   bool _hovering = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final fg = widget.active
-        ? p.accent
-        : (_hovering ? Theme.of(context).colorScheme.onSurface : p.mutedText);
+        ? c.brandText
+        : (_hovering ? c.textPrimary : c.textSecondary);
+    final bg = widget.active
+        ? c.surfaceSelected
+        : (_hovering ? c.surfaceHover : Colors.transparent);
+    final border = _focused
+        ? Border.all(color: c.glacierAccent, width: 2.0)
+        : (widget.active
+            ? Border.all(color: c.borderSelected, width: 1.0)
+            : null);
 
-    final content = MouseRegion(
-      onEnter: (_) => setState(() => _hovering = true),
-      onExit: (_) => setState(() => _hovering = false),
-      child: PressScale(
-        enabled: widget.animate,
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: widget.animate ? BriskDurations.fast : Duration.zero,
-          curve: BriskCurves.easeOut,
-          width: double.infinity,
-          padding: EdgeInsets.symmetric(
-            vertical: widget.compact ? 10 : 8,
-            horizontal: 2,
-          ),
-          decoration: BoxDecoration(
-            color: widget.active
-                ? p.accent.withValues(alpha: 0.14)
-                : (_hovering ? p.hoverChat : Colors.transparent),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
+    return Tooltip(
+      message: widget.tooltip,
+      child: Semantics(
+        button: true,
+        selected: widget.active,
+        label: widget.badgeCount > 0
+            ? '${widget.tooltip}, ${widget.badgeCount}'
+            : widget.tooltip,
+        excludeSemantics: true,
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          onShowHoverHighlight: (v) => setState(() => _hovering = v),
+          onShowFocusHighlight: (v) => setState(() => _focused = v),
+          actions: <Type, Action<Intent>>{
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                widget.onTap();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: SizedBox(
+              width: BriskSpacing.navRailWidth,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    widget.active ? widget.activeIcon : widget.icon,
-                    size: widget.compact ? 22 : 24,
-                    color: fg,
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      AnimatedContainer(
+                        duration: widget.animate
+                            ? const Duration(milliseconds: 120)
+                            : Duration.zero,
+                        curve: Curves.easeOutCubic,
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BriskRadius.md,
+                          border: border,
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          widget.active ? widget.activeIcon : widget.icon,
+                          size: 21,
+                          color: fg,
+                        ),
+                      ),
+                      if (widget.badgeCount > 0)
+                        PositionedDirectional(
+                          top: -4,
+                          end: -6,
+                          child: BriskBadge(
+                            count: widget.badgeCount,
+                            muted: !widget.active,
+                            isPersian: widget.isPersian,
+                          ),
+                        ),
+                    ],
                   ),
-                  if (widget.badgeCount > 0)
-                    Positioned(
-                      top: -5,
-                      right: -11,
-                      child: BriskUnreadBadge(
-                        count: widget.badgeCount,
-                        muted: !widget.active,
-                        color: p.accent,
-                        animate: widget.animate,
+                  if (widget.label.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: BriskType.micro(
+                          isPersian: widget.isPersian,
+                          color: fg,
+                          weight: widget.active
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          tabular: false,
+                        ).copyWith(fontSize: 10.5, height: 1.2),
                       ),
                     ),
+                  ],
                 ],
               ),
-              if (widget.label.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  widget.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
-                    color: fg,
-                    height: 1.1,
-                  ),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),
     );
+  }
+}
 
-    if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
-      return Tooltip(message: widget.tooltip!, child: content);
-    }
-    return content;
+class _RailAccountTile extends StatefulWidget {
+  const _RailAccountTile({
+    required this.tooltip,
+    required this.label,
+    required this.active,
+    required this.isPersian,
+    required this.animate,
+    required this.onTap,
+    this.initials,
+    this.avatarColor,
+    this.avatarBytes,
+    this.avatarKey,
+    this.avatarLoader,
+    this.onSecondaryTap,
+  });
+
+  final String tooltip;
+  final String label;
+  final bool active;
+  final bool isPersian;
+  final bool animate;
+  final VoidCallback onTap;
+  final String? initials;
+  final Color? avatarColor;
+  final Uint8List? avatarBytes;
+  final String? avatarKey;
+  final Future<Uint8List?> Function()? avatarLoader;
+  final ValueChanged<Offset>? onSecondaryTap;
+
+  @override
+  State<_RailAccountTile> createState() => _RailAccountTileState();
+}
+
+class _RailAccountTileState extends State<_RailAccountTile> {
+  bool _hovering = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final hasIdentity = (widget.avatarBytes != null &&
+            widget.avatarBytes!.isNotEmpty) ||
+        (widget.initials != null && widget.initials!.trim().isNotEmpty);
+
+    final fg = widget.active
+        ? c.brandText
+        : (_hovering ? c.textPrimary : c.textSecondary);
+    final bg = widget.active
+        ? c.surfaceSelected
+        : (_hovering ? c.surfaceHover : Colors.transparent);
+    final border = _focused
+        ? Border.all(color: c.glacierAccent, width: 2.0)
+        : (widget.active
+            ? Border.all(color: c.borderSelected, width: 1.0)
+            : null);
+
+    return Tooltip(
+      message: widget.tooltip,
+      child: Semantics(
+        button: true,
+        selected: widget.active,
+        label: widget.label,
+        excludeSemantics: true,
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          onShowHoverHighlight: (v) => setState(() => _hovering = v),
+          onShowFocusHighlight: (v) => setState(() => _focused = v),
+          actions: <Type, Action<Intent>>{
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                widget.onTap();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            onSecondaryTapDown: widget.onSecondaryTap != null
+                ? (d) => widget.onSecondaryTap!(d.globalPosition)
+                : null,
+            child: SizedBox(
+              width: BriskSpacing.navRailWidth,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedContainer(
+                    duration: widget.animate
+                        ? const Duration(milliseconds: 120)
+                        : Duration.zero,
+                    curve: Curves.easeOutCubic,
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: bg,
+                      borderRadius: BriskRadius.md,
+                      border: border,
+                    ),
+                    alignment: Alignment.center,
+                    child: hasIdentity
+                        ? BriskAvatar(
+                            initials: widget.initials ?? '',
+                            color: widget.avatarColor ?? c.brandPrimary,
+                            size: 28,
+                            fontSize: 11,
+                            borderColor: widget.active
+                                ? c.brandText
+                                : c.borderSubtle,
+                            imageBytes: widget.avatarBytes,
+                            imageKey: widget.avatarKey,
+                            imageLoader: widget.avatarLoader,
+                          )
+                        : Icon(
+                            LucideIcons.settings,
+                            size: 20,
+                            color: fg,
+                          ),
+                  ),
+                  const SizedBox(height: 3),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: BriskType.micro(
+                        isPersian: widget.isPersian,
+                        color: fg,
+                        weight:
+                            widget.active ? FontWeight.w600 : FontWeight.w500,
+                        tabular: false,
+                      ).copyWith(fontSize: 10.5, height: 1.2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

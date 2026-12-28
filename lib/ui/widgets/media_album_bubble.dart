@@ -1,14 +1,14 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// Sleek frosted circular upload progress indicator with an optional cancel button.
-///
-/// Renders a sweeping determinate arc when [progress] is provided (clamped to
-/// `0.0..1.0`), or a smoothly rotating indeterminate arc when [progress] is null.
+import '../design/design_system.dart';
+
+/// Solid high-contrast circular upload progress indicator with an optional
+/// cancel button (zero blur, zero glow, zero perpetual spin loops).
 class BriskUploadProgressRing extends StatefulWidget {
   const BriskUploadProgressRing({
     super.key,
@@ -28,77 +28,36 @@ class BriskUploadProgressRing extends StatefulWidget {
       _BriskUploadProgressRingState();
 }
 
-class _BriskUploadProgressRingState extends State<BriskUploadProgressRing>
-    with TickerProviderStateMixin {
-  late final AnimationController _spinController;
-  late final AnimationController _entranceController;
+class _BriskUploadProgressRingState extends State<BriskUploadProgressRing> {
   bool _hovered = false;
 
   @override
-  void initState() {
-    super.initState();
-    _spinController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1150),
-    );
-    _entranceController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 220),
-      value: widget.animate ? 0.0 : 1.0,
-    );
-    if (widget.animate) {
-      _entranceController.forward();
-    }
-    _syncSpinState();
-  }
-
-  @override
-  void didUpdateWidget(covariant BriskUploadProgressRing oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.progress != widget.progress ||
-        oldWidget.animate != widget.animate) {
-      _syncSpinState();
-    }
-    if (!widget.animate && _entranceController.value != 1.0) {
-      _entranceController.value = 1.0;
-    }
-  }
-
-  void _syncSpinState() {
-    final shouldSpin = widget.animate && widget.progress == null;
-    if (shouldSpin) {
-      if (!_spinController.isAnimating) {
-        _spinController.repeat();
-      }
-    } else {
-      _spinController.stop();
-    }
-  }
-
-  @override
-  void dispose() {
-    _spinController.dispose();
-    _entranceController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
     final size = widget.size;
     final clampedProgress = widget.progress?.clamp(0.0, 1.0);
     final strokeWidth = (size * 0.068).clamp(2.2, 3.6);
     final iconSize = (size * 0.43).clamp(14.0, 24.0);
     final isCancellable = widget.onCancel != null;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final effectiveAnimate = widget.animate && !reducedMotion;
 
-    final semanticLabel = clampedProgress != null
-        ? isCancellable
-            ? 'Cancel upload, ${(clampedProgress * 100).round()} percent'
-            : 'Uploading, ${(clampedProgress * 100).round()} percent'
-        : isCancellable
-            ? 'Cancel upload'
-            : 'Uploading';
+    final pct = clampedProgress != null
+        ? BriskDigits.localize(
+            '${(clampedProgress * 100).round()}',
+            isPersian: isRtl,
+          )
+        : null;
+    final semanticLabel = pct != null
+        ? (isCancellable
+            ? (isRtl ? 'لغو بارگذاری، $pct درصد' : 'Cancel upload, $pct percent')
+            : (isRtl ? 'در حال بارگذاری، $pct درصد' : 'Uploading, $pct percent'))
+        : (isCancellable
+            ? (isRtl ? 'لغو بارگذاری' : 'Cancel upload')
+            : (isRtl ? 'در حال بارگذاری' : 'Uploading'));
 
-    final ringContent = MouseRegion(
+    return MouseRegion(
       cursor: isCancellable ? SystemMouseCursors.click : MouseCursor.defer,
       onEnter: isCancellable ? (_) => setState(() => _hovered = true) : null,
       onExit: isCancellable ? (_) => setState(() => _hovered = false) : null,
@@ -114,108 +73,51 @@ class _BriskUploadProgressRingState extends State<BriskUploadProgressRing>
             child: DecoratedBox(
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.28),
-                    blurRadius: 12,
-                    offset: const Offset(0, 3),
+                color: _hovered
+                    ? const Color(0xE00B0F15)
+                    : c.mediaTimestampPill,
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned.fill(
+                    child: Padding(
+                      padding: EdgeInsets.all(strokeWidth * 0.9),
+                      child: clampedProgress == null
+                          ? CustomPaint(
+                              painter: _UploadProgressRingPainter(
+                                progress: null,
+                                rotation: 0,
+                                strokeWidth: strokeWidth,
+                              ),
+                            )
+                          : TweenAnimationBuilder<double>(
+                              tween: Tween<double>(end: clampedProgress),
+                              duration: effectiveAnimate
+                                  ? const Duration(milliseconds: 180)
+                                  : Duration.zero,
+                              curve: Curves.easeOutCubic,
+                              builder: (_, value, _) => CustomPaint(
+                                painter: _UploadProgressRingPainter(
+                                  progress: value,
+                                  rotation: 0,
+                                  strokeWidth: strokeWidth,
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
+                  Icon(
+                    isCancellable ? LucideIcons.x : LucideIcons.arrowUp,
+                    key: ValueKey(isCancellable),
+                    color: Colors.white,
+                    size: iconSize,
                   ),
                 ],
-              ),
-              child: ClipOval(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 140),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _hovered
-                          ? const Color(0xCC161F29)
-                          : const Color(0xA60E141B),
-                      border: Border.all(
-                        color: Colors.white.withValues(
-                          alpha: _hovered ? 0.34 : 0.20,
-                        ),
-                        width: 1,
-                      ),
-                    ),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Positioned.fill(
-                          child: Padding(
-                            padding: EdgeInsets.all(strokeWidth * 0.9),
-                            child: clampedProgress == null
-                                ? AnimatedBuilder(
-                                    animation: _spinController,
-                                    builder: (_, _) => CustomPaint(
-                                      painter: _UploadProgressRingPainter(
-                                        progress: null,
-                                        rotation:
-                                            _spinController.value * 2 * math.pi,
-                                        strokeWidth: strokeWidth,
-                                      ),
-                                    ),
-                                  )
-                                : TweenAnimationBuilder<double>(
-                                    tween: Tween<double>(end: clampedProgress),
-                                    duration: widget.animate
-                                        ? const Duration(milliseconds: 180)
-                                        : Duration.zero,
-                                    curve: Curves.easeOutCubic,
-                                    builder: (_, value, _) => CustomPaint(
-                                      painter: _UploadProgressRingPainter(
-                                        progress: value,
-                                        rotation: 0,
-                                        strokeWidth: strokeWidth,
-                                      ),
-                                    ),
-                                  ),
-                          ),
-                        ),
-                        AnimatedSwitcher(
-                          duration: widget.animate
-                              ? const Duration(milliseconds: 150)
-                              : Duration.zero,
-                          transitionBuilder: (child, anim) => FadeTransition(
-                            opacity: anim,
-                            child: ScaleTransition(
-                              scale: Tween<double>(begin: 0.78, end: 1.0)
-                                  .animate(anim),
-                              child: child,
-                            ),
-                          ),
-                          child: Icon(
-                            isCancellable
-                                ? Icons.close_rounded
-                                : Icons.arrow_upward_rounded,
-                            key: ValueKey(isCancellable),
-                            color: Colors.white,
-                            size: iconSize,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
               ),
             ),
           ),
         ),
-      ),
-    );
-
-    if (!widget.animate) return ringContent;
-
-    final curved = CurvedAnimation(
-      parent: _entranceController,
-      curve: Curves.easeOutCubic,
-    );
-    return FadeTransition(
-      opacity: curved,
-      child: ScaleTransition(
-        scale: Tween<double>(begin: 0.82, end: 1.0).animate(curved),
-        child: ringContent,
       ),
     );
   }
@@ -342,8 +244,8 @@ class MediaAlbumGrid extends StatelessWidget {
           children: [
             gridContent,
             if (metadataOverlay != null)
-              Positioned(
-                right: 8,
+              PositionedDirectional(
+                end: 8,
                 bottom: 8,
                 child: metadataOverlay!,
               ),
@@ -560,7 +462,6 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
 
     final cached = _bytesCache[json];
     if (cached != null) {
-      // Refresh insertion order for lightweight LRU eviction.
       _bytesCache.remove(json);
       _bytesCache[json] = cached;
       _loadedBytes = cached;
@@ -600,15 +501,21 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
   @override
   Widget build(BuildContext context) {
     final tile = widget.tile;
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
     final media = _buildMediaContent(context);
+    final localizedOverflow = BriskDigits.localize(
+      '${widget.overflowCount}',
+      isPersian: isRtl,
+    );
     final labelParts = <String>[
       if (tile.title != null && tile.title!.isNotEmpty)
         tile.title!
       else if (tile.isVideo)
-        'Video'
+        (isRtl ? 'ویدیو' : 'Video')
       else
-        'Photo',
-      if (widget.overflowCount > 0) '${widget.overflowCount} more items',
+        (isRtl ? 'عکس' : 'Photo'),
+      if (widget.overflowCount > 0)
+        (isRtl ? '$localizedOverflow مورد دیگر' : '$localizedOverflow more items'),
     ];
 
     return MouseRegion(
@@ -628,7 +535,7 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
               Positioned.fill(
                 child: IgnorePointer(
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 140),
+                    duration: const Duration(milliseconds: 120),
                     color: _hovered
                         ? Colors.white.withValues(alpha: 0.08)
                         : Colors.transparent,
@@ -651,9 +558,9 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
               ],
               if (tile.isVideo && widget.overflowCount == 0)
                 if (tile.isUploading)
-                  Positioned(
+                  PositionedDirectional(
                     top: 7,
-                    left: 7,
+                    start: 7,
                     child: _buildMiniVideoBadge(),
                   )
                 else
@@ -662,22 +569,16 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
                   ),
               if (widget.overflowCount > 0)
                 Positioned.fill(
-                  child: ClipRect(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
-                      child: ColoredBox(
-                        color: const Color(0x8A0B1016),
-                        child: Center(
-                          child: Text(
-                            '+${widget.overflowCount}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.3,
-                            ),
-                          ),
-                        ),
+                  child: ColoredBox(
+                    color: const Color(0xCC0D1117),
+                    child: Center(
+                      child: Text(
+                        '+$localizedOverflow',
+                        textDirection: TextDirection.ltr,
+                        style: BriskType.displayTitle(
+                          isPersian: isRtl,
+                          color: Colors.white,
+                        ).copyWith(fontFeatures: BriskType.tabularFigures),
                       ),
                     ),
                   ),
@@ -699,7 +600,7 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
         fit: BoxFit.cover,
         gaplessPlayback: true,
         cacheWidth: cacheWidth,
-        errorBuilder: (_, _, _) => _buildErrorPlaceholder(),
+        errorBuilder: (_, _, _) => _buildErrorPlaceholder(context),
       );
     }
 
@@ -709,7 +610,7 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
         fit: BoxFit.cover,
         gaplessPlayback: true,
         cacheWidth: cacheWidth,
-        errorBuilder: (_, _, _) => _buildErrorPlaceholder(),
+        errorBuilder: (_, _, _) => _buildErrorPlaceholder(context),
       );
     }
 
@@ -720,7 +621,7 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
         fit: BoxFit.cover,
         gaplessPlayback: true,
         cacheWidth: cacheWidth,
-        errorBuilder: (_, _, _) => _buildErrorPlaceholder(),
+        errorBuilder: (_, _, _) => _buildErrorPlaceholder(context),
       );
     }
 
@@ -729,26 +630,21 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
     }
 
     if (_failed) {
-      return _buildErrorPlaceholder();
+      return _buildErrorPlaceholder(context);
     }
 
     return _buildLoadingPlaceholder(context);
   }
 
   Widget _buildLoadingPlaceholder(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = context.briskColors;
     final content = ColoredBox(
-      color: isDark ? const Color(0xFF1A222C) : const Color(0xFFE7ECF1),
+      color: c.surface2,
       child: Center(
-        child: SizedBox(
-          width: 18,
-          height: 18,
-          child: CircularProgressIndicator(
-            strokeWidth: 1.8,
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.45)
-                : const Color(0xFF6B7785),
-          ),
+        child: Icon(
+          widget.tile.isVideo ? LucideIcons.video : LucideIcons.image,
+          size: widget.isCompact ? 18 : 22,
+          color: c.textMuted,
         ),
       ),
     );
@@ -757,15 +653,14 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
         : content;
   }
 
-  Widget _buildErrorPlaceholder() {
+  Widget _buildErrorPlaceholder(BuildContext context) {
+    final c = context.briskColors;
     final content = ColoredBox(
-      color: const Color(0xFF1A222C),
+      color: c.surface2,
       child: Center(
         child: Icon(
-          widget.tile.isVideo
-              ? Icons.videocam_off_outlined
-              : Icons.broken_image_outlined,
-          color: Colors.white.withValues(alpha: 0.55),
+          widget.tile.isVideo ? LucideIcons.videoOff : LucideIcons.imageOff,
+          color: c.textMuted,
           size: widget.isCompact ? 20 : 26,
         ),
       ),
@@ -777,42 +672,20 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
 
   Widget _buildPlayBadge() {
     final size = widget.isCompact ? 34.0 : 44.0;
-    final iconSize = widget.isCompact ? 20.0 : 26.0;
+    final iconSize = widget.isCompact ? 18.0 : 22.0;
     return IgnorePointer(
-      child: SizedBox(
+      child: Container(
         width: size,
         height: size,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.28),
-                blurRadius: 10,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: ClipOval(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0x990E141B),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.26),
-                    width: 1,
-                  ),
-                ),
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  color: Colors.white,
-                  size: iconSize,
-                ),
-              ),
-            ),
-          ),
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          color: Color(0xD90D1117),
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          LucideIcons.play,
+          color: Colors.white,
+          size: iconSize,
         ),
       ),
     );
@@ -820,26 +693,16 @@ class _MediaAlbumTileViewState extends State<_MediaAlbumTileView> {
 
   Widget _buildMiniVideoBadge() {
     return IgnorePointer(
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0x990E141B),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.18),
-                width: 0.8,
-              ),
-            ),
-            child: const Icon(
-              Icons.videocam_rounded,
-              color: Colors.white,
-              size: 13,
-            ),
-          ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: const BoxDecoration(
+          color: Color(0xD90D1117),
+          borderRadius: BriskRadius.full,
+        ),
+        child: const Icon(
+          LucideIcons.video,
+          color: Colors.white,
+          size: 13,
         ),
       ),
     );

@@ -1,14 +1,13 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
+import '../design/design_system.dart';
 
-/// Frosted confirmation dialog matching Brisk's desktop glass aesthetic.
+/// Solid elevated confirmation dialog (`DESIGN.md` Phase 2C).
 ///
-/// Supports keyboard shortcuts (`Enter` confirms, `Escape` cancels) and RTL
-/// layout for English and Persian interfaces.
+/// Zero blur, zero glow. Supports keyboard shortcuts (`Enter` confirms,
+/// `Escape` cancels) and RTL layout for English and Persian interfaces.
 Future<bool> showBriskDeleteConfirmDialog(
   BuildContext context, {
   required String title,
@@ -17,12 +16,10 @@ Future<bool> showBriskDeleteConfirmDialog(
   required String cancelLabel,
   bool destructive = true,
   bool isRtl = false,
-  bool alsoCheckboxAvailable = false,
-  String? checkboxLabel,
 }) async {
   final result = await showDialog<bool>(
     context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.45),
+    barrierColor: context.briskColors.scrim,
     builder: (ctx) => _BriskConfirmDialog(
       title: title,
       message: message,
@@ -54,8 +51,11 @@ class _BriskConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final accentColor = destructive ? const Color(0xFFFF453A) : p.accent;
+    final c = context.briskColors;
+    final iconColor = destructive ? c.statusDanger : c.brandPrimary;
+    final iconBg = destructive ? c.statusDangerSubtle : c.brandSubtle;
+    final iconBorder = destructive ? c.statusDangerBorder : c.borderSelected;
+
     return Directionality(
       textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
       child: Focus(
@@ -77,26 +77,16 @@ class _BriskConfirmDialog extends StatelessWidget {
         child: Center(
           child: Material(
             color: Colors.transparent,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            child: Padding(
+              padding: const EdgeInsets.all(BriskSpacing.sp20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 368),
                 child: Container(
-                  width: 340,
                   padding: const EdgeInsets.fromLTRB(22, 20, 22, 16),
                   decoration: BoxDecoration(
-                    color: p.surfaceElevated.withValues(alpha: 0.90),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.12),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.36),
-                        blurRadius: 32,
-                        offset: const Offset(0, 12),
-                      ),
-                    ],
+                    color: c.elevated,
+                    borderRadius: BriskRadius.lg,
+                    border: Border.all(color: c.borderSubtle),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -105,87 +95,61 @@ class _BriskConfirmDialog extends StatelessWidget {
                       Row(
                         children: [
                           Container(
-                            width: 34,
-                            height: 34,
+                            width: 36,
+                            height: 36,
                             decoration: BoxDecoration(
-                              color: accentColor.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(10),
+                              color: iconBg,
+                              borderRadius: BriskRadius.sm,
+                              border: Border.all(color: iconBorder),
                             ),
                             child: Icon(
                               destructive
-                                  ? Icons.delete_outline_rounded
-                                  : Icons.help_outline_rounded,
-                              size: 19,
-                              color: accentColor,
+                                  ? LucideIcons.trash2
+                                  : LucideIcons.circleHelp,
+                              size: 18,
+                              color: iconColor,
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: BriskSpacing.sp12),
                           Expanded(
                             child: Text(
                               title,
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w700,
-                                color: Theme.of(context).colorScheme.onSurface,
+                              style: BriskType.sectionTitle(
+                                isPersian: isRtl,
+                                color: c.textPrimary,
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: BriskSpacing.sp12),
                       Text(
                         message,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          height: 1.4,
-                          color: p.mutedText,
+                        style: BriskType.bodyCompact(
+                          isPersian: isRtl,
+                          color: c.textSecondary,
                         ),
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: BriskSpacing.sp20),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          TextButton(
+                          BriskButton(
+                            label: cancelLabel,
+                            variant: BriskButtonVariant.secondary,
+                            compact: true,
+                            isPersian: isRtl,
                             onPressed: () => Navigator.of(context).pop(false),
-                            style: TextButton.styleFrom(
-                              foregroundColor: p.mutedText,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 10,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                            ),
-                            child: Text(
-                              cancelLabel,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
                           ),
-                          const SizedBox(width: 8),
-                          FilledButton(
+                          const SizedBox(width: BriskSpacing.sp8),
+                          BriskButton(
+                            label: confirmLabel,
+                            variant: destructive
+                                ? BriskButtonVariant.destructive
+                                : BriskButtonVariant.primary,
+                            compact: true,
+                            isPersian: isRtl,
                             onPressed: () => Navigator.of(context).pop(true),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: accentColor,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 10,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                            ),
-                            child: Text(
-                              confirmLabel,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
                           ),
                         ],
                       ),

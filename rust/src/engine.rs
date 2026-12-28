@@ -1,16 +1,169 @@
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use matrix_sdk::Client;
+use matrix_sdk_ui::Timeline;
 use once_cell::sync::Lazy;
 use tokio::sync::watch;
+
+use crate::api::matrix_api::RoomSummaryDto;
+
+#[derive(Default, Clone, Debug)]
+pub struct RoomListCache {
+    pub summaries: HashMap<String, RoomSummaryDto>,
+    pub dirty_rooms: HashSet<String>,
+    pub seeded: bool,
+    pub highlight_counts: HashMap<String, u64>,
+}
+
+impl RoomListCache {
+    pub fn sorted_summaries(&self) -> Vec<RoomSummaryDto> {
+        let mut out: Vec<RoomSummaryDto> = self.summaries.values().cloned().collect();
+        out.sort_by(|a, b| match (a.last_timestamp_ms, b.last_timestamp_ms) {
+            (Some(at), Some(bt)) => bt.cmp(&at).then_with(|| a.id.cmp(&b.id)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.id.cmp(&b.id),
+        });
+        out
+    }
+
+    pub fn mark_room_dirty(&mut self, room_id: &str) {
+        if !room_id.is_empty() {
+            self.dirty_rooms.insert(room_id.to_string());
+        }
+    }
+
+    pub fn remove_room(&mut self, room_id: &str) -> bool {
+        let removed_summary = self.summaries.remove(room_id).is_some();
+        let removed_dirty = self.dirty_rooms.remove(room_id);
+        let removed_hl = self.highlight_counts.remove(room_id).is_some();
+        removed_summary || removed_dirty || removed_hl
+    }
+
+    /// Applies room deltas from a classic `/v3/sync` response.
+    /// Returns `true` if the room cache changed (or has not been seeded yet),
+    /// and `false` if only non-room data (e.g. typing/presence) arrived.
+    pub fn apply_sync_room_delta(
+        &mut self,
+        joined_dirty: &[String],
+        invited_dirty: &[String],
+        left_ids: &[String],
+    ) -> bool {
+        let mut changed = !self.seeded;
+
+        for room_id in left_ids {
+            if self.remove_room(room_id) {
+                changed = true;
+            }
+        }
+
+        for room_id in invited_dirty {
+            if room_id.is_empty() {
+                continue;
+            }
+            if !self.summaries.contains_key(room_id) || self.dirty_rooms.insert(room_id.clone()) {
+                self.dirty_rooms.insert(room_id.clone());
+                changed = true;
+            } else {
+                changed = true;
+            }
+        }
+
+        for room_id in joined_dirty {
+            if room_id.is_empty() {
+                continue;
+            }
+            self.dirty_rooms.insert(room_id.clone());
+            changed = true;
+        }
+
+        changed
+    }
+
+    pub fn is_joined_room_unread_changed(
+        &self,
+        room_id: &str,
+        notification_count: u64,
+        highlight_count: u64,
+    ) -> bool {
+        let Some(existing) = self.summaries.get(room_id) else {
+            return true;
+        };
+        let prev_hl = self.highlight_counts.get(room_id).copied().unwrap_or(0);
+        existing.unread_count != notification_count || prev_hl != highlight_count
+    }
+
+    pub fn set_highlight_count(&mut self, room_id: &str, highlight_count: u64) {
+        if highlight_count == 0 {
+            self.highlight_counts.remove(room_id);
+        } else {
+            self.highlight_counts.insert(room_id.to_string(), highlight_count);
+        }
+    }
+
+    pub fn plan_refresh(&mut self, present_ids: &HashSet<String>) -> Vec<String> {
+        let stale_ids: Vec<String> = self
+            .summaries
+            .keys()
+            .filter(|id| !present_ids.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale_ids {
+            self.remove_room(&id);
+        }
+        self.dirty_rooms.retain(|id| present_ids.contains(id));
+
+        if !self.seeded {
+            return present_ids.iter().cloned().collect();
+        }
+
+        let mut to_refresh: HashSet<String> = self.dirty_rooms.iter().cloned().collect();
+        for id in present_ids {
+            if !self.summaries.contains_key(id) {
+                to_refresh.insert(id.clone());
+            }
+        }
+        to_refresh.into_iter().collect()
+    }
+
+    pub fn commit_refreshed(
+        &mut self,
+        present_ids: &HashSet<String>,
+        updated: Vec<RoomSummaryDto>,
+    ) -> Vec<RoomSummaryDto> {
+        let stale_ids: Vec<String> = self
+            .summaries
+            .keys()
+            .filter(|id| !present_ids.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale_ids {
+            self.remove_room(&id);
+        }
+        for summary in updated {
+            let id = summary.id.clone();
+            if present_ids.contains(&id) {
+                self.dirty_rooms.remove(&id);
+                self.summaries.insert(id, summary);
+            }
+        }
+        self.dirty_rooms.retain(|id| present_ids.contains(id));
+        self.seeded = true;
+        self.sorted_summaries()
+    }
+}
 
 struct AccountSlot {
     client: Client,
     server_name: String,
+    store_path: String,
     sync_stop_tx: Option<watch::Sender<bool>>,
     epoch: u64,
+    room_cache: RoomListCache,
+    max_upload_size: Option<u64>,
+    timelines: HashMap<String, Arc<Timeline>>,
 }
 
 #[derive(Default)]
@@ -28,7 +181,15 @@ fn stop_slot_sync(slot: &mut AccountSlot) {
     }
 }
 
-pub fn set_client(client: Client, server_name: String) -> Result<()> {
+fn pause_client_send_queue(client: Client) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            client.send_queue().set_enabled(false).await;
+        });
+    }
+}
+
+pub fn set_client(client: Client, server_name: String, store_path: String) -> Result<()> {
     let user_id = client
         .user_id()
         .ok_or_else(|| anyhow!("Matrix client is missing user_id"))?
@@ -38,6 +199,9 @@ pub fn set_client(client: Client, server_name: String) -> Result<()> {
     if let Some(prev_uid) = state.active_user_id.clone() {
         if let Some(prev_slot) = state.slots.get_mut(&prev_uid) {
             stop_slot_sync(prev_slot);
+            if prev_uid != user_id {
+                pause_client_send_queue(prev_slot.client.clone());
+            }
         }
     }
 
@@ -52,8 +216,12 @@ pub fn set_client(client: Client, server_name: String) -> Result<()> {
         AccountSlot {
             client,
             server_name,
+            store_path,
             sync_stop_tx: None,
             epoch,
+            room_cache: RoomListCache::default(),
+            max_upload_size: None,
+            timelines: HashMap::new(),
         },
     );
     state.active_user_id = Some(user_id);
@@ -69,6 +237,9 @@ pub fn activate_account(user_id: &str) -> Result<bool> {
     if let Some(prev_uid) = state.active_user_id.clone() {
         if let Some(prev_slot) = state.slots.get_mut(&prev_uid) {
             stop_slot_sync(prev_slot);
+            if prev_uid != user_id {
+                pause_client_send_queue(prev_slot.client.clone());
+            }
         }
     }
 
@@ -77,6 +248,17 @@ pub fn activate_account(user_id: &str) -> Result<bool> {
     if let Some(slot) = state.slots.get_mut(user_id) {
         stop_slot_sync(slot);
         slot.epoch = epoch;
+        let client = slot.client.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                client.send_queue().enable_upload_progress(true);
+                client.send_queue().set_enabled(true).await;
+                client
+                    .send_queue()
+                    .respawn_tasks_for_rooms_with_unsent_requests()
+                    .await;
+            });
+        }
     }
     state.active_user_id = Some(user_id.to_string());
     Ok(true)
@@ -203,4 +385,288 @@ pub fn take_client() -> Result<Option<Client>> {
         return Ok(Some(slot.client));
     }
     Ok(None)
+}
+
+pub fn remove_account_client(user_id: &str) -> Result<Option<Client>> {
+    let mut state = ENGINE.lock().map_err(|_| anyhow!("engine lock poisoned"))?;
+    if state.active_user_id.as_deref() == Some(user_id) {
+        state.active_user_id = None;
+        state.active_epoch = state.active_epoch.wrapping_add(1);
+    }
+    if let Some(mut slot) = state.slots.remove(user_id) {
+        stop_slot_sync(&mut slot);
+        return Ok(Some(slot.client));
+    }
+    Ok(None)
+}
+
+pub fn current_store_path() -> Result<String> {
+    let state = ENGINE.lock().map_err(|_| anyhow!("engine lock poisoned"))?;
+    let active_uid = state
+        .active_user_id
+        .as_deref()
+        .ok_or_else(|| anyhow!("Matrix client not initialized"))?;
+    let slot = state
+        .slots
+        .get(active_uid)
+        .ok_or_else(|| anyhow!("Matrix client not initialized"))?;
+    Ok(slot.store_path.clone())
+}
+
+pub fn current_client_with_account() -> Result<(Client, String, String, u64)> {
+    let state = ENGINE.lock().map_err(|_| anyhow!("engine lock poisoned"))?;
+    let active_uid = state
+        .active_user_id
+        .as_deref()
+        .ok_or_else(|| anyhow!("Matrix client not initialized"))?;
+    let slot = state
+        .slots
+        .get(active_uid)
+        .ok_or_else(|| anyhow!("Active Matrix account slot missing"))?;
+    Ok((
+        slot.client.clone(),
+        slot.server_name.clone(),
+        active_uid.to_string(),
+        slot.epoch,
+    ))
+}
+
+pub fn mark_room_dirty(room_id: &str) {
+    let Ok(mut state) = ENGINE.lock() else {
+        return;
+    };
+    let Some(active_uid) = state.active_user_id.clone() else {
+        return;
+    };
+    if let Some(slot) = state.slots.get_mut(&active_uid) {
+        slot.room_cache.mark_room_dirty(room_id);
+    }
+}
+
+pub fn remove_cached_room(room_id: &str) {
+    let Ok(mut state) = ENGINE.lock() else {
+        return;
+    };
+    let Some(active_uid) = state.active_user_id.clone() else {
+        return;
+    };
+    if let Some(slot) = state.slots.get_mut(&active_uid) {
+        slot.room_cache.remove_room(room_id);
+    }
+}
+
+pub fn cached_upload_size_limit() -> Option<u64> {
+    let state = ENGINE.lock().ok()?;
+    let active_uid = state.active_user_id.as_deref()?;
+    state.slots.get(active_uid)?.max_upload_size
+}
+
+pub fn set_cached_upload_size_limit(limit: u64) {
+    let Ok(mut state) = ENGINE.lock() else {
+        return;
+    };
+    let Some(active_uid) = state.active_user_id.clone() else {
+        return;
+    };
+    if let Some(slot) = state.slots.get_mut(&active_uid) {
+        slot.max_upload_size = Some(limit);
+    }
+}
+
+pub fn cached_timeline(user_id: &str, epoch: u64, room_id: &str) -> Option<Arc<Timeline>> {
+    let state = ENGINE.lock().ok()?;
+    if state.active_user_id.as_deref() != Some(user_id) || state.active_epoch != epoch {
+        return None;
+    }
+    let slot = state.slots.get(user_id)?;
+    if slot.epoch != epoch {
+        return None;
+    }
+    slot.timelines.get(room_id).cloned()
+}
+
+pub fn insert_timeline(user_id: &str, epoch: u64, room_id: &str, timeline: Arc<Timeline>) -> bool {
+    let Ok(mut state) = ENGINE.lock() else {
+        return false;
+    };
+    if state.active_user_id.as_deref() != Some(user_id) || state.active_epoch != epoch {
+        return false;
+    }
+    let Some(slot) = state.slots.get_mut(user_id) else {
+        return false;
+    };
+    if slot.epoch != epoch {
+        return false;
+    }
+    slot.timelines.insert(room_id.to_string(), timeline);
+    true
+}
+
+/// Applies joined/invited/left room deltas from a `/v3/sync` response to the
+/// active account's `RoomListCache`. Each joined entry is
+/// `(room_id, has_content_change, notification_count, highlight_count)`.
+pub fn apply_sync_room_delta(
+    user_id: &str,
+    epoch: u64,
+    joined_updates: &[(String, bool, u64, u64)],
+    invited_ids: &[String],
+    left_ids: &[String],
+) -> bool {
+    let Ok(mut state) = ENGINE.lock() else {
+        return false;
+    };
+    if state.active_user_id.as_deref() != Some(user_id) || state.active_epoch != epoch {
+        return false;
+    }
+    let Some(slot) = state.slots.get_mut(user_id) else {
+        return false;
+    };
+    if slot.epoch != epoch {
+        return false;
+    }
+
+    let mut joined_dirty = Vec::new();
+    for (room_id, has_content_change, notif_count, hl_count) in joined_updates {
+        let unread_changed =
+            slot.room_cache
+                .is_joined_room_unread_changed(room_id, *notif_count, *hl_count);
+        slot.room_cache.set_highlight_count(room_id, *hl_count);
+        if *has_content_change || unread_changed {
+            joined_dirty.push(room_id.clone());
+        }
+    }
+
+    slot.room_cache
+        .apply_sync_room_delta(&joined_dirty, invited_ids, left_ids)
+}
+
+pub fn plan_room_cache_refresh(
+    user_id: &str,
+    epoch: u64,
+    present_ids: &HashSet<String>,
+) -> Option<Vec<String>> {
+    let mut state = ENGINE.lock().ok()?;
+    if state.active_user_id.as_deref() != Some(user_id) || state.active_epoch != epoch {
+        return None;
+    }
+    let slot = state.slots.get_mut(user_id)?;
+    if slot.epoch != epoch {
+        return None;
+    }
+    Some(slot.room_cache.plan_refresh(present_ids))
+}
+
+pub fn commit_room_cache_refresh(
+    user_id: &str,
+    epoch: u64,
+    present_ids: &HashSet<String>,
+    updated: Vec<RoomSummaryDto>,
+) -> Option<Vec<RoomSummaryDto>> {
+    let mut state = ENGINE.lock().ok()?;
+    if state.active_user_id.as_deref() != Some(user_id) || state.active_epoch != epoch {
+        return None;
+    }
+    let slot = state.slots.get_mut(user_id)?;
+    if slot.epoch != epoch {
+        return None;
+    }
+    Some(slot.room_cache.commit_refreshed(present_ids, updated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_room(id: &str, ts: Option<i64>, unread: u64, is_invite: bool) -> RoomSummaryDto {
+        RoomSummaryDto {
+            id: id.to_string(),
+            display_name: id.to_string(),
+            last_message: format!("msg-{id}"),
+            unread_count: unread,
+            is_direct: false,
+            is_encrypted: false,
+            encryption_state: "not_encrypted".to_string(),
+            is_admin_room: false,
+            is_pinned: false,
+            pin_order: None,
+            is_invite,
+            member_count: 2,
+            last_timestamp_ms: ts,
+            canonical_alias: None,
+            topic: None,
+            pinned_event_ids: Vec::new(),
+            avatar_url: None,
+            direct_peer_user_id: None,
+        }
+    }
+
+    #[test]
+    fn room_list_cache_orders_desc_with_id_tiebreak_and_handles_add_remove() {
+        let mut cache = RoomListCache::default();
+        let present: HashSet<String> = ["!b", "!a", "!c", "!d"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let seeded = cache.commit_refreshed(
+            &present,
+            vec![
+                sample_room("!b", Some(200), 0, false),
+                sample_room("!a", Some(200), 1, false),
+                sample_room("!c", Some(300), 2, false),
+                sample_room("!d", None, 0, false),
+            ],
+        );
+        let ids: Vec<&str> = seeded.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["!c", "!a", "!b", "!d"]);
+
+        // Reorder on newer timestamp + remove left room.
+        cache.apply_sync_room_delta(&["!b".to_string()], &[], &["!c".to_string()]);
+        let present2: HashSet<String> = ["!b", "!a", "!d"].into_iter().map(String::from).collect();
+        let dirty = cache.plan_refresh(&present2);
+        assert_eq!(dirty, vec!["!b".to_string()]);
+        let updated = cache.commit_refreshed(&present2, vec![sample_room("!b", Some(999), 0, false)]);
+        let ids2: Vec<&str> = updated.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids2, vec!["!b", "!a", "!d"]);
+    }
+
+    #[test]
+    fn typing_or_presence_only_sync_marks_zero_dirty_rooms() {
+        let mut cache = RoomListCache::default();
+        let present: HashSet<String> = ["!r1"].into_iter().map(String::from).collect();
+        cache.commit_refreshed(&present, vec![sample_room("!r1", Some(100), 3, false)]);
+
+        let changed = cache.apply_sync_room_delta(&[], &[], &[]);
+        assert!(!changed);
+        assert!(cache.dirty_rooms.is_empty());
+        assert!(cache.plan_refresh(&present).is_empty());
+        // Unread count unchanged -> not dirty.
+        assert!(!cache.is_joined_room_unread_changed("!r1", 3, 0));
+        // Unread count reset to 0 -> dirty.
+        assert!(cache.is_joined_room_unread_changed("!r1", 0, 0));
+    }
+
+    #[test]
+    fn two_account_room_caches_are_strictly_isolated() {
+        let mut alice = RoomListCache::default();
+        let mut bob = RoomListCache::default();
+
+        let alice_present: HashSet<String> = ["!alice-only"].into_iter().map(String::from).collect();
+        let bob_present: HashSet<String> = ["!bob-only"].into_iter().map(String::from).collect();
+
+        alice.commit_refreshed(
+            &alice_present,
+            vec![sample_room("!alice-only", Some(500), 5, false)],
+        );
+        bob.commit_refreshed(
+            &bob_present,
+            vec![sample_room("!bob-only", Some(100), 1, true)],
+        );
+
+        alice.remove_room("!bob-only");
+        assert!(bob.summaries.contains_key("!bob-only"));
+        assert!(!alice.summaries.contains_key("!bob-only"));
+        assert_eq!(alice.sorted_summaries()[0].unread_count, 5);
+        assert_eq!(bob.sorted_summaries()[0].unread_count, 1);
+        assert!(bob.sorted_summaries()[0].is_invite);
+    }
 }

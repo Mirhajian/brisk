@@ -1,9 +1,13 @@
-import 'dart:ui';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/text_direction.dart';
 import '../../platform/media_save_service.dart';
+import '../design/design_system.dart';
 
 /// One media item rendered inside [showMediaGalleryLightbox].
 class MediaLightboxItem {
@@ -45,7 +49,7 @@ Future<void> showMediaLightbox({
 }
 
 /// Full-screen gallery lightbox with keyboard navigation, swipe gestures,
-/// frosted prev/next controls, counter pill, optional caption bar, and zoom/pan.
+/// solid high-contrast controls, counter pill, optional caption bar, and zoom/pan.
 Future<void> showMediaGalleryLightbox({
   required BuildContext context,
   required List<MediaLightboxItem> items,
@@ -53,25 +57,34 @@ Future<void> showMediaGalleryLightbox({
 }) {
   if (items.isEmpty) return Future<void>.value();
   final safeIndex = initialIndex.clamp(0, items.length - 1);
+  final isRtl = Directionality.of(context) == TextDirection.rtl;
+  final reducedMotion = MediaQuery.disableAnimationsOf(context);
 
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Close media viewer',
-    barrierColor: const Color(0xE8080D14),
-    transitionDuration: const Duration(milliseconds: 180),
-    transitionBuilder: (_, anim, _, child) => FadeTransition(
-      opacity: anim,
-      child: ScaleTransition(
-        scale: Tween<double>(begin: 0.96, end: 1.0).animate(
-          CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+    barrierLabel: isRtl ? 'بستن نمایشگر رسانه' : 'Close media viewer',
+    barrierColor: const Color(0xF20D1117),
+    transitionDuration:
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 180),
+    transitionBuilder: (_, anim, _, child) {
+      if (reducedMotion) return child;
+      return FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(
+            CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+          ),
+          child: child,
         ),
-        child: child,
+      );
+    },
+    pageBuilder: (ctx, _, _) => Directionality(
+      textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+      child: _MediaGalleryLightboxView(
+        items: items,
+        initialIndex: safeIndex,
       ),
-    ),
-    pageBuilder: (ctx, _, _) => _MediaGalleryLightboxView(
-      items: items,
-      initialIndex: safeIndex,
     ),
   );
 }
@@ -192,11 +205,11 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
   void _onHorizontalDragUpdate(DragUpdateDetails details) {
     if (!_hasMultiple || !_isDragging || _isZoomed) return;
     final nextOffset = _dragOffset + details.delta.dx;
-    final atEdge = (nextOffset > 0 && !_canGoPrev) || (nextOffset < 0 && !_canGoNext);
+    final atEdge =
+        (nextOffset > 0 && !_canGoPrev) || (nextOffset < 0 && !_canGoNext);
     setState(() {
-      _dragOffset = atEdge
-          ? _dragOffset + details.delta.dx * 0.25
-          : nextOffset;
+      _dragOffset =
+          atEdge ? _dragOffset + details.delta.dx * 0.25 : nextOffset;
     });
   }
 
@@ -240,6 +253,7 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
   }
 
   Future<void> _saveCurrent({bool saveAs = false}) async {
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
     final bytes = await _currentBytes();
     if (bytes == null || !mounted) return;
     final item = widget.items[_index];
@@ -248,12 +262,14 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
         context,
         bytes: bytes,
         filename: item.filename,
+        isRtl: isRtl,
       );
     } else {
       await MediaSaveService.saveToDownloads(
         context,
         bytes: bytes,
         filename: item.filename,
+        isRtl: isRtl,
       );
     }
   }
@@ -261,8 +277,18 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
   @override
   Widget build(BuildContext context) {
     final item = widget.items[_index];
+    final isRtl = Directionality.of(context) == TextDirection.rtl;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final isMacOS = !kIsWeb && Platform.isMacOS;
+    final saveShortcut = isMacOS ? '⌘S' : 'Ctrl+S';
     final horizontalEdgeInset = _hasMultiple ? 78.0 : 32.0;
     final hasCaption = item.caption != null && item.caption!.isNotEmpty;
+    final topPad = MediaQuery.paddingOf(context).top;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final counterLabel = BriskDigits.localize(
+      '${_index + 1} / ${widget.items.length}',
+      isPersian: isRtl,
+    );
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -298,22 +324,25 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
                       horizontalEdgeInset,
-                      68,
+                      topPad + 72,
                       horizontalEdgeInset,
-                      hasCaption ? 86 : 48,
+                      bottomPad + (hasCaption ? 92 : 48),
                     ),
                     child: Center(
                       child: AnimatedContainer(
-                        duration: _isDragging
+                        duration: (_isDragging || reducedMotion)
                             ? Duration.zero
                             : const Duration(milliseconds: 180),
                         curve: Curves.easeOutCubic,
                         transform: Matrix4.translationValues(_dragOffset, 0, 0),
                         child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 220),
+                          duration: reducedMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 200),
                           switchInCurve: Curves.easeOutCubic,
                           switchOutCurve: Curves.easeInCubic,
                           transitionBuilder: (child, anim) {
+                            if (reducedMotion) return child;
                             final isIncoming = child.key == ValueKey(_index);
                             final beginX = isIncoming
                                 ? 0.08 * _slideDirection
@@ -340,87 +369,113 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
                 ),
               ),
               Positioned(
-                top: 34,
+                top: topPad + 20,
                 left: 20,
                 right: 20,
                 child: SizedBox(
-                  height: 40,
+                  height: 44,
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
                       if (item.title != null && item.title!.isNotEmpty)
                         Align(
-                          alignment: Alignment.centerLeft,
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 160),
-                            child: Column(
-                              key: ValueKey('${_index}_${item.title}_${item.subtitle}'),
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  item.title!,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                          alignment: AlignmentDirectional.centerStart,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 260),
+                            child: AnimatedSwitcher(
+                              duration: reducedMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 140),
+                              child: Column(
+                                key: ValueKey(
+                                  '${_index}_${item.title}_${item.subtitle}',
                                 ),
-                                if (item.subtitle != null &&
-                                    item.subtitle!.isNotEmpty)
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
                                   Text(
-                                    item.subtitle!,
-                                    style: const TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 11.5,
+                                    item.title!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textDirection: BidiDetector.detect(
+                                      item.title!,
+                                      fallback: isRtl
+                                          ? TextDirection.rtl
+                                          : TextDirection.ltr,
+                                    ),
+                                    style: BriskType.labelStrong(
+                                      isPersian:
+                                          BidiDetector.containsRtl(item.title!),
+                                      color: Colors.white,
                                     ),
                                   ),
-                              ],
+                                  if (item.subtitle != null &&
+                                      item.subtitle!.isNotEmpty)
+                                    Text(
+                                      BriskDigits.localize(
+                                        item.subtitle!,
+                                        isPersian: isRtl,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: BriskType.micro(
+                                        isPersian: isRtl,
+                                        color: const Color(0xFFB3C0D4),
+                                        tabular: true,
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       if (_hasMultiple)
-                        _FrostedPill(
+                        _ViewerPill(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
+                            horizontal: BriskSpacing.sp12,
                             vertical: 6,
                           ),
                           child: Text(
-                            '${_index + 1} / ${widget.items.length}',
-                            style: const TextStyle(
+                            counterLabel,
+                            textDirection: TextDirection.ltr,
+                            style: BriskType.caption(
+                              isPersian: isRtl,
                               color: Colors.white,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                              weight: FontWeight.w600,
+                              tabular: true,
                             ),
                           ),
                         ),
                       Align(
-                        alignment: Alignment.centerRight,
+                        alignment: AlignmentDirectional.centerEnd,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            _FrostedCircleButton(
-                              tooltip: 'Save to Downloads',
-                              icon: Icons.download_rounded,
+                            _ViewerIconButton(
+                              tooltip: isRtl
+                                  ? 'ذخیره در دانلودها'
+                                  : 'Save to Downloads',
+                              icon: LucideIcons.download,
                               size: 38,
-                              iconSize: 19,
+                              iconSize: 18,
                               onPressed: () => _saveCurrent(saveAs: false),
                             ),
-                            const SizedBox(width: 8),
-                            _FrostedCircleButton(
-                              tooltip: 'Save As… (⌘S)',
-                              icon: Icons.save_alt_rounded,
+                            const SizedBox(width: BriskSpacing.sp8),
+                            _ViewerIconButton(
+                              tooltip: isRtl
+                                  ? 'ذخیره در مسیر دلخواه… ($saveShortcut)'
+                                  : 'Save As… ($saveShortcut)',
+                              icon: LucideIcons.folderDown,
                               size: 38,
                               iconSize: 18,
                               onPressed: () => _saveCurrent(saveAs: true),
                             ),
-                            const SizedBox(width: 8),
-                            _FrostedCircleButton(
-                              tooltip: 'Close (Esc)',
-                              icon: Icons.close_rounded,
+                            const SizedBox(width: BriskSpacing.sp8),
+                            _ViewerIconButton(
+                              tooltip: isRtl ? 'بستن (Esc)' : 'Close (Esc)',
+                              icon: LucideIcons.x,
                               size: 38,
-                              iconSize: 20,
+                              iconSize: 19,
                               onPressed: () => Navigator.of(context).pop(),
                             ),
                           ],
@@ -436,11 +491,11 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
                   top: 0,
                   bottom: 0,
                   child: Center(
-                    child: _FrostedCircleButton(
-                      tooltip: 'Previous (←)',
-                      icon: Icons.chevron_left_rounded,
+                    child: _ViewerIconButton(
+                      tooltip: isRtl ? 'قبلی (←)' : 'Previous (←)',
+                      icon: LucideIcons.chevronLeft,
                       size: 44,
-                      iconSize: 28,
+                      iconSize: 22,
                       onPressed: _canGoPrev ? _goPrev : null,
                     ),
                   ),
@@ -450,11 +505,11 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
                   top: 0,
                   bottom: 0,
                   child: Center(
-                    child: _FrostedCircleButton(
-                      tooltip: 'Next (→)',
-                      icon: Icons.chevron_right_rounded,
+                    child: _ViewerIconButton(
+                      tooltip: isRtl ? 'بعدی (→)' : 'Next (→)',
+                      icon: LucideIcons.chevronRight,
                       size: 44,
-                      iconSize: 28,
+                      iconSize: 22,
                       onPressed: _canGoNext ? _goNext : null,
                     ),
                   ),
@@ -463,31 +518,39 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
               Positioned(
                 left: 32,
                 right: 32,
-                bottom: 20,
+                bottom: bottomPad + 20,
                 child: IgnorePointer(
                   ignoring: !hasCaption,
                   child: Center(
                     child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 180),
+                      duration: reducedMotion
+                          ? Duration.zero
+                          : const Duration(milliseconds: 160),
                       child: hasCaption
                           ? ConstrainedBox(
                               key: ValueKey('caption_$_index'),
                               constraints: const BoxConstraints(maxWidth: 640),
-                              child: _FrostedPill(
+                              child: _ViewerPill(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
+                                  horizontal: BriskSpacing.sp16,
                                   vertical: 10,
                                 ),
-                                borderRadius: 14,
+                                borderRadius: BriskRadius.md,
                                 child: Text(
                                   item.caption!,
+                                  textDirection: BidiDetector.detect(
+                                    item.caption!,
+                                    fallback: isRtl
+                                        ? TextDirection.rtl
+                                        : TextDirection.ltr,
+                                  ),
                                   textAlign: TextAlign.center,
                                   maxLines: 4,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: BriskType.bodyCompact(
+                                    isPersian:
+                                        BidiDetector.containsRtl(item.caption!),
                                     color: Colors.white,
-                                    fontSize: 13,
-                                    height: 1.38,
                                   ),
                                 ),
                               ),
@@ -524,7 +587,7 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
         child: Center(
           child: CircularProgressIndicator(
             strokeWidth: 2.2,
-            color: Colors.white70,
+            color: Color(0xFFB3C0D4),
           ),
         ),
       );
@@ -535,8 +598,8 @@ class _MediaGalleryLightboxViewState extends State<_MediaGalleryLightboxView> {
       height: 120,
       child: Center(
         child: Icon(
-          Icons.broken_image_outlined,
-          color: Colors.white54,
+          LucideIcons.imageOff,
+          color: Color(0xFF9BA9BF),
           size: 36,
         ),
       ),
@@ -584,7 +647,7 @@ class _ZoomableMediaFrameState extends State<_ZoomableMediaFrame> {
       minScale: 0.6,
       maxScale: 4.0,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BriskRadius.sm,
         child: Image.memory(
           widget.bytes,
           fit: BoxFit.contain,
@@ -595,47 +658,43 @@ class _ZoomableMediaFrameState extends State<_ZoomableMediaFrame> {
   }
 }
 
-class _FrostedPill extends StatelessWidget {
-  const _FrostedPill({
+/// Solid dark pill for lightbox counter and caption overlays (zero blur/glow).
+class _ViewerPill extends StatelessWidget {
+  const _ViewerPill({
     required this.child,
     this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-    this.borderRadius = 999,
+    this.borderRadius = BriskRadius.full,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
-  final double borderRadius;
+  final BorderRadius borderRadius;
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: const Color(0x990E141B),
-            borderRadius: BorderRadius.circular(borderRadius),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.16),
-              width: 1,
-            ),
-          ),
-          child: child,
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: const Color(0xFF161B22),
+        borderRadius: borderRadius,
+        border: Border.all(
+          color: const Color(0xFF2B3548),
+          width: 1.0,
         ),
       ),
+      child: child,
     );
   }
 }
 
-class _FrostedCircleButton extends StatefulWidget {
-  const _FrostedCircleButton({
+/// Solid dark circular action button for lightbox controls (zero blur/glow).
+class _ViewerIconButton extends StatefulWidget {
+  const _ViewerIconButton({
     required this.icon,
     required this.tooltip,
     required this.onPressed,
     this.size = 40,
-    this.iconSize = 22,
+    this.iconSize = 20,
   });
 
   final IconData icon;
@@ -645,58 +704,66 @@ class _FrostedCircleButton extends StatefulWidget {
   final double iconSize;
 
   @override
-  State<_FrostedCircleButton> createState() => _FrostedCircleButtonState();
+  State<_ViewerIconButton> createState() => _ViewerIconButtonState();
 }
 
-class _FrostedCircleButtonState extends State<_FrostedCircleButton> {
+class _ViewerIconButtonState extends State<_ViewerIconButton> {
   bool _hovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     final enabled = widget.onPressed != null;
     return AnimatedOpacity(
-      duration: const Duration(milliseconds: 140),
-      opacity: enabled ? 1.0 : 0.3,
+      duration: const Duration(milliseconds: 120),
+      opacity: enabled ? 1.0 : 0.30,
       child: Tooltip(
         message: widget.tooltip,
-        child: MouseRegion(
-          cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-          onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
-          onExit: enabled ? (_) => setState(() => _hovered = false) : null,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onPressed,
-            child: Semantics(
-              button: true,
-              enabled: enabled,
-              label: widget.tooltip,
-              child: SizedBox(
+        child: Semantics(
+          button: true,
+          enabled: enabled,
+          label: widget.tooltip,
+          excludeSemantics: true,
+          child: FocusableActionDetector(
+            enabled: enabled,
+            mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+            onShowHoverHighlight: (v) => setState(() => _hovered = v),
+            onShowFocusHighlight: (v) => setState(() => _focused = v),
+            actions: <Type, Action<Intent>>{
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) {
+                  widget.onPressed?.call();
+                  return null;
+                },
+              ),
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onPressed,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
                 width: widget.size,
                 height: widget.size,
-                child: ClipOval(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 140),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: _hovered && enabled
-                            ? const Color(0xCC1E2833)
-                            : const Color(0x990E141B),
-                        border: Border.all(
-                          color: Colors.white.withValues(
-                            alpha: _hovered && enabled ? 0.30 : 0.16,
-                          ),
-                          width: 1,
-                        ),
-                      ),
-                      child: Icon(
-                        widget.icon,
-                        color: Colors.white,
-                        size: widget.iconSize,
-                      ),
-                    ),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: _hovered && enabled
+                      ? const Color(0xFF232C3B)
+                      : const Color(0xFF161B22),
+                  border: Border.all(
+                    color: _focused
+                        ? c.glacierAccent
+                        : (_hovered && enabled
+                            ? const Color(0xFF3E4E68)
+                            : const Color(0xFF2B3548)),
+                    width: _focused ? 2.0 : 1.0,
                   ),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  widget.icon,
+                  color: Colors.white,
+                  size: widget.iconSize,
                 ),
               ),
             ),

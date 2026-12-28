@@ -1,17 +1,24 @@
 import 'package:flutter/material.dart';
 
+import '../ui/design/brisk_tokens.dart';
+
+/// Calm Brisk-native conversation backdrop options (`DESIGN.md` Section 5).
+///
+/// Default is solid `canvas` (Porcelain Light / Carbon Slate Dark). Enum names
+/// stay stable for persisted user preferences.
 enum ChatWallpaper {
   solid('Solid'),
-  aurora('Aurora'),
-  dusk('Dusk'),
-  forest('Forest'),
-  minimalDots('Dots');
+  aurora('Cobalt Mist'),
+  dusk('Carbon Slate'),
+  forest('Quiet Pine'),
+  minimalDots('Fine Dots');
 
   const ChatWallpaper(this.label);
   final String label;
 }
 
-/// Lightweight, GPU-cheap vector and gradient chat wallpapers (zero large image assets).
+/// Lightweight, GPU-cheap solid and tonal chat backdrops (zero blur, zero glow,
+/// zero copycat doodle assets).
 class ChatWallpaperLayer extends StatelessWidget {
   const ChatWallpaperLayer({
     super.key,
@@ -28,6 +35,7 @@ class ChatWallpaperLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     BoxDecoration? decoration;
 
@@ -42,13 +50,25 @@ class ChatWallpaperLayer extends StatelessWidget {
             colors: isDark
                 ? [
                     baseColor,
-                    Color.alphaBlend(accent.withValues(alpha: 0.14), baseColor),
-                    Color.alphaBlend(const Color(0xFF1F7A8C).withValues(alpha: 0.18), baseColor),
+                    Color.alphaBlend(
+                      c.brandPrimary.withValues(alpha: 0.08),
+                      baseColor,
+                    ),
+                    Color.alphaBlend(
+                      c.glacierAccent.withValues(alpha: 0.06),
+                      baseColor,
+                    ),
                   ]
                 : [
                     baseColor,
-                    Color.alphaBlend(accent.withValues(alpha: 0.10), baseColor),
-                    Color.alphaBlend(const Color(0xFF7FD1B9).withValues(alpha: 0.18), baseColor),
+                    Color.alphaBlend(
+                      c.brandPrimary.withValues(alpha: 0.05),
+                      baseColor,
+                    ),
+                    Color.alphaBlend(
+                      c.glacierAccent.withValues(alpha: 0.04),
+                      baseColor,
+                    ),
                   ],
           ),
         );
@@ -58,8 +78,16 @@ class ChatWallpaperLayer extends StatelessWidget {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: isDark
-                ? [const Color(0xFF121826), const Color(0xFF1C1B33), const Color(0xFF111827)]
-                : [const Color(0xFFF3E8EE), const Color(0xFFE5EAF5), const Color(0xFFDCE7F0)],
+                ? const [
+                    Color(0xFF0D1117),
+                    Color(0xFF111827),
+                    Color(0xFF0D1117),
+                  ]
+                : const [
+                    Color(0xFFF4F6F9),
+                    Color(0xFFECF1FA),
+                    Color(0xFFF4F6F9),
+                  ],
           ),
         );
       case ChatWallpaper.forest:
@@ -68,8 +96,16 @@ class ChatWallpaperLayer extends StatelessWidget {
             begin: Alignment.topRight,
             end: Alignment.bottomLeft,
             colors: isDark
-                ? [const Color(0xFF0E1B1A), const Color(0xFF122620), const Color(0xFF0E1621)]
-                : [const Color(0xFFE6F2EC), const Color(0xFFDCEBE7), const Color(0xFFE7EEF4)],
+                ? const [
+                    Color(0xFF0D1413),
+                    Color(0xFF101B19),
+                    Color(0xFF0D1117),
+                  ]
+                : const [
+                    Color(0xFFF2F6F4),
+                    Color(0xFFEBF2EF),
+                    Color(0xFFF4F6F9),
+                  ],
           ),
         );
       case ChatWallpaper.minimalDots:
@@ -80,7 +116,7 @@ class ChatWallpaperLayer extends StatelessWidget {
                 color: baseColor,
                 child: CustomPaint(
                   painter: _DotPatternPainter(
-                    color: (isDark ? Colors.white : Colors.black).withValues(alpha: 0.04),
+                    color: c.textMuted.withValues(alpha: isDark ? 0.08 : 0.10),
                   ),
                 ),
               ),
@@ -104,11 +140,12 @@ class _DotPatternPainter extends CustomPainter {
     const step = 28.0;
     for (double y = 14; y < size.height; y += step) {
       for (double x = 14; x < size.width; x += step) {
-        canvas.drawCircle(Offset(x, y), 1.4, paint);
+        canvas.drawCircle(Offset(x, y), 1.2, paint);
       }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _DotPatternPainter oldDelegate) => oldDelegate.color != color;
+  bool shouldRepaint(covariant _DotPatternPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

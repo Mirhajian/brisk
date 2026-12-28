@@ -3,8 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../core/theme.dart';
-import 'brisk_icons.dart';
+import '../design/design_system.dart';
 import 'motion.dart';
 
 /// Compact frosted pill card previewing a mentioned user's avatar, display
@@ -77,17 +76,12 @@ class _MentionHoverCardState extends State<MentionHoverCard> {
   }
 
   @override
+  @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryText = isDark ? Colors.white : const Color(0xFF141B22);
+    final c = context.briskColors;
     final handle = widget.username.trim().replaceFirst(RegExp(r'^@+'), '');
     final hasHandle = handle.isNotEmpty;
-    final borderColor = _hovering
-        ? p.accent.withValues(alpha: isDark ? 0.45 : 0.40)
-        : (isDark
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.black.withValues(alpha: 0.10));
+    final borderColor = _hovering ? c.borderStrong : c.borderSubtle;
 
     final card = Directionality(
       textDirection: widget.isRtl ? TextDirection.rtl : TextDirection.ltr,
@@ -99,27 +93,15 @@ class _MentionHoverCardState extends State<MentionHoverCard> {
         onExit: (_) => setState(() => _hovering = false),
         child: PressScale(
           enabled: widget.animate && widget.onTap != null,
-          pressedScale: 0.96,
+          pressedScale: 0.97,
           onTap: widget.onTap,
-          child: BriskGlassSurface(
-            borderRadius: BorderRadius.circular(20),
-            blurSigma: 20,
-            borderColor: borderColor,
-            borderWidth: 1.0,
-            opacity: isDark ? 0.88 : 0.92,
+          child: Container(
             padding: const EdgeInsetsDirectional.fromSTEB(5, 4, 11, 4),
-            shadows: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.14),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.18 : 0.05),
-                blurRadius: 4,
-                offset: const Offset(0, 1),
-              ),
-            ],
+            decoration: BoxDecoration(
+              color: c.elevated,
+              borderRadius: BriskRadius.full,
+              border: Border.all(color: borderColor, width: 1.0),
+            ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 280),
               child: Row(
@@ -142,11 +124,10 @@ class _MentionHoverCardState extends State<MentionHoverCard> {
                           : widget.displayName.trim(),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        height: 1.15,
-                        color: primaryText,
+                      style: BriskType.caption(
+                        isPersian: widget.isRtl,
+                        color: c.textPrimary,
+                        weight: FontWeight.w600,
                       ),
                     ),
                   ),
@@ -160,11 +141,9 @@ class _MentionHoverCardState extends State<MentionHoverCard> {
                           '(@$handle)',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w400,
-                            height: 1.15,
-                            color: p.mutedText,
+                          style: BriskType.micro(
+                            color: c.textMuted,
+                            tabular: false,
                           ),
                         ),
                       ),

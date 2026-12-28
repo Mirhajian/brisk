@@ -697,7 +697,7 @@ max_request_size: 20000000
     test('CLI usage and error replies never pollute snapshot.users with @conduit bot', () {
       final userListMsg = _msg(
         id: 'u-real',
-        body: 'Found 2 users:\n- @alex:example.com\n- @sam:example.com',
+        body: 'Found 2 users:\n- @kurosh:example.com\n- @zagros:example.com',
         timestampMs: 1000,
       );
       final usageErrorMsg = _msg(
@@ -715,8 +715,8 @@ max_request_size: 20000000
         serverName: 'example.com',
       );
       expect(snap.users.map((u) => u.userId).toList(), [
-        '@alex:example.com',
-        '@sam:example.com',
+        '@kurosh:example.com',
+        '@zagros:example.com',
       ]);
     });
 

@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Directory, File;
+import 'dart:io' show Directory, File, Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -16,13 +17,16 @@ import '../core/wallpapers.dart';
 import '../platform/notification_service.dart';
 import '../platform/secure_storage.dart';
 import '../platform/sound_service.dart';
+import '../services/account_prefs_store.dart';
 import '../services/app_lock_service.dart';
 import '../services/background_account_watcher.dart';
 import '../services/call_history_store.dart';
+import '../services/legacy_saved_messages_cleanup.dart';
 import '../services/matrix_service.dart';
 import '../services/models.dart';
 import '../services/presence_store.dart';
-import '../services/saved_messages_store.dart';
+import '../services/saved_messages_helpers.dart';
+import '../services/server_capabilities_service.dart';
 
 enum AuthPhase { checking, loggedOut, loggingIn, loggedIn }
 
@@ -33,19 +37,31 @@ class AppController extends ChangeNotifier {
     SoundService? soundService,
     NotificationService? notificationService,
     AppLockService? appLockService,
-    SavedMessagesStore? savedMessagesStore,
     CallHistoryStore? callHistoryStore,
     PresenceStore? presenceStore,
-    this.defaultHomeserverUrl = 'https://example.com',
+    AccountPrefsStore? accountPrefsStore,
+    ServerCapabilitiesService? serverCapabilitiesService,
+    ServerCapabilities? initialServerCapabilities,
+    this.defaultHomeserverUrl = '',
     Future<String> Function()? storePathResolver,
   })  : soundService = soundService ?? SoundService(),
         notificationService = notificationService ?? NotificationService(),
         appLockService = appLockService ?? AppLockService(),
-        savedMessagesStore = savedMessagesStore ?? SavedMessagesStore(),
         callHistoryStore = callHistoryStore ?? CallHistoryStore(),
         presenceStore = presenceStore ?? PresenceStore(),
+        accountPrefsStore = accountPrefsStore ?? AccountPrefsStore(),
+        serverCapabilitiesService =
+            serverCapabilitiesService ?? ServerCapabilitiesService(),
+        serverCapabilities =
+            initialServerCapabilities ?? ServerCapabilities.unknown,
         _storePathResolver = storePathResolver {
     _backgroundWatcher = BackgroundAccountWatcher(onAlert: _handleBackgroundAlert);
+    this.presenceStore.addListener(_onPresenceStoreChanged);
+  }
+
+  void _onPresenceStoreChanged() {
+    typingNotifier.emit();
+    _notifyTypingOnly();
   }
 
   late final BackgroundAccountWatcher _backgroundWatcher;
@@ -55,9 +71,11 @@ class AppController extends ChangeNotifier {
   final SoundService soundService;
   final NotificationService notificationService;
   final AppLockService appLockService;
-  final SavedMessagesStore savedMessagesStore;
   final CallHistoryStore callHistoryStore;
   final PresenceStore presenceStore;
+  final AccountPrefsStore accountPrefsStore;
+  final ServerCapabilitiesService serverCapabilitiesService;
+  ServerCapabilities serverCapabilities;
   final String defaultHomeserverUrl;
   final Future<String> Function()? _storePathResolver;
 
@@ -79,20 +97,106 @@ class AppController extends ChangeNotifier {
   final Map<String, ({String preview, DateTime at})> _recentMsgStreamNotifs = {};
   static const int _maxNotifiedEventIds = 200;
   bool isWindowFocused = true;
-  bool showingSavedMessages = false;
+  String? savedMessagesRoomId;
+  bool isEnsuringSavedMessages = false;
+  bool _legacySavedCleanupDone = false;
+  final Map<String, List<String>> _savedTagsOverrides = {};
+  String? activeSavedTagFilter;
+  String? pendingJumpToEventId;
+  int pendingJumpNonce = 0;
+
+  Map<String, List<String>> get savedTagsOverrides =>
+      Map<String, List<String>>.unmodifiable(_savedTagsOverrides);
+
+  List<String> tagsForSavedMessage(ChatMessage msg) =>
+      effectiveTagsForSavedMessage(msg, _savedTagsOverrides);
+
+  Map<String, int> get savedTagCounts {
+    final id = savedMessagesRoomId;
+    if (id == null) return const {};
+    final msgs = _messagesByRoom[id] ?? const <ChatMessage>[];
+    return computeSavedTagCounts(msgs, _savedTagsOverrides);
+  }
+
+  List<String> get allSavedTags => savedTagCounts.keys.toList(growable: false);
+
+  bool get showingSavedMessages => isSavedMessagesRoom(selectedRoomId);
+  bool isSavedMessagesRoom(String? roomId) =>
+      roomId != null &&
+      savedMessagesRoomId != null &&
+      roomId == savedMessagesRoomId;
+  RoomSummary? get savedMessagesRoom =>
+      savedMessagesRoomId == null ? null : _roomsById[savedMessagesRoomId!];
   BriskNotifSound notifSound = BriskNotifSound.chime;
   BriskRingtone callRingtone = BriskRingtone.warmMarimba;
-  String appIconStyle = 'glass_light';
+  String appIconStyle = 'midnight';
+
+  static const Set<String> _validAppIconStyles = {
+    'midnight',
+    'daylight',
+    'cobalt',
+    'slate',
+    'ocean',
+    'mono',
+  };
+
+  static const Map<String, String> _legacyAppIconMap = {
+    'glass_light': 'daylight',
+    'glass_dark': 'midnight',
+    'azure': 'cobalt',
+    'clear': 'daylight',
+    'obsidian': 'slate',
+    'aurora': 'ocean',
+  };
+
+  static String _normalizeAppIconStyle(String style) {
+    final mapped = _legacyAppIconMap[style] ?? style;
+    return _validAppIconStyles.contains(mapped) ? mapped : 'midnight';
+  }
 
   static const MethodChannel _nativeAppChannel = MethodChannel('io.github.mirhajian.brisk/native');
 
-  Future<void> setAppIconStyle(String style) async {
-    if (appIconStyle == style) return;
-    appIconStyle = style;
+  /// Scoped change notifiers so high-frequency sync, message, and typing ticks
+  /// do not rebuild `MaterialApp` or unrelated subtrees.
+  final ScopedChangeNotifier themeNotifier = ScopedChangeNotifier();
+  final ScopedChangeNotifier roomsNotifier = ScopedChangeNotifier();
+  final ScopedChangeNotifier timelineNotifier = ScopedChangeNotifier();
+  final ScopedChangeNotifier typingNotifier = ScopedChangeNotifier();
+
+  bool _chatListVisibleReported = false;
+  (BriskThemePreset, BriskAccent, Brightness, bool, AppLanguage, AuthPhase)? _lastThemeSnap;
+  Object? _lastRoomsSnap;
+  int _roomsVersion = 0;
+  bool _timelineDirtyOnNotify = true;
+
+  bool get useSdkTimeline => matrixService.useSdkTimeline;
+
+  Future<void> setUseSdkTimeline(bool enabled) async {
+    await matrixService.setUseSdkTimeline(enabled);
     notifyListeners();
-    unawaited(_savePref((p) => p.setString('app_icon_style', style)));
+  }
+
+  Future<bool> getUseSdkTimeline() => matrixService.getUseSdkTimeline();
+
+  /// Marks the initial chat list visible once, triggering Android
+  /// `reportFullyDrawn()` and emitting `[BRISK_PERF] chat_list_visible`.
+  void markChatListVisible() {
+    if (_chatListVisibleReported) return;
+    _chatListVisibleReported = true;
+    debugPrint('[BRISK_PERF] chat_list_visible');
+    unawaited(
+      _nativeAppChannel.invokeMethod<bool>('reportFullyDrawn').catchError((_) => false),
+    );
+  }
+
+  Future<void> setAppIconStyle(String style) async {
+    final normalized = _normalizeAppIconStyle(style);
+    if (appIconStyle == normalized) return;
+    appIconStyle = normalized;
+    notifyListeners();
+    unawaited(_savePref((p) => p.setString('app_icon_style', normalized)));
     try {
-      await _nativeAppChannel.invokeMethod<bool>('setAppIcon', {'style': style});
+      await _nativeAppChannel.invokeMethod<bool>('setAppIcon', {'style': normalized});
     } catch (_) {}
   }
 
@@ -123,6 +227,9 @@ class AppController extends ChangeNotifier {
   static const Duration _failedFetchCooldown = Duration(minutes: 2);
   final Set<String> _mutedRoomIds = {};
   final Set<String> _pinnedRoomIds = {};
+  final Map<String, bool> _pendingPinOps = {};
+  bool _pinsTagMigrated = false;
+  bool _flushingPinOps = false;
 
   // Derived room caches (invalidated by _invalidateRoomDerivedCaches).
   List<RoomSummary>? _filteredRoomsCache;
@@ -210,12 +317,121 @@ class AppController extends ChangeNotifier {
   static const double defaultSidebarWidth = 304.0;
 
   int get mediaCacheCount => _mediaCache.length;
+  CacheUsage cacheUsage = CacheUsage.empty;
+  bool isLoadingCacheUsage = false;
 
   void clearMediaCache() {
     if (_mediaCache.isEmpty && _failedMediaAt.isEmpty) return;
     _mediaCache.clear();
     _failedMediaAt.clear();
     notifyListeners();
+  }
+
+  Future<CacheUsage> refreshCacheUsage() async {
+    if (session == null) {
+      cacheUsage = CacheUsage.empty;
+      notifyListeners();
+      return cacheUsage;
+    }
+    isLoadingCacheUsage = true;
+    notifyListeners();
+    try {
+      cacheUsage = await matrixService.getCacheUsage();
+      return cacheUsage;
+    } catch (_) {
+      return cacheUsage;
+    } finally {
+      isLoadingCacheUsage = false;
+      notifyListeners();
+    }
+  }
+
+  Future<CacheUsage> updateCachePolicy({
+    required int maxCacheSizeMb,
+    required int expiryDays,
+  }) async {
+    cacheUsage = await matrixService.setCachePolicy(
+      maxCacheSizeMb: maxCacheSizeMb,
+      expiryDays: expiryDays,
+    );
+    notifyListeners();
+    return cacheUsage;
+  }
+
+  Future<CacheUsage> clearDiskCache({
+    bool clearMedia = true,
+    bool clearMessages = false,
+    String? roomId,
+  }) async {
+    if (clearMedia) {
+      _mediaCache.clear();
+      _failedMediaAt.clear();
+      if (roomId == null) {
+        _avatarCache.clear();
+        _failedAvatarAt.clear();
+      }
+    }
+    cacheUsage = await matrixService.clearCache(
+      clearMedia: clearMedia,
+      clearMessages: clearMessages,
+      roomId: roomId,
+    );
+    notifyListeners();
+    return cacheUsage;
+  }
+
+  RoomSummary? roomById(String roomId) => _roomsById[roomId];
+
+  /// Safely deletes an account's isolated SQLite store directory only when it
+  /// resides directly inside [supportDir] AND belongs to [userId] (verified via
+  /// `.owner` marker or exact `matrix_store_<safeUserId>` directory basename).
+  static Future<bool> deleteAccountStoreDirectory(
+    String userId,
+    String storePath, {
+    Directory? supportDir,
+  }) async {
+    if (userId.isEmpty || storePath.isEmpty) return false;
+    try {
+      final base = supportDir ?? await getApplicationSupportDirectory();
+      final target = Directory(storePath);
+      if (!await target.exists()) return false;
+
+      final resolvedBase = base.resolveSymbolicLinksSync();
+      final resolvedTarget = target.resolveSymbolicLinksSync();
+      final sep = Platform.pathSeparator;
+      final expectedParent = resolvedBase.replaceAll(RegExp(r'[/\\]+$'), '');
+      final lastSep = resolvedTarget.lastIndexOf(sep);
+      if (lastSep <= 0) return false;
+      final actualParent =
+          resolvedTarget.substring(0, lastSep).replaceAll(RegExp(r'[/\\]+$'), '');
+      if (actualParent != expectedParent) return false;
+
+      final basename = resolvedTarget.substring(lastSep + 1);
+      final safe = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final expectedName = 'matrix_store_$safe';
+      final ownerFile = File('$resolvedTarget$sep.owner');
+      String? recordedOwner;
+      if (await ownerFile.exists()) {
+        final raw = (await ownerFile.readAsString()).trim();
+        if (raw.isNotEmpty) recordedOwner = raw;
+      }
+
+      if (recordedOwner != null && recordedOwner != userId) return false;
+      if (recordedOwner == null && basename != expectedName) return false;
+
+      await target.delete(recursive: true);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _purgeNativeNotificationAttachments() async {
+    if (kIsWeb || !Platform.isMacOS) return;
+    try {
+      await const MethodChannel('io.github.mirhajian.brisk/native')
+          .invokeMethod<bool>('clearNotificationAttachments');
+    } catch (_) {}
   }
 
   final FocusNode chatSearchFocusNode = FocusNode();
@@ -228,6 +444,7 @@ class AppController extends ChangeNotifier {
     _unreadByFolderCache = null;
     _totalUnreadCache = null;
     _hasAdminRoomCache = null;
+    _roomsVersion++;
   }
 
   void _setAllRooms(List<RoomSummary> rooms) {
@@ -236,8 +453,9 @@ class AppController extends ChangeNotifier {
   }
 
   void _onMessagesMutated() {
+    _timelineDirtyOnNotify = true;
     if (searchQuery.trim().isNotEmpty) {
-      _filteredRoomsCache = null;
+      _invalidateRoomDerivedCaches();
     }
   }
 
@@ -313,8 +531,12 @@ class AppController extends ChangeNotifier {
   StreamSubscription<List<ChatMessage>>? _msgSub;
   StreamSubscription<TypingUpdateEvent>? _typingSub;
   StreamSubscription<PresenceUpdateEvent>? _presenceSub;
+  StreamSubscription<SendQueueEvent>? _sendQueueSub;
   Timer? _typingTimer;
   String? _typingRoomId;
+  DateTime? _lastTypingSentAt;
+  bool _presenceEndpointUnsupported = false;
+  final Map<String, DateTime> _lastPresenceFetchAt = {};
 
   bool get hasAdminRoom {
     _ensureFolderMetricsCache();
@@ -338,6 +560,9 @@ class AppController extends ChangeNotifier {
 
     final q = searchQuery.trim().toLowerCase();
     final filtered = _allRooms.where((r) {
+      if (savedMessagesRoomId != null && r.id == savedMessagesRoomId) {
+        return false;
+      }
       if (q.isNotEmpty) {
         final inRoomMeta = r.displayName.toLowerCase().contains(q) ||
             r.lastMessage.toLowerCase().contains(q) ||
@@ -361,6 +586,15 @@ class AppController extends ChangeNotifier {
       final aPin = isRoomPinned(a);
       final bPin = isRoomPinned(b);
       if (aPin != bPin) return aPin ? -1 : 1;
+      if (aPin && bPin) {
+        final ao = a.pinOrder;
+        final bo = b.pinOrder;
+        if (ao != null && bo != null && ao != bo) {
+          return ao.compareTo(bo);
+        }
+        if (ao != null && bo == null) return -1;
+        if (ao == null && bo != null) return 1;
+      }
       if (a.isInvite != b.isInvite) return a.isInvite ? -1 : 1;
       return (b.lastTimestampMs ?? 0).compareTo(a.lastTimestampMs ?? 0);
     });
@@ -396,6 +630,9 @@ class AppController extends ChangeNotifier {
     _loadingOlderRooms.add(target);
     notifyListeners();
     try {
+      if (matrixService.useSdkTimeline) {
+        await matrixService.paginateSdkTimelineBackwards(target, limit: 120);
+      }
       final msgs = await matrixService.loadMessages(target, limit: nextLimit);
       _messagesByRoom[target] = msgs;
       _onMessagesMutated();
@@ -414,9 +651,14 @@ class AppController extends ChangeNotifier {
     if (id == null) return const [];
     final server = _messagesByRoom[id] ?? const [];
     final optimistic = _optimisticByRoom[id] ?? const [];
-    final combined = optimistic.isEmpty
-        ? server
-        : <ChatMessage>[...server, ...optimistic];
+    final List<ChatMessage> combined;
+    if (optimistic.isEmpty) {
+      combined = server;
+    } else {
+      final serverIds = <String>{for (final m in server) m.id};
+      final deduped = optimistic.where((m) => !serverIds.contains(m.id));
+      combined = <ChatMessage>[...server, ...deduped];
+    }
     final q = inChatSearchQuery.trim().toLowerCase();
     if (q.isEmpty) return combined;
     return combined.where((m) => m.body.toLowerCase().contains(q)).toList();
@@ -441,17 +683,132 @@ class AppController extends ChangeNotifier {
 
   bool isMuted(String roomId) => _mutedRoomIds.contains(roomId);
 
-  bool isRoomPinned(RoomSummary room) => room.isPinned || _pinnedRoomIds.contains(room.id);
+  bool isRoomPinned(RoomSummary room) {
+    final override = _pendingPinOps[room.id];
+    if (override != null) return override;
+    if (!_pinsTagMigrated && _pinnedRoomIds.contains(room.id)) return true;
+    return room.isPinned;
+  }
+
+  static bool _isPermanentPinError(Object error) {
+    final s = error.toString().toLowerCase();
+    return s.contains('m_forbidden') ||
+        s.contains('m_not_found') ||
+        s.contains('room not found') ||
+        s.contains('403') ||
+        s.contains('404');
+  }
+
+  Future<void> _setPendingPinOp(String roomId, bool pinned) async {
+    _pendingPinOps[roomId] = pinned;
+    final userId = session?.userId;
+    if (userId != null) {
+      await accountPrefsStore.savePendingPinOps(userId, _pendingPinOps);
+    }
+  }
+
+  Future<void> _clearPendingPinOp(String roomId) async {
+    if (_pendingPinOps.remove(roomId) == null) return;
+    final userId = session?.userId;
+    if (userId != null) {
+      await accountPrefsStore.savePendingPinOps(userId, _pendingPinOps);
+    }
+  }
+
+  /// One-time copy-not-delete migration of local `pinned_rooms` to Matrix `m.tag`.
+  /// Never deletes `pinned_rooms` or legacy global keys.
+  Future<void> _migrateLocalPinsToServerIfNeeded(List<RoomSummary> rooms) async {
+    final userId = session?.userId;
+    if (userId == null || _pinsTagMigrated) return;
+    if (_pinnedRoomIds.isEmpty) {
+      _pinsTagMigrated = true;
+      await accountPrefsStore.savePinsTagMigrated(userId, true);
+      return;
+    }
+
+    final roomIdsPresent = rooms.map((r) => r.id).toSet();
+    final serverPinned = rooms.where((r) => r.isPinned).map((r) => r.id).toSet();
+    var added = false;
+    for (final localPinId in _pinnedRoomIds) {
+      if (roomIdsPresent.contains(localPinId) && !serverPinned.contains(localPinId)) {
+        _pendingPinOps.putIfAbsent(localPinId, () => true);
+        added = true;
+      }
+    }
+    if (added) {
+      _filteredRoomsCache = null;
+      await accountPrefsStore.savePendingPinOps(userId, _pendingPinOps);
+      _pinsTagMigrated = true;
+      await accountPrefsStore.savePinsTagMigrated(userId, true);
+      notifyListeners();
+      unawaited(_flushPendingPinOps());
+    } else {
+      _pinsTagMigrated = true;
+      await accountPrefsStore.savePinsTagMigrated(userId, true);
+    }
+  }
+
+  Future<void> _flushPendingPinOps() async {
+    if (_flushingPinOps || _pendingPinOps.isEmpty || session == null) return;
+    final activeUid = session!.userId;
+    _flushingPinOps = true;
+    try {
+      final entries = _pendingPinOps.entries.toList();
+      for (final entry in entries) {
+        if (session?.userId != activeUid) break;
+        final roomId = entry.key;
+        final pinned = entry.value;
+        try {
+          await matrixService.setRoomPinned(
+            roomId: roomId,
+            pinned: pinned,
+            order: pinned ? 0.5 : null,
+          );
+          if (session?.userId == activeUid) {
+            await _clearPendingPinOp(roomId);
+          }
+        } catch (e) {
+          if (_isPermanentPinError(e)) {
+            if (session?.userId == activeUid) {
+              await _clearPendingPinOp(roomId);
+              sendError = _friendlyError(e, action: 'update pin');
+              _filteredRoomsCache = null;
+              notifyListeners();
+            }
+          }
+          // Transient/offline errors stay queued in _pendingPinOps for next sync reconnect.
+        }
+      }
+    } finally {
+      _flushingPinOps = false;
+    }
+  }
 
   Future<void> togglePinRoom(String roomId) async {
-    if (_pinnedRoomIds.contains(roomId)) {
-      _pinnedRoomIds.remove(roomId);
-    } else {
-      _pinnedRoomIds.add(roomId);
-    }
+    final room = _roomsById[roomId];
+    final currentlyPinned = room != null
+        ? isRoomPinned(room)
+        : (_pendingPinOps[roomId] ?? false);
+    final nextPinned = !currentlyPinned;
+    await _setPendingPinOp(roomId, nextPinned);
     _filteredRoomsCache = null;
     notifyListeners();
-    unawaited(_savePref((p) => p.setStringList('pinned_rooms', _pinnedRoomIds.toList())));
+    try {
+      await matrixService.setRoomPinned(
+        roomId: roomId,
+        pinned: nextPinned,
+        order: nextPinned ? 0.5 : null,
+      );
+      await _clearPendingPinOp(roomId);
+    } catch (e) {
+      if (_isPermanentPinError(e)) {
+        await _clearPendingPinOp(roomId);
+        sendError = _friendlyError(e, action: 'update pin');
+      }
+      // Transient/offline errors remain persisted in _pendingPinOps until reconnect.
+      _filteredRoomsCache = null;
+      notifyListeners();
+    }
   }
 
   bool isTimelineScrolledUp(String roomId) => _scrolledUpByRoom[roomId] ?? false;
@@ -471,26 +828,240 @@ class AppController extends ChangeNotifier {
       isWindowFocused &&
       !appLockService.isLocked &&
       sidebarSection == AppSidebarSection.chats &&
-      !showingSavedMessages &&
       selectedRoomId == roomId &&
       !isTimelineScrolledUp(roomId);
+
+  void _announceOwnPresence(String state, {String? statusMsg}) {
+    if (session == null || _presenceEndpointUnsupported) return;
+    final effectiveState =
+        presenceStore.lastSeenPrivacy == LastSeenPrivacy.nobody
+            ? 'offline'
+            : state;
+    unawaited(
+      matrixService
+          .setMyPresence(state: effectiveState, statusMsg: statusMsg)
+          .catchError((Object e) {
+        if (_isPresenceUnsupportedError(e)) {
+          _presenceEndpointUnsupported = true;
+          if (serverCapabilities.supportsPresence != false) {
+            serverCapabilities = serverCapabilities.copyWith(
+              supportsPresence: false,
+            );
+            notifyListeners();
+          }
+        }
+      }),
+    );
+  }
+
+  static bool _isPresenceUnsupportedError(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('m_unrecognized') ||
+        s.contains('403') ||
+        s.contains('404') ||
+        s.contains('405') ||
+        s.contains('501');
+  }
+
+  void _stopTyping({String? roomId}) {
+    final target = roomId ?? _typingRoomId;
+    _typingTimer?.cancel();
+    _typingTimer = null;
+    if (target == null) return;
+    if (_typingRoomId == target) {
+      _typingRoomId = null;
+      _lastTypingSentAt = null;
+    }
+    unawaited(
+      matrixService.sendTyping(roomId: target, typing: false).catchError((_) {}),
+    );
+  }
 
   void setWindowFocused(bool focused) {
     if (isWindowFocused == focused) return;
     isWindowFocused = focused;
-    notifyListeners();
-    if (focused) {
+    if (!focused) {
+      _stopTyping();
+      _announceOwnPresence('unavailable');
+    } else {
+      _announceOwnPresence('online');
       markSelectedRoomReadIfVisible();
+    }
+    notifyListeners();
+  }
+
+  Future<void> _cleanupLegacySavedMessagesIfVerified(String roomId) async {
+    if (_legacySavedCleanupDone || roomId.isEmpty) return;
+    _legacySavedCleanupDone = true;
+    await deleteLegacyLocalSavedMessagesFiles();
+  }
+
+  Future<void> refreshSavedMessagesRoomId() async {
+    if (session == null) return;
+    final gen = _accountGen;
+    try {
+      final id = await matrixService.getSavedMessagesRoomId();
+      if (gen != _accountGen || id == null || id.isEmpty) return;
+      if (savedMessagesRoomId != id) {
+        savedMessagesRoomId = id;
+        _filteredRoomsCache = null;
+        notifyListeners();
+      }
+      await _cleanupLegacySavedMessagesIfVerified(id);
+    } catch (_) {}
+  }
+
+  Future<String?> ensureSavedMessagesRoom() async {
+    if (session == null) return null;
+    if (savedMessagesRoomId != null && savedMessagesRoomId!.isNotEmpty) {
+      return savedMessagesRoomId;
+    }
+    if (isEnsuringSavedMessages) return savedMessagesRoomId;
+    final gen = _accountGen;
+    isEnsuringSavedMessages = true;
+    notifyListeners();
+    try {
+      final id = await matrixService.ensureSavedMessagesRoom();
+      if (gen != _accountGen) return null;
+      savedMessagesRoomId = id;
+      _filteredRoomsCache = null;
+      await _cleanupLegacySavedMessagesIfVerified(id);
+      return id;
+    } catch (e) {
+      if (gen == _accountGen) {
+        sendError = _friendlyError(e, action: 'open Saved Messages');
+      }
+      return null;
+    } finally {
+      if (gen == _accountGen) {
+        isEnsuringSavedMessages = false;
+        notifyListeners();
+      }
     }
   }
 
-  void setShowingSavedMessages(bool value) {
-    if (showingSavedMessages == value) return;
-    showingSavedMessages = value;
-    notifyListeners();
-    if (!value) {
-      markSelectedRoomReadIfVisible();
+  Future<bool> openSavedMessages() async {
+    final id = await ensureSavedMessagesRoom();
+    if (id == null || id.isEmpty) return false;
+    await selectRoom(id);
+    return true;
+  }
+
+  Future<void> saveMessageToSavedMessages({
+    required RoomSummary room,
+    required ChatMessage message,
+  }) async {
+    final id = await ensureSavedMessagesRoom();
+    if (id == null || id.isEmpty) return;
+    final senderLabel = message.senderName.isNotEmpty
+        ? message.senderName
+        : message.senderId.split(':').first.replaceFirst('@', '');
+    await matrixService.forwardMessage(
+      targetRoomId: id,
+      body: message.body.isNotEmpty
+          ? message.body
+          : (message.mediaFilename ?? ''),
+      sourceSender: senderLabel,
+      sourceRoom: room.displayName,
+      mediaKind: message.mediaKind,
+      mediaFilename: message.mediaFilename,
+      mediaSourceJson: message.mediaSourceJson,
+    );
+  }
+
+  Future<void> saveMessagesToSavedMessages({
+    required RoomSummary room,
+    required List<ChatMessage> messages,
+  }) async {
+    if (messages.isEmpty) return;
+    for (final m in messages) {
+      await saveMessageToSavedMessages(room: room, message: m);
     }
+  }
+
+  Future<void> refreshSavedMessageTags({String? roomId}) async {
+    final targetId = roomId ?? savedMessagesRoomId;
+    if (session == null || targetId == null || targetId.isEmpty) return;
+    final gen = _accountGen;
+    try {
+      final loaded = await matrixService.loadSavedMessageTags(targetId);
+      if (gen != _accountGen || savedMessagesRoomId != targetId) return;
+      _savedTagsOverrides
+        ..clear()
+        ..addAll(loaded);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<bool> updateSavedMessageTags(
+    String eventId,
+    List<String> tags,
+  ) async {
+    final roomId = savedMessagesRoomId;
+    if (session == null || roomId == null || roomId.isEmpty || eventId.isEmpty) {
+      return false;
+    }
+    final normalized = normalizeSavedTags(tags);
+    final hadPrev = _savedTagsOverrides.containsKey(eventId);
+    final prev = _savedTagsOverrides[eventId];
+    final gen = _accountGen;
+    _savedTagsOverrides[eventId] = List<String>.unmodifiable(normalized);
+    if (activeSavedTagFilter != null &&
+        !savedTagCounts.containsKey(activeSavedTagFilter)) {
+      activeSavedTagFilter = null;
+    }
+    notifyListeners();
+    try {
+      final saved = await matrixService.setSavedMessageTags(
+        roomId: roomId,
+        targetEventId: eventId,
+        tags: normalized,
+      );
+      if (gen != _accountGen || savedMessagesRoomId != roomId) return false;
+      _savedTagsOverrides[eventId] = List<String>.unmodifiable(saved);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      if (gen == _accountGen) {
+        if (hadPrev && prev != null) {
+          _savedTagsOverrides[eventId] = prev;
+        } else {
+          _savedTagsOverrides.remove(eventId);
+        }
+        sendError = _friendlyError(e, action: 'update message tags');
+        notifyListeners();
+      }
+      return false;
+    }
+  }
+
+  void setSavedTagFilter(String? tag) {
+    final normalized = tag == null ? null : normalizeSavedTag(tag);
+    final next = (normalized == null || normalized.isEmpty) ? null : normalized;
+    if (activeSavedTagFilter == next) return;
+    activeSavedTagFilter = next;
+    notifyListeners();
+  }
+
+  void clearSavedTagFilter() {
+    if (activeSavedTagFilter == null) return;
+    activeSavedTagFilter = null;
+    notifyListeners();
+  }
+
+  void requestJumpToEvent(String eventId) {
+    if (eventId.isEmpty) return;
+    // Clear tag filter so the target message is guaranteed to be in the timeline.
+    if (showingSavedMessages && activeSavedTagFilter != null) {
+      activeSavedTagFilter = null;
+    }
+    pendingJumpToEventId = eventId;
+    pendingJumpNonce++;
+    notifyListeners();
+  }
+
+  void consumePendingJumpToEvent() {
+    pendingJumpToEventId = null;
   }
 
   void markSelectedRoomReadIfVisible() {
@@ -558,10 +1129,10 @@ class AppController extends ChangeNotifier {
     _unreadByFolderCache = null;
     _totalUnreadCache = null;
     notifyListeners();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList('muted_rooms', _mutedRoomIds.toList());
-    } catch (_) {}
+    final userId = session?.userId;
+    if (userId != null) {
+      await accountPrefsStore.saveMutedRooms(userId, _mutedRoomIds);
+    }
   }
 
   String draftFor(String roomId) => _draftsByRoom[roomId] ?? '';
@@ -569,20 +1140,29 @@ class AppController extends ChangeNotifier {
   void updateDraft(String roomId, String text) {
     _draftsByRoom[roomId] = text;
     if (text.trim().isNotEmpty) {
-      final alreadyTyping = _typingRoomId == roomId && (_typingTimer?.isActive ?? false);
+      final now = DateTime.now();
+      final shouldKeepAlive = _typingRoomId != roomId ||
+          _lastTypingSentAt == null ||
+          now.difference(_lastTypingSentAt!) >= const Duration(seconds: 4);
       _typingTimer?.cancel();
       _typingRoomId = roomId;
-      if (!alreadyTyping) {
-        unawaited(matrixService.sendTyping(roomId: roomId, typing: true).catchError((_) {}));
+      if (shouldKeepAlive) {
+        _lastTypingSentAt = now;
+        unawaited(
+          matrixService.sendTyping(roomId: roomId, typing: true).catchError((_) {}),
+        );
       }
       _typingTimer = Timer(const Duration(seconds: 4), () {
-        if (_typingRoomId == roomId) _typingRoomId = null;
-        unawaited(matrixService.sendTyping(roomId: roomId, typing: false).catchError((_) {}));
+        if (_typingRoomId == roomId) {
+          _typingRoomId = null;
+          _lastTypingSentAt = null;
+        }
+        unawaited(
+          matrixService.sendTyping(roomId: roomId, typing: false).catchError((_) {}),
+        );
       });
     } else if (_typingRoomId == roomId) {
-      _typingTimer?.cancel();
-      _typingRoomId = null;
-      unawaited(matrixService.sendTyping(roomId: roomId, typing: false).catchError((_) {}));
+      _stopTyping(roomId: roomId);
     }
   }
 
@@ -597,9 +1177,20 @@ class AppController extends ChangeNotifier {
     try {
       accounts = await secureStorage.readAccounts();
       final saved = await secureStorage.readSession();
+      final existingAccountIds = <String>{
+        ...accounts.map((a) => a.userId),
+        if (saved != null) saved.userId,
+      };
+      try {
+        await accountPrefsStore.migrateLegacyIfNeeded(
+          existingAccountIds: existingAccountIds,
+        );
+      } catch (_) {
+        // Leave migration sentinel unset so the next launch retries safely.
+      }
       if (saved == null) {
+        _resetAccountPrefs();
         _backgroundWatcher.stop();
-        unawaited(savedMessagesStore.switchAccount(null));
         unawaited(callHistoryStore.switchAccount(null));
         unawaited(presenceStore.switchAccount(null));
         authPhase = AuthPhase.loggedOut;
@@ -615,7 +1206,7 @@ class AppController extends ChangeNotifier {
       );
       _recordStoreOwner(storePath, saved.userId);
       session = saved;
-      unawaited(savedMessagesStore.switchAccount(saved.userId));
+      await _loadAccountPrefs(saved.userId);
       unawaited(callHistoryStore.switchAccount(saved.userId));
       unawaited(presenceStore.switchAccount(saved.userId));
       authPhase = AuthPhase.loggedIn;
@@ -689,36 +1280,54 @@ class AppController extends ChangeNotifier {
           if (w.name == wpName) wallpaper = w;
         }
       }
-      final muted = prefs.getStringList('muted_rooms');
-      if (muted != null) _mutedRoomIds.addAll(muted);
-      final pinned = prefs.getStringList('pinned_rooms');
-      if (pinned != null) _pinnedRoomIds.addAll(pinned);
-      if (muted != null || pinned != null) _invalidateRoomDerivedCaches();
-      final savedFolders = prefs.getStringList('visible_folders');
-      if (savedFolders != null && savedFolders.isNotEmpty) {
-        visibleFolders
-          ..clear()
-          ..add(ChatFolder.all);
-        for (final name in savedFolders) {
-          for (final f in ChatFolder.values) {
-            if (f.name == name) visibleFolders.add(f);
-          }
-        }
-      }
       final lang = prefs.getString('lang');
       if (lang == 'fa') language = AppLanguage.fa;
       final savedIcon = prefs.getString('app_icon_style');
       if (savedIcon != null && savedIcon.isNotEmpty) {
-        appIconStyle = savedIcon;
+        final migrated = _normalizeAppIconStyle(savedIcon);
+        appIconStyle = migrated;
+        if (migrated != savedIcon) {
+          unawaited(_savePref((p) => p.setString('app_icon_style', migrated)));
+        }
         unawaited(
           _nativeAppChannel
-              .invokeMethod<bool>('setAppIcon', {'style': savedIcon})
+              .invokeMethod<bool>('setAppIcon', {'style': migrated})
               .catchError((_) => false),
         );
       }
     } catch (_) {
       // Tests without platform channel ignore preferences safely.
     }
+  }
+
+  void _applyAccountPrefs(AccountPrefs prefs) {
+    _mutedRoomIds
+      ..clear()
+      ..addAll(prefs.mutedRoomIds);
+    _pinnedRoomIds
+      ..clear()
+      ..addAll(prefs.pinnedRoomIds);
+    _pendingPinOps
+      ..clear()
+      ..addAll(prefs.pendingPinOps);
+    _pinsTagMigrated = prefs.pinsTagMigrated;
+    visibleFolders
+      ..clear()
+      ..add(ChatFolder.all)
+      ..addAll(prefs.visibleFolders);
+    if (!visibleFolders.contains(activeFolder)) {
+      activeFolder = ChatFolder.all;
+    }
+    _invalidateRoomDerivedCaches();
+  }
+
+  void _resetAccountPrefs() {
+    _applyAccountPrefs(AccountPrefs.defaults());
+  }
+
+  Future<void> _loadAccountPrefs(String userId) async {
+    final prefs = await accountPrefsStore.loadForAccount(userId);
+    _applyAccountPrefs(prefs);
   }
 
   Future<void> _savePref(Future<void> Function(SharedPreferences p) fn) async {
@@ -751,13 +1360,16 @@ class AppController extends ChangeNotifier {
         storePassphrase: passphrase,
       );
       _recordStoreOwner(storePath, info.userId);
+      _saveCurrentAccountCache();
+      ++_accountGen;
+      serverCapabilities = ServerCapabilities.unknown;
+      _presenceEndpointUnsupported = false;
       await secureStorage.saveAccount(info);
       accounts = await secureStorage.readAccounts();
       session = info;
-      _invalidateRoomDerivedCaches();
+      await _loadAccountPrefs(info.userId);
       isAddingAccount = false;
       _clearRoomState();
-      unawaited(savedMessagesStore.switchAccount(info.userId));
       unawaited(callHistoryStore.switchAccount(info.userId));
       unawaited(presenceStore.switchAccount(info.userId));
       authPhase = AuthPhase.loggedIn;
@@ -795,13 +1407,16 @@ class AppController extends ChangeNotifier {
         storePassphrase: passphrase,
       );
       _recordStoreOwner(storePath, info.userId);
+      _saveCurrentAccountCache();
+      ++_accountGen;
+      serverCapabilities = ServerCapabilities.unknown;
+      _presenceEndpointUnsupported = false;
       await secureStorage.saveAccount(info);
       accounts = await secureStorage.readAccounts();
       session = info;
-      _invalidateRoomDerivedCaches();
+      await _loadAccountPrefs(info.userId);
       isAddingAccount = false;
       _clearRoomState();
-      unawaited(savedMessagesStore.switchAccount(info.userId));
       unawaited(callHistoryStore.switchAccount(info.userId));
       unawaited(presenceStore.switchAccount(info.userId));
       authPhase = AuthPhase.loggedIn;
@@ -820,7 +1435,10 @@ class AppController extends ChangeNotifier {
     _setAllRooms(rooms);
     sendError = null;
     unawaited(refreshEncryptionStatus());
+    unawaited(refreshServerCapabilities());
     unawaited(refreshMyProfile());
+    unawaited(refreshSavedMessagesRoomId());
+    _announceOwnPresence('online');
     final selectedStillExists =
         selectedRoomId != null && rooms.any((r) => r.id == selectedRoomId);
     if (!selectedStillExists) {
@@ -901,7 +1519,7 @@ class AppController extends ChangeNotifier {
     return false;
   }
 
-  Future<Uint8List?> getAvatarBytes(String mxcUrl) {
+  Future<Uint8List?> getAvatarBytes(String mxcUrl, {String? roomId}) {
     if (mxcUrl.isEmpty) return Future.value(null);
     final cached = _avatarCache[mxcUrl];
     if (cached != null) {
@@ -920,7 +1538,10 @@ class AppController extends ChangeNotifier {
     late final Future<Uint8List?> future;
     future = () async {
       try {
-        final bytes = await matrixService.downloadAvatarBytes(mxcUrl);
+        final bytes = await matrixService.downloadAvatarBytes(
+          mxcUrl,
+          roomId: roomId,
+        );
         if (gen != _accountGen) return null;
         if (bytes == null || bytes.isEmpty) {
           _putBoundedCache(_failedAvatarAt, mxcUrl, DateTime.now(), _maxFailedCacheEntries);
@@ -963,9 +1584,45 @@ class AppController extends ChangeNotifier {
       visibleFolders.add(folder);
     }
     notifyListeners();
-    unawaited(
-      _savePref((p) => p.setStringList('visible_folders', visibleFolders.map((f) => f.name).toList())),
-    );
+    final userId = session?.userId;
+    if (userId != null) {
+      unawaited(accountPrefsStore.saveVisibleFolders(userId, visibleFolders));
+    }
+  }
+
+  Future<void> refreshServerCapabilities({bool force = false}) async {
+    final active = session;
+    if (active == null) return;
+    if (serverCapabilities.isProbing) return;
+    if (!force && serverCapabilities.probedAt != null) {
+      final age = DateTime.now().difference(serverCapabilities.probedAt!);
+      if (age < const Duration(minutes: 5)) return;
+    }
+    final gen = _accountGen;
+    final expectedUserId = active.userId;
+    serverCapabilities = serverCapabilities.copyWith(isProbing: true);
+    notifyListeners();
+    try {
+      final probed = await serverCapabilitiesService.probe(
+        session: active,
+        matrixService: matrixService,
+      );
+      if (gen != _accountGen || session?.userId != expectedUserId) return;
+      final resolved = _presenceEndpointUnsupported && probed.supportsPresence == null
+          ? probed.copyWith(supportsPresence: false)
+          : probed;
+      if (resolved.supportsPresence == false) {
+        _presenceEndpointUnsupported = true;
+      } else if (resolved.supportsPresence == true) {
+        _presenceEndpointUnsupported = false;
+      }
+      serverCapabilities = resolved;
+      notifyListeners();
+    } catch (_) {
+      if (gen != _accountGen || session?.userId != expectedUserId) return;
+      serverCapabilities = serverCapabilities.copyWith(isProbing: false);
+      notifyListeners();
+    }
   }
 
   Future<void> refreshEncryptionStatus() async {
@@ -977,7 +1634,8 @@ class AppController extends ChangeNotifier {
           prev.deviceId != next.deviceId ||
           prev.recoveryState != next.recoveryState ||
           prev.backupState != next.backupState ||
-          prev.isCrossSigningReady != next.isCrossSigningReady;
+          prev.isCrossSigningReady != next.isCrossSigningReady ||
+          prev.backupExistsOnServer != next.backupExistsOnServer;
       encryptionStatus = next;
       if (changed) notifyListeners();
     } catch (_) {}
@@ -986,12 +1644,23 @@ class AppController extends ChangeNotifier {
   Future<String> enableKeyBackup({String? passphrase}) async {
     final recoveryKey = await matrixService.enableKeyBackup(passphrase: passphrase);
     unawaited(refreshEncryptionStatus());
+    unawaited(refreshServerCapabilities());
     return recoveryKey;
+  }
+
+  /// Rotates the account's recovery key using matrix-sdk's `Recovery::reset_key()`.
+  /// Never stores or logs the returned key.
+  Future<String> resetRecoveryKey() async {
+    final newKey = await matrixService.resetRecoveryKey();
+    unawaited(refreshEncryptionStatus());
+    unawaited(refreshServerCapabilities());
+    return newKey;
   }
 
   Future<bool> restoreKeyBackup(String recoveryKey) async {
     final ok = await matrixService.restoreKeyBackup(recoveryKey);
     unawaited(refreshEncryptionStatus());
+    unawaited(refreshServerCapabilities());
     if (ok) {
       await _refreshSelectedRoomMessages();
     }
@@ -1014,6 +1683,7 @@ class AppController extends ChangeNotifier {
       passphrase: passphrase,
     );
     unawaited(refreshEncryptionStatus());
+    unawaited(refreshServerCapabilities());
     if (count > 0) {
       await _refreshSelectedRoomMessages();
     }
@@ -1050,6 +1720,10 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> selectRoom(String roomId) async {
+    final prevRoom = selectedRoomId;
+    if (prevRoom != null && prevRoom != roomId) {
+      _stopTyping(roomId: prevRoom);
+    }
     final gen = ++_selectRoomGen;
     selectedRoomId = roomId;
     replyingTo = null;
@@ -1060,6 +1734,25 @@ class AppController extends ChangeNotifier {
     }
     notifyListeners();
 
+    final summary = _roomsById[roomId];
+    if (summary != null && summary.isDirect) {
+      final peerId = directPeerUserId(summary);
+      if (peerId != null && !_presenceEndpointUnsupported) {
+        final lastFetch = _lastPresenceFetchAt[peerId];
+        if (lastFetch == null ||
+            DateTime.now().difference(lastFetch) >= const Duration(seconds: 30)) {
+          _lastPresenceFetchAt[peerId] = DateTime.now();
+          unawaited(refreshUserPresence(peerId));
+        }
+      }
+    }
+
+    unawaited(_refreshPendingSendsForRoom(roomId, gen));
+    if (isSavedMessagesRoom(roomId)) {
+      unawaited(refreshSavedMessageTags(roomId: roomId));
+    } else if (activeSavedTagFilter != null) {
+      activeSavedTagFilter = null;
+    }
     await _msgSub?.cancel();
     if (gen != _selectRoomGen || selectedRoomId != roomId) return;
 
@@ -1089,6 +1782,11 @@ class AppController extends ChangeNotifier {
       _markLatestReadIfVisible(roomId, msgs);
       if (hasInitialRoomSnapshot && !isSwitchingAccount && session != null) {
         final room = _roomsById[roomId];
+        for (final msg in msgs) {
+          if (!msg.isOwn && !msg.id.startsWith('local-') && !prevIds.contains(msg.id)) {
+            presenceStore.clearTypingUser(roomId, msg.senderId);
+          }
+        }
         if (room != null && !isMuted(roomId) && notificationsEnabled) {
           for (final msg in msgs) {
             if (msg.isOwn ||
@@ -1203,8 +1901,7 @@ class AppController extends ChangeNotifier {
     editingMessage = null;
     replyingTo = null;
     _draftsByRoom[room.id] = '';
-    _typingTimer?.cancel();
-    _typingRoomId = null;
+    _stopTyping(roomId: room.id);
 
     // Keep optimistic local message separate so background sync never wipes it while sending.
     final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
@@ -1228,58 +1925,68 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      String txnId;
       if (editing != null) {
-        await matrixService.editMessage(
+        txnId = await matrixService.editMessage(
           roomId: room.id,
           eventId: editing.id,
           newBody: outgoingBody,
         );
       } else if (replying != null) {
-        await matrixService.sendReplyMessage(
+        txnId = await matrixService.sendReplyMessage(
           roomId: room.id,
           replyToEventId: replying.id,
           body: outgoingBody,
         );
       } else {
-        await matrixService.sendTextMessage(roomId: room.id, body: outgoingBody);
+        txnId = await matrixService.sendTextMessage(roomId: room.id, body: outgoingBody);
       }
-      // Remove optimistic placeholder after server send (and refresh) completes.
       if (editing == null) {
-        final current = List<ChatMessage>.from(_optimisticByRoom[room.id] ?? const []);
-        current.removeWhere((m) => m.id == localId);
-        if (current.isEmpty) {
-          _optimisticByRoom.remove(room.id);
-        } else {
-          _optimisticByRoom[room.id] = current;
-        }
-        notifyListeners();
-      }
-    } catch (e) {
-      if (editing == null) {
+        // Re-key optimistic bubble to the SDK TransactionId and track it in
+        // SDK-backed SendQueue state (single send path; cleared on sent_event).
         final current = List<ChatMessage>.from(_optimisticByRoom[room.id] ?? const []);
         final idx = current.indexWhere((m) => m.id == localId);
         if (idx != -1) {
           final old = current[idx];
           current[idx] = ChatMessage(
-            id: old.id,
+            id: txnId.isNotEmpty ? txnId : old.id,
             roomId: old.roomId,
             senderId: old.senderId,
             senderName: old.senderName,
             body: old.body,
             timestampMs: old.timestampMs,
             isOwn: true,
-            deliveryStatus: DeliveryStatus.failed,
+            deliveryStatus: DeliveryStatus.sending,
             replyToEventId: old.replyToEventId,
           );
           _optimisticByRoom[room.id] = current;
         }
-        _pendingQueue.add(
+        if (txnId.isNotEmpty) {
+          _upsertPendingOutgoing(
+            PendingOutgoing(
+              localId: txnId,
+              roomId: room.id,
+              body: outgoingBody,
+              replyToEventId: replying?.id,
+              status: PendingSendStatus.sending,
+              error: '',
+            ),
+          );
+        }
+        notifyListeners();
+      }
+    } catch (e) {
+      if (editing == null) {
+        final errText = _friendlyError(e);
+        _setOptimisticStatus(room.id, localId, DeliveryStatus.failed);
+        _upsertPendingOutgoing(
           PendingOutgoing(
-            localId: DateTime.now().microsecondsSinceEpoch.toString(),
+            localId: localId,
             roomId: room.id,
             body: outgoingBody,
             replyToEventId: replying?.id,
-            error: _friendlyError(e),
+            status: PendingSendStatus.failedPermanent,
+            error: errText,
           ),
         );
       }
@@ -1391,35 +2098,164 @@ class AppController extends ChangeNotifier {
     return fa ? 'انجام عملیات ناموفق بود. دوباره تلاش کنید.' : 'Could not $action. Please try again.';
   }
 
+  void _upsertPendingOutgoing(PendingOutgoing item) {
+    final idx = _pendingQueue.indexWhere(
+      (p) => p.roomId == item.roomId && p.localId == item.localId,
+    );
+    if (idx != -1) {
+      _pendingQueue[idx] = item;
+    } else {
+      _pendingQueue.add(item);
+    }
+  }
+
+  Future<void> _refreshPendingSendsForRoom(String roomId, int gen) async {
+    try {
+      final items = await matrixService.listPendingSends(roomId);
+      if (gen != _selectRoomGen || selectedRoomId != roomId) return;
+      _pendingQueue.removeWhere((p) => p.roomId == roomId);
+      _pendingQueue.addAll(items);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void _setOptimisticStatus(String roomId, String id, DeliveryStatus status) {
+    final optList = _optimisticByRoom[roomId];
+    if (optList == null) return;
+    final optIdx = optList.indexWhere((m) => m.id == id);
+    if (optIdx == -1) return;
+    final old = optList[optIdx];
+    final updated = List<ChatMessage>.from(optList);
+    updated[optIdx] = ChatMessage(
+      id: old.id,
+      roomId: old.roomId,
+      senderId: old.senderId,
+      senderName: old.senderName,
+      body: old.body,
+      timestampMs: old.timestampMs,
+      isOwn: true,
+      deliveryStatus: status,
+      replyToEventId: old.replyToEventId,
+      mediaKind: old.mediaKind,
+      mediaFilename: old.mediaFilename,
+      mediaSourceJson: old.mediaSourceJson,
+      reactions: old.reactions,
+      forwardedFromSender: old.forwardedFromSender,
+      forwardedFromRoom: old.forwardedFromRoom,
+    );
+    _optimisticByRoom[roomId] = updated;
+  }
+
+  void _rebindOptimisticId(String roomId, String oldId, String newId) {
+    if (newId.isEmpty || newId == oldId) return;
+    final optList = _optimisticByRoom[roomId];
+    if (optList == null) return;
+    final optIdx = optList.indexWhere((m) => m.id == oldId);
+    if (optIdx == -1) return;
+    final old = optList[optIdx];
+    final updated = List<ChatMessage>.from(optList);
+    updated[optIdx] = ChatMessage(
+      id: newId,
+      roomId: old.roomId,
+      senderId: old.senderId,
+      senderName: old.senderName,
+      body: old.body,
+      timestampMs: old.timestampMs,
+      isOwn: true,
+      deliveryStatus: DeliveryStatus.sending,
+      replyToEventId: old.replyToEventId,
+      mediaKind: old.mediaKind,
+      mediaFilename: old.mediaFilename,
+      mediaSourceJson: old.mediaSourceJson,
+      reactions: old.reactions,
+      forwardedFromSender: old.forwardedFromSender,
+      forwardedFromRoom: old.forwardedFromRoom,
+    );
+    _optimisticByRoom[roomId] = updated;
+  }
+
   Future<void> retryPending(PendingOutgoing item) async {
-    _pendingQueue.removeWhere((p) => p.localId == item.localId);
+    final idx = _pendingQueue.indexWhere(
+      (p) => p.roomId == item.roomId && p.localId == item.localId,
+    );
+    if (idx != -1) {
+      _pendingQueue[idx] = _pendingQueue[idx].copyWith(
+        status: PendingSendStatus.sending,
+        error: '',
+      );
+    }
+    _setOptimisticStatus(item.roomId, item.localId, DeliveryStatus.sending);
     notifyListeners();
     try {
-      if (item.replyToEventId != null) {
-        await matrixService.sendReplyMessage(
-          roomId: item.roomId,
-          replyToEventId: item.replyToEventId!,
-          body: item.body,
-        );
+      // Synchronous pre-queue failures (synthetic local-* IDs) never received
+      // an SDK TransactionId, so re-submit once to enqueue them properly.
+      // Real SDK TransactionIds strictly use retryPendingSend (single send path).
+      if (item.localId.startsWith('local-')) {
+        final String txnId;
+        if (item.replyToEventId != null && item.replyToEventId!.isNotEmpty) {
+          txnId = await matrixService.sendReplyMessage(
+            roomId: item.roomId,
+            replyToEventId: item.replyToEventId!,
+            body: item.body,
+          );
+        } else {
+          txnId = await matrixService.sendTextMessage(
+            roomId: item.roomId,
+            body: item.body,
+          );
+        }
+        if (txnId.isNotEmpty) {
+          _rebindOptimisticId(item.roomId, item.localId, txnId);
+          final pIdx = _pendingQueue.indexWhere(
+            (p) => p.roomId == item.roomId && p.localId == item.localId,
+          );
+          if (pIdx != -1) {
+            _pendingQueue[pIdx] = PendingOutgoing(
+              localId: txnId,
+              roomId: item.roomId,
+              body: item.body,
+              replyToEventId: item.replyToEventId,
+              status: PendingSendStatus.sending,
+              error: '',
+            );
+          }
+          notifyListeners();
+        }
       } else {
-        await matrixService.sendTextMessage(roomId: item.roomId, body: item.body);
+        await matrixService.retryPendingSend(
+          roomId: item.roomId,
+          transactionId: item.localId,
+        );
       }
     } catch (e) {
-      _pendingQueue.add(
-        PendingOutgoing(
-          localId: item.localId,
-          roomId: item.roomId,
-          body: item.body,
-          replyToEventId: item.replyToEventId,
-          error: e.toString(),
-        ),
+      final errIdx = _pendingQueue.indexWhere(
+        (p) => p.roomId == item.roomId && p.localId == item.localId,
       );
+      if (errIdx != -1) {
+        _pendingQueue[errIdx] = _pendingQueue[errIdx].copyWith(
+          status: PendingSendStatus.failedPermanent,
+          error: _friendlyError(e),
+        );
+      }
+      _setOptimisticStatus(item.roomId, item.localId, DeliveryStatus.failed);
       notifyListeners();
     }
   }
 
   void dismissPending(String localId) {
+    final idx = _pendingQueue.indexWhere((p) => p.localId == localId);
+    final roomId = idx != -1 ? _pendingQueue[idx].roomId : selectedRoomId;
     _pendingQueue.removeWhere((p) => p.localId == localId);
+    if (roomId != null) {
+      _removeOptimisticMessage(roomId, localId);
+      if (!localId.startsWith('local-')) {
+        unawaited(
+          matrixService
+              .cancelPendingSend(roomId: roomId, transactionId: localId)
+              .catchError((_) => false),
+        );
+      }
+    }
     notifyListeners();
   }
 
@@ -1742,7 +2578,11 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<Uint8List?> getMediaBytes(String mediaSourceJson) {
+  Future<Uint8List?> getMediaBytes(
+    String mediaSourceJson, {
+    String? roomId,
+    String? mediaKind,
+  }) {
     if (mediaSourceJson.isEmpty) return Future.value(null);
     final cached = _mediaCache[mediaSourceJson];
     if (cached != null) {
@@ -1757,11 +2597,30 @@ class AppController extends ChangeNotifier {
       return Future.value(null);
     }
 
+    String? resolvedRoomId = roomId ?? selectedRoomId;
+    String? resolvedKind = mediaKind;
+    if (resolvedKind == null) {
+      for (final entry in _messagesByRoom.entries) {
+        for (final m in entry.value) {
+          if (m.mediaSourceJson == mediaSourceJson) {
+            resolvedRoomId ??= entry.key;
+            resolvedKind = m.mediaKind;
+            break;
+          }
+        }
+        if (resolvedKind != null) break;
+      }
+    }
+
     final gen = _accountGen;
     late final Future<Uint8List?> future;
     future = () async {
       try {
-        final bytes = await matrixService.downloadMediaBytes(mediaSourceJson);
+        final bytes = await matrixService.downloadMediaBytes(
+          mediaSourceJson,
+          roomId: resolvedRoomId,
+          mediaKind: resolvedKind,
+        );
         if (gen != _accountGen) return null;
         if (bytes.isEmpty) {
           _putBoundedCache(_failedMediaAt, mediaSourceJson, DateTime.now(), _maxFailedCacheEntries);
@@ -1884,6 +2743,7 @@ class AppController extends ChangeNotifier {
       selectedRoomId: selectedRoomId,
       myProfile: myProfile,
       encryptionStatus: encryptionStatus,
+      serverCapabilities: serverCapabilities,
     );
   }
 
@@ -1911,6 +2771,7 @@ class AppController extends ChangeNotifier {
       selectedRoomId = null;
       myProfile = null;
       encryptionStatus = null;
+      serverCapabilities = ServerCapabilities.unknown;
       return false;
     }
 
@@ -1931,6 +2792,7 @@ class AppController extends ChangeNotifier {
     selectedRoomId = snap.selectedRoomId;
     myProfile = snap.myProfile;
     encryptionStatus = snap.encryptionStatus;
+    serverCapabilities = snap.serverCapabilities;
     return true;
   }
 
@@ -1941,6 +2803,13 @@ class AppController extends ChangeNotifier {
       if (a.userId == userId) target = a;
     }
     if (target == null) return;
+
+    final previousSession = session;
+    final previousAuthPhase = authPhase;
+
+    // Stop outgoing typing and mark old account unavailable BEFORE switching client.
+    _stopTyping();
+    _announceOwnPresence('unavailable');
 
     final gen = ++_accountGen;
     isSwitchingAccount = true;
@@ -1954,6 +2823,9 @@ class AppController extends ChangeNotifier {
     _notifiedEventIds.clear();
     _recentRoomStreamNotifs.clear();
     _recentMsgStreamNotifs.clear();
+    _lastSeenBotTsByRoom.clear();
+    _presenceEndpointUnsupported = false;
+    _lastPresenceFetchAt.clear();
     _avatarCache.clear();
     _inFlightAvatars.clear();
     _failedAvatarAt.clear();
@@ -1962,13 +2834,18 @@ class AppController extends ChangeNotifier {
     _failedMediaAt.clear();
     userSearchResults = const [];
     isSearchingUsers = false;
+    _pendingQueue.clear();
     session = target;
-    _invalidateRoomDerivedCaches();
+    final nextPrefs = await accountPrefsStore.loadForAccount(target.userId);
+    if (gen != _accountGen) return;
+    _applyAccountPrefs(nextPrefs);
     authPhase = hasCache ? AuthPhase.loggedIn : AuthPhase.checking;
-    // Isolate Saved Messages, Call History & Presence spaces immediately before any UI frame.
-    unawaited(savedMessagesStore.switchAccount(target.userId));
-    unawaited(callHistoryStore.switchAccount(target.userId));
-    unawaited(presenceStore.switchAccount(target.userId));
+    // Await all per-account store switches atomically before unlocking UI.
+    await Future.wait([
+      callHistoryStore.switchAccount(target.userId),
+      presenceStore.switchAccount(target.userId),
+    ]);
+    if (gen != _accountGen) return;
     notifyListeners();
 
     try {
@@ -1987,15 +2864,50 @@ class AppController extends ChangeNotifier {
       _recordStoreOwner(storePath, target.userId);
       await secureStorage.setActiveAccount(userId);
       if (gen != _accountGen) return;
-      isSwitchingAccount = false;
       authPhase = AuthPhase.loggedIn;
-      notifyListeners();
+      sidebarSection = AppSidebarSection.chats;
       await _afterLogin();
-    } catch (e) {
       if (gen != _accountGen) return;
       isSwitchingAccount = false;
-      authError = e.toString();
-      authPhase = AuthPhase.loggedOut;
+    } catch (e) {
+      if (gen != _accountGen) return;
+      final switchErr = _friendlyError(e, action: 'switch account');
+      if (previousSession != null) {
+        // Roll back cleanly to previous account instead of dropping to loggedOut.
+        session = previousSession;
+        _restoreAccountCache(previousSession.userId);
+        sendError = switchErr;
+        final prevPrefs =
+            await accountPrefsStore.loadForAccount(previousSession.userId);
+        if (gen != _accountGen) return;
+        _applyAccountPrefs(prevPrefs);
+        await Future.wait([
+          callHistoryStore.switchAccount(previousSession.userId),
+          presenceStore.switchAccount(previousSession.userId),
+        ]);
+        if (gen != _accountGen) return;
+        authPhase = previousAuthPhase == AuthPhase.loggedOut
+            ? AuthPhase.loggedIn
+            : previousAuthPhase;
+        try {
+          final prevPath = await _resolveStorePath(userHint: previousSession.userId);
+          final prevPass = await _resolvePassphrase();
+          await matrixService.restoreSession(
+            session: previousSession,
+            storePath: prevPath,
+            storePassphrase: prevPass,
+          );
+          if (gen == _accountGen) {
+            await matrixService.startSync();
+          }
+        } catch (_) {
+          // Best-effort restore of previous backend client; cached UI stays intact.
+        }
+      } else {
+        authError = e.toString();
+        authPhase = AuthPhase.loggedOut;
+      }
+      isSwitchingAccount = false;
       notifyListeners();
     } finally {
       if (gen == _accountGen) {
@@ -2006,12 +2918,47 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<int> countPendingUnsentSends() async {
+    try {
+      final fromSdk = await matrixService.countPendingSends();
+      if (fromSdk > 0) return fromSdk;
+    } catch (_) {}
+    return _pendingQueue.length;
+  }
+
+  static String formatUnsentLogoutWarning(int count, {required bool isRtl}) {
+    if (count <= 0) return '';
+    return isRtl
+        ? 'شما $count پیام ارسال‌نشده در صف دارید. با خروج از حساب، این پیام‌ها حذف می‌شوند و قابل بازیابی نیستند.'
+        : 'You have $count unsent message${count == 1 ? '' : 's'} queued. Signing out will permanently discard ${count == 1 ? 'it' : 'them'}.';
+  }
+
   Future<void> removeAccount(String userId) async {
     final wasActive = session?.userId == userId;
+    _accountCaches.remove(userId);
     await secureStorage.removeAccount(userId);
+    await accountPrefsStore.removeAccount(userId);
     accounts = await secureStorage.readAccounts();
+    if (!wasActive) {
+      try {
+        await matrixService.closeAccountClient(userId);
+      } catch (_) {}
+      if (_storePathResolver == null) {
+        final path = await _resolveStorePath(userHint: userId);
+        await deleteAccountStoreDirectory(userId, path);
+      }
+      await _purgeNativeNotificationAttachments();
+    }
     if (wasActive) {
       if (accounts.isNotEmpty) {
+        try {
+          await matrixService.closeAccountClient(userId);
+        } catch (_) {}
+        if (_storePathResolver == null) {
+          final path = await _resolveStorePath(userHint: userId);
+          await deleteAccountStoreDirectory(userId, path);
+        }
+        await _purgeNativeNotificationAttachments();
         session = null;
         await switchAccount(accounts.first.userId);
       } else {
@@ -2052,14 +2999,19 @@ class AppController extends ChangeNotifier {
     myProfile = null;
     _pendingQueue.clear();
     selectedRoomId = null;
-    showingSavedMessages = false;
+    savedMessagesRoomId = null;
+    isEnsuringSavedMessages = false;
+    _legacySavedCleanupDone = false;
+    _savedTagsOverrides.clear();
+    activeSavedTagFilter = null;
+    pendingJumpToEventId = null;
     replyingTo = null;
     editingMessage = null;
   }
 
   Future<void> logout() async {
-    _typingTimer?.cancel();
-    _typingRoomId = null;
+    _stopTyping();
+    _announceOwnPresence('offline');
     _backgroundWatcher.stop();
     await _msgSub?.cancel();
     _msgSub = null;
@@ -2068,18 +3020,33 @@ class AppController extends ChangeNotifier {
     final oldUserId = session?.userId;
     await secureStorage.clearSession();
     accounts = await secureStorage.readAccounts();
+    if (oldUserId != null && !accounts.any((a) => a.userId == oldUserId)) {
+      await accountPrefsStore.removeAccount(oldUserId);
+      if (_storePathResolver == null) {
+        final path = await _resolveStorePath(userHint: oldUserId);
+        await deleteAccountStoreDirectory(oldUserId, path);
+      }
+    }
+    await _purgeNativeNotificationAttachments();
+    cacheUsage = CacheUsage.empty;
     _clearRoomState();
+    _lastSeenBotTsByRoom.clear();
+    _presenceEndpointUnsupported = false;
+    _lastPresenceFetchAt.clear();
     session = null;
     _invalidateRoomDerivedCaches();
     encryptionStatus = null;
+    serverCapabilities = ServerCapabilities.unknown;
     syncState = SyncConnectionState.disconnected;
     if (oldUserId != null && accounts.isNotEmpty) {
       await switchAccount(accounts.first.userId);
       return;
     }
-    unawaited(savedMessagesStore.switchAccount(null));
-    unawaited(callHistoryStore.switchAccount(null));
-    unawaited(presenceStore.switchAccount(null));
+    _resetAccountPrefs();
+    await Future.wait([
+      callHistoryStore.switchAccount(null),
+      presenceStore.switchAccount(null),
+    ]);
     authPhase = AuthPhase.loggedOut;
     notifyListeners();
   }
@@ -2165,6 +3132,7 @@ class AppController extends ChangeNotifier {
   }
 
   void deselectRoom() {
+    _stopTyping();
     selectedRoomId = null;
     notifyListeners();
   }
@@ -2287,8 +3255,11 @@ class AppController extends ChangeNotifier {
           x.unreadCount != y.unreadCount ||
           x.isDirect != y.isDirect ||
           x.isEncrypted != y.isEncrypted ||
+          x.encryptionState != y.encryptionState ||
+          x.directPeerUserId != y.directPeerUserId ||
           x.isAdminRoom != y.isAdminRoom ||
           x.isPinned != y.isPinned ||
+          x.pinOrder != y.pinOrder ||
           x.isInvite != y.isInvite ||
           x.memberCount != y.memberCount ||
           x.lastTimestampMs != y.lastTimestampMs ||
@@ -2379,8 +3350,9 @@ class AppController extends ChangeNotifier {
   }) {
     if (prev == null) return true;
     if (prev.state != nextState) return true;
-    if (nextStatusMsg != null && prev.statusText != nextStatusMsg) return true;
-    if (nextState != OnlineState.online && nextLastActiveAt != null) {
+    final normalizedNextStatus = nextStatusMsg?.trim() ?? '';
+    if (prev.statusText != normalizedNextStatus) return true;
+    if (nextLastActiveAt != null) {
       if (prev.lastActiveAt == null) return true;
       if (prev.lastActiveAt!.difference(nextLastActiveAt).inSeconds.abs() >= 30) {
         return true;
@@ -2393,6 +3365,9 @@ class AppController extends ChangeNotifier {
     _syncSub?.cancel();
     _syncSub = matrixService.syncStateStream.listen((state) {
       final nextUpdating = state == SyncConnectionState.syncing ? false : isUpdating;
+      if (state == SyncConnectionState.syncing && _pendingPinOps.isNotEmpty) {
+        unawaited(_flushPendingPinOps());
+      }
       if (syncState == state && isUpdating == nextUpdating) return;
       syncState = state;
       isUpdating = nextUpdating;
@@ -2402,6 +3377,9 @@ class AppController extends ChangeNotifier {
     _roomsSub?.cancel();
     _roomsSub = matrixService.roomsStream.listen((rooms) {
       if (isSwitchingAccount) return;
+      if (!_pinsTagMigrated && rooms.isNotEmpty) {
+        unawaited(_migrateLocalPinsToServerIfNeeded(rooms));
+      }
       final isFirstBatch = _lastUnreadByRoom.isEmpty;
       for (final r in rooms) {
         final prevUnread = _lastUnreadByRoom[r.id] ?? 0;
@@ -2453,7 +3431,10 @@ class AppController extends ChangeNotifier {
       final changed = !_stringListsEqual(prev, next);
       // Always refresh PresenceStore so its auto-expiry timer stays current.
       presenceStore.setTypingUsers(event.roomId, event.userIds);
-      if (changed) notifyListeners();
+      if (changed) {
+        typingNotifier.emit();
+        _notifyTypingOnly();
+      }
     });
 
     _presenceSub?.cancel();
@@ -2480,10 +3461,119 @@ class AppController extends ChangeNotifier {
         userId: event.userId,
         state: state,
         lastActiveAt: lastActiveAt,
-        statusText: event.statusMsg,
+        statusText: event.statusMsg?.trim() ?? '',
+        clearStatusText: event.statusMsg == null || event.statusMsg!.trim().isEmpty,
       );
       notifyListeners();
     });
+
+    _sendQueueSub?.cancel();
+    _sendQueueSub = matrixService.sendQueueStream.listen(_handleSendQueueEvent);
+  }
+
+  void _handleSendQueueEvent(SendQueueEvent event) {
+    if (isSwitchingAccount) return;
+    switch (event.kind) {
+      case 'new_local_event':
+        _upsertPendingOutgoing(
+          PendingOutgoing(
+            localId: event.transactionId,
+            roomId: event.roomId,
+            body: event.body ?? '',
+            replyToEventId: event.replyToEventId,
+            status: event.status ?? PendingSendStatus.sending,
+            error: event.error ?? '',
+            isMedia: event.isMedia,
+          ),
+        );
+        notifyListeners();
+      case 'sent_event':
+        _pendingQueue.removeWhere(
+          (p) => p.roomId == event.roomId && p.localId == event.transactionId,
+        );
+        _removeOptimisticMessage(event.roomId, event.transactionId);
+        _uploadProgressByLocalId.remove(event.transactionId);
+        isUploading = _uploadProgressByLocalId.isNotEmpty;
+        notifyListeners();
+      case 'cancelled_local_event':
+        _pendingQueue.removeWhere(
+          (p) => p.roomId == event.roomId && p.localId == event.transactionId,
+        );
+        _removeOptimisticMessage(event.roomId, event.transactionId);
+        _uploadProgressByLocalId.remove(event.transactionId);
+        isUploading = _uploadProgressByLocalId.isNotEmpty;
+        notifyListeners();
+      case 'send_error':
+        final status = event.status ??
+            ((event.isRecoverable ?? true)
+                ? PendingSendStatus.pausedTransient
+                : PendingSendStatus.failedPermanent);
+        final errText = event.error != null && event.error!.isNotEmpty
+            ? _friendlyError(event.error!)
+            : '';
+        final idx = _pendingQueue.indexWhere(
+          (p) => p.roomId == event.roomId && p.localId == event.transactionId,
+        );
+        if (idx != -1) {
+          _pendingQueue[idx] = _pendingQueue[idx].copyWith(
+            status: status,
+            error: errText,
+          );
+        } else {
+          _pendingQueue.add(
+            PendingOutgoing(
+              localId: event.transactionId,
+              roomId: event.roomId,
+              body: event.body ?? '',
+              replyToEventId: event.replyToEventId,
+              status: status,
+              error: errText,
+              isMedia: event.isMedia,
+            ),
+          );
+        }
+        final optList = _optimisticByRoom[event.roomId];
+        if (optList != null) {
+          final optIdx = optList.indexWhere((m) => m.id == event.transactionId);
+          if (optIdx != -1) {
+            final old = optList[optIdx];
+            final updated = List<ChatMessage>.from(optList);
+            updated[optIdx] = ChatMessage(
+              id: old.id,
+              roomId: old.roomId,
+              senderId: old.senderId,
+              senderName: old.senderName,
+              body: old.body,
+              timestampMs: old.timestampMs,
+              isOwn: true,
+              deliveryStatus: status == PendingSendStatus.failedPermanent
+                  ? DeliveryStatus.failed
+                  : DeliveryStatus.sending,
+              replyToEventId: old.replyToEventId,
+            );
+            _optimisticByRoom[event.roomId] = updated;
+          }
+        }
+        notifyListeners();
+      case 'retry_event':
+        final idx = _pendingQueue.indexWhere(
+          (p) => p.roomId == event.roomId && p.localId == event.transactionId,
+        );
+        if (idx != -1) {
+          _pendingQueue[idx] = _pendingQueue[idx].copyWith(
+            status: PendingSendStatus.sending,
+            error: '',
+          );
+        }
+        _setOptimisticStatus(event.roomId, event.transactionId, DeliveryStatus.sending);
+        notifyListeners();
+      case 'media_upload':
+        if (event.progress != null) {
+          _uploadProgressByLocalId[event.transactionId] = event.progress;
+          isUploading = _uploadProgressByLocalId.isNotEmpty;
+          notifyListeners();
+        }
+    }
   }
 
   /// Normalizes `@username` or `@username:domain.com` into a full Matrix user ID.
@@ -2604,6 +3694,8 @@ class AppController extends ChangeNotifier {
   /// Finds the peer member ID for a direct chat room.
   String? directPeerUserId(RoomSummary room) {
     if (!room.isDirect) return null;
+    final fromSummary = room.directPeerUserId?.trim();
+    if (fromSummary != null && fromSummary.isNotEmpty) return fromSummary;
     final myId = session?.userId;
     final members = _membersByRoom[room.id] ?? const [];
     for (final m in members) {
@@ -2625,24 +3717,15 @@ class AppController extends ChangeNotifier {
         ? message.senderName
         : message.senderId.split(':').first.replaceFirst('@', '');
 
+    final targets = <String>[...targetRoomIds];
     if (includeSavedMessages) {
-      if (hideSender) {
-        await savedMessagesStore.addNote(
-          message.body.isNotEmpty ? message.body : (message.mediaFilename ?? 'Forwarded item'),
-        );
-      } else {
-        await savedMessagesStore.addForwarded(
-          text: message.body.isNotEmpty ? message.body : (message.mediaFilename ?? 'Forwarded item'),
-          sourceSender: senderLabel,
-          sourceRoom: sourceRoom?.displayName,
-        );
-      }
-      if (comment.trim().isNotEmpty) {
-        await savedMessagesStore.addNote(comment.trim());
+      final savedId = await ensureSavedMessagesRoom();
+      if (savedId != null && savedId.isNotEmpty && !targets.contains(savedId)) {
+        targets.add(savedId);
       }
     }
 
-    for (final targetId in targetRoomIds) {
+    for (final targetId in targets) {
       if (comment.trim().isNotEmpty) {
         await matrixService.sendTextMessage(roomId: targetId, body: comment.trim());
       }
@@ -2675,7 +3758,16 @@ class AppController extends ChangeNotifier {
 
   /// Fetches live presence for a user (best-effort; Conduit may return null).
   Future<void> refreshUserPresence(String userId) async {
-    final p = await matrixService.getUserPresence(userId);
+    if (_presenceEndpointUnsupported) return;
+    final PresenceUpdateEvent? p;
+    try {
+      p = await matrixService.getUserPresence(userId);
+    } catch (e) {
+      if (_isPresenceUnsupportedError(e)) {
+        _presenceEndpointUnsupported = true;
+      }
+      return;
+    }
     if (p == null) return;
     final state = switch (p.state) {
       'online' => OnlineState.online,
@@ -2698,7 +3790,8 @@ class AppController extends ChangeNotifier {
       userId: p.userId,
       state: state,
       lastActiveAt: lastActiveAt,
-      statusText: p.statusMsg,
+      statusText: p.statusMsg?.trim() ?? '',
+      clearStatusText: p.statusMsg == null || p.statusMsg!.trim().isEmpty,
     );
     notifyListeners();
   }
@@ -2797,7 +3890,6 @@ class AppController extends ChangeNotifier {
       await switchAccount(accountUserId);
     }
     sidebarSection = AppSidebarSection.chats;
-    showingSavedMessages = false;
     if (roomId != null && roomId.isNotEmpty) {
       await selectRoom(roomId);
     } else {
@@ -3047,21 +4139,102 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  void _notifyTypingOnly() {
+    // Emit on the base ChangeNotifier for existing listeners without waking
+    // `themeNotifier` or `roomsNotifier` or `timelineNotifier`.
+    _suppressScopedDispatch = true;
+    try {
+      super.notifyListeners();
+    } finally {
+      _suppressScopedDispatch = false;
+    }
+  }
+
+  bool _suppressScopedDispatch = false;
+
+  void emitRoomsChanged() {
+    _roomsVersion++;
+    notifyListeners();
+  }
+
+  void emitTimelineChanged() {
+    _timelineDirtyOnNotify = true;
+    notifyListeners();
+  }
+
+  @override
+  void notifyListeners() {
+    super.notifyListeners();
+    if (_suppressScopedDispatch) return;
+
+    final nextThemeSnap = (
+      themePreset,
+      accent,
+      brightness,
+      animationsEnabled,
+      language,
+      authPhase,
+    );
+    if (_lastThemeSnap != nextThemeSnap) {
+      _lastThemeSnap = nextThemeSnap;
+      themeNotifier.emit();
+    }
+
+    final nextRoomsSnap = (
+      _roomsVersion,
+      activeFolder,
+      searchQuery,
+      syncState,
+      isUpdating,
+      isSearchingUsers,
+      userSearchResults.length,
+      selectedRoomId,
+      myProfile?.avatarUrl,
+      myProfile?.displayName,
+      themePreset,
+      accent,
+      language,
+      compactRows,
+      animationsEnabled,
+      authPhase,
+    );
+    if (_lastRoomsSnap != nextRoomsSnap) {
+      _lastRoomsSnap = nextRoomsSnap;
+      roomsNotifier.emit();
+    }
+
+    if (_timelineDirtyOnNotify) {
+      _timelineDirtyOnNotify = false;
+      timelineNotifier.emit();
+    }
+  }
+
   @override
   void dispose() {
+    presenceStore.removeListener(_onPresenceStoreChanged);
     _typingTimer?.cancel();
     _typingRoomId = null;
+    _lastTypingSentAt = null;
     _backgroundWatcher.dispose();
     _syncSub?.cancel();
     _roomsSub?.cancel();
     _msgSub?.cancel();
     _typingSub?.cancel();
     _presenceSub?.cancel();
+    _sendQueueSub?.cancel();
+    themeNotifier.dispose();
+    roomsNotifier.dispose();
+    timelineNotifier.dispose();
+    typingNotifier.dispose();
     dragOverlayState.dispose();
     chatSearchFocusNode.dispose();
     unawaited(matrixService.dispose());
     super.dispose();
   }
+}
+
+class ScopedChangeNotifier extends ChangeNotifier {
+  void emit() => notifyListeners();
 }
 
 class _AccountCacheSnapshot {
@@ -3073,6 +4246,7 @@ class _AccountCacheSnapshot {
     required this.selectedRoomId,
     required this.myProfile,
     required this.encryptionStatus,
+    required this.serverCapabilities,
   });
 
   final List<RoomSummary> rooms;
@@ -3082,4 +4256,5 @@ class _AccountCacheSnapshot {
   final String? selectedRoomId;
   final MyProfile? myProfile;
   final EncryptionStatus? encryptionStatus;
+  final ServerCapabilities serverCapabilities;
 }

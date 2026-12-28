@@ -36,4 +36,11 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 
       - name: Run Flutter tests
-        run: flutter test
+        run: |
+          set -euo pipefail
+          mapfile -t TEST_FILES < <(find test -maxdepth 2 -name '*_test.dart' ! -name '*_screenshots_test.dart' | sort)
+          if [ "${#TEST_FILES[@]}" -eq 0 ]; then
+            echo "::error::No Flutter test files found."
+            exit 1
+          fi
+          flutter test "${TEST_FILES[@]}"

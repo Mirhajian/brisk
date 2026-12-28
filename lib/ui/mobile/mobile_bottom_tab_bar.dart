@@ -1,17 +1,20 @@
 import 'dart:typed_data';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
+import '../design/design_system.dart';
 import 'mobile_motion.dart';
 
-/// Top-level destinations for the Brisk mobile navigation capsule.
+/// Top-level destinations for the Brisk compact/mobile bottom navigation bar.
 enum MobileTab { chats, calls, settings }
 
-/// Floating frosted-glass bottom tab bar with a spring-driven sliding pill
-/// indicator, unread/missed count badges, and an account-switching long press
-/// on the Settings tab.
+/// Solid tonal docked bottom navigation bar (`DESIGN.md` Section 6).
+///
+/// Replaces the legacy frosted-glass pill with a flat `surface1` docked bar
+/// (`56px + bottom safe area`, `1px` top `borderSubtle` hairline, zero blur,
+/// zero shadow). Active items render a `52×28px` `rFull` `brandSubtle` pill
+/// behind a filled `brandText` icon paired with a visible sentence-case label.
 class MobileGlassTabBar extends StatelessWidget {
   const MobileGlassTabBar({
     super.key,
@@ -22,6 +25,8 @@ class MobileGlassTabBar extends StatelessWidget {
     this.accountInitials,
     this.accountAvatarBytes,
     this.onAccountLongPress,
+    this.onAccountSecondaryTap,
+    this.settingsTooltip,
     this.isRtl = false,
     this.animationsEnabled = true,
   });
@@ -33,162 +38,56 @@ class MobileGlassTabBar extends StatelessWidget {
   final String? accountInitials;
   final Uint8List? accountAvatarBytes;
   final VoidCallback? onAccountLongPress;
+  final ValueChanged<Offset>? onAccountSecondaryTap;
+  final String? settingsTooltip;
   final bool isRtl;
   final bool animationsEnabled;
 
-  static const double _kHeight = 64.0;
-  static const double _kRadius = 32.0;
-  static const double _kTrackPadding = 4.0;
-
-  Alignment _pillAlignment() {
-    final index = activeTab.index;
-    final x = isRtl ? (1.0 - index) : (index - 1.0);
-    return Alignment(x, 0.0);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = context.briskColors;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-
-    final capsuleTint = isDark
-        ? palette.surfaceElevated.withValues(alpha: 0.68)
-        : Colors.white.withValues(alpha: 0.78);
-    final capsuleBorder = isDark
-        ? Colors.white.withValues(alpha: 0.18)
-        : Colors.white.withValues(alpha: 0.88);
-    final outerHairline = isDark
-        ? Colors.black.withValues(alpha: 0.42)
-        : Colors.black.withValues(alpha: 0.08);
-    final pillFill = isDark
-        ? palette.accent.withValues(alpha: 0.24)
-        : palette.accent.withValues(alpha: 0.14);
-    final pillBorder = isDark
-        ? Colors.white.withValues(alpha: 0.16)
-        : palette.accent.withValues(alpha: 0.24);
-    final inactiveIconColor = isDark
-        ? Colors.white.withValues(alpha: 0.84)
-        : const Color(0xFF333D47);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final effectiveAnimate = animationsEnabled && !reducedMotion;
 
     final chatsLabel = isRtl ? 'گفتگوها' : 'Chats';
     final callsLabel = isRtl ? 'تماس‌ها' : 'Calls';
     final settingsLabel = isRtl ? 'تنظیمات' : 'Settings';
 
-    // Static frosted glass backdrop isolated in its own RepaintBoundary so
-    // tab-switch spring animations never re-rasterize the BackdropFilter.
-    final staticBackdrop = RepaintBoundary(
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(_kRadius),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: 14,
-            sigmaY: 14,
-            tileMode: TileMode.clamp,
-          ),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // 1. Base frosted tint (kept separate from gradient so it actually paints).
-              ColoredBox(color: capsuleTint),
-
-              // 2. Subtle glass sheen gradient overlay.
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.white.withValues(alpha: isDark ? 0.14 : 0.50),
-                      Colors.white.withValues(alpha: isDark ? 0.02 : 0.10),
-                    ],
-                  ),
-                ),
-              ),
-
-              // 3. Subtle specular inner top-edge highlight.
-              Positioned(
-                top: 0,
-                left: 24,
-                right: 24,
-                height: 1.0,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        Colors.white.withValues(alpha: 0.0),
-                        Colors.white.withValues(alpha: isDark ? 0.34 : 0.95),
-                        Colors.white.withValues(alpha: 0.0),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-              // 4. Crisp glass bevel border.
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(_kRadius),
-                  border: Border.all(color: capsuleBorder, width: 0.9),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    // Interactive pill + tab buttons layered in a separate RepaintBoundary
-    // above the static blurred backdrop.
-    final interactiveOverlay = RepaintBoundary(
-      child: Padding(
-        padding: const EdgeInsets.all(_kTrackPadding),
-        child: Stack(
-          children: [
-            // Sliding frosted selection pill (no dynamic BoxShadow inside animated child).
-            AnimatedAlign(
-              alignment: _pillAlignment(),
-              duration:
-                  animationsEnabled ? MobileDurations.normal : Duration.zero,
-              curve: MobileCurves.springOut,
-              child: FractionallySizedBox(
-                widthFactor: 1 / 3,
-                heightFactor: 1.0,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: pillFill,
-                    borderRadius: BorderRadius.circular(
-                      _kRadius - _kTrackPadding,
-                    ),
-                    border: Border.all(
-                      color: pillBorder,
-                      width: 0.85,
-                    ),
-                  ),
-                ),
-              ),
+    return Directionality(
+      textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+      child: RepaintBoundary(
+        child: Container(
+          decoration: BoxDecoration(
+            color: c.surface1,
+            border: Border(
+              top: BorderSide(color: c.borderSubtle, width: 1.0),
             ),
-
-            // Tab buttons.
-            Row(
+          ),
+          padding: EdgeInsets.only(bottom: bottomInset),
+          child: SizedBox(
+            height: BriskSpacing.bottomNavHeight,
+            child: Row(
               children: [
                 Expanded(
-                  child: _TabItem(
+                  child: _DockedTabItem(
                     label: chatsLabel,
+                    tooltip: chatsLabel,
                     selected: activeTab == MobileTab.chats,
-                    accent: palette.accent,
-                    muted: palette.mutedText,
-                    isDark: isDark,
-                    animationsEnabled: animationsEnabled,
+                    isPersian: isRtl,
+                    animate: effectiveAnimate,
                     icon: _BadgedTabIcon(
-                      icon: activeTab == MobileTab.chats
-                          ? Icons.chat_bubble_rounded
-                          : Icons.chat_bubble_outline_rounded,
+                      icon: LucideIcons.messageSquare,
                       color: activeTab == MobileTab.chats
-                          ? palette.accent
-                          : inactiveIconColor,
+                          ? c.brandText
+                          : c.textSecondary,
                       count: unreadChats,
-                      badgeColor: palette.accent,
+                      isPersian: isRtl,
+                      badgeBg: c.brandPrimary,
+                      badgeFg: c.brandOnPrimary,
+                      cutoutColor: activeTab == MobileTab.chats
+                          ? c.brandSubtle
+                          : c.surface1,
                     ),
                     onTap: () {
                       MobileHaptics.selection();
@@ -197,22 +96,24 @@ class MobileGlassTabBar extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: _TabItem(
+                  child: _DockedTabItem(
                     label: callsLabel,
+                    tooltip: callsLabel,
                     selected: activeTab == MobileTab.calls,
-                    accent: palette.accent,
-                    muted: palette.mutedText,
-                    isDark: isDark,
-                    animationsEnabled: animationsEnabled,
+                    isPersian: isRtl,
+                    animate: effectiveAnimate,
                     icon: _BadgedTabIcon(
-                      icon: activeTab == MobileTab.calls
-                          ? Icons.call_rounded
-                          : Icons.call_outlined,
+                      icon: LucideIcons.phone,
                       color: activeTab == MobileTab.calls
-                          ? palette.accent
-                          : inactiveIconColor,
+                          ? c.brandText
+                          : c.textSecondary,
                       count: missedCalls,
-                      badgeColor: const Color(0xFFE55353),
+                      isPersian: isRtl,
+                      badgeBg: c.statusDanger,
+                      badgeFg: c.brandOnPrimary,
+                      cutoutColor: activeTab == MobileTab.calls
+                          ? c.brandSubtle
+                          : c.surface1,
                     ),
                     onTap: () {
                       MobileHaptics.selection();
@@ -221,17 +122,14 @@ class MobileGlassTabBar extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: _TabItem(
+                  child: _DockedTabItem(
                     label: settingsLabel,
+                    tooltip: settingsTooltip ?? settingsLabel,
                     selected: activeTab == MobileTab.settings,
-                    accent: palette.accent,
-                    muted: palette.mutedText,
-                    isDark: isDark,
-                    animationsEnabled: animationsEnabled,
-                    icon: _SettingsAvatarIcon(
+                    isPersian: isRtl,
+                    animate: effectiveAnimate,
+                    icon: _SettingsTabIcon(
                       selected: activeTab == MobileTab.settings,
-                      accent: palette.accent,
-                      isDark: isDark,
                       avatarBytes: accountAvatarBytes,
                       initials: accountInitials,
                     ),
@@ -245,49 +143,10 @@ class MobileGlassTabBar extends StatelessWidget {
                             onAccountLongPress!();
                           }
                         : null,
+                    onSecondaryTap: onAccountSecondaryTap,
                   ),
                 ),
               ],
-            ),
-          ],
-        ),
-      ),
-    );
-
-    return Directionality(
-      textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset + 8),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(_kRadius),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.46 : 0.16),
-                    blurRadius: 30,
-                    spreadRadius: -2,
-                    offset: const Offset(0, 12),
-                  ),
-                  BoxShadow(
-                    color: outerHairline,
-                    blurRadius: 1.5,
-                    spreadRadius: 0.5,
-                  ),
-                ],
-              ),
-              child: SizedBox(
-                height: _kHeight,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    staticBackdrop,
-                    interactiveOverlay,
-                  ],
-                ),
-              ),
             ),
           ),
         ),
@@ -296,76 +155,113 @@ class MobileGlassTabBar extends StatelessWidget {
   }
 }
 
-class _TabItem extends StatelessWidget {
-  const _TabItem({
+class _DockedTabItem extends StatefulWidget {
+  const _DockedTabItem({
     required this.label,
+    required this.tooltip,
     required this.selected,
-    required this.accent,
-    required this.muted,
-    required this.isDark,
-    required this.animationsEnabled,
+    required this.isPersian,
+    required this.animate,
     required this.icon,
     required this.onTap,
     this.onLongPress,
+    this.onSecondaryTap,
   });
 
   final String label;
+  final String tooltip;
   final bool selected;
-  final Color accent;
-  final Color muted;
-  final bool isDark;
-  final bool animationsEnabled;
+  final bool isPersian;
+  final bool animate;
   final Widget icon;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final ValueChanged<Offset>? onSecondaryTap;
+
+  @override
+  State<_DockedTabItem> createState() => _DockedTabItemState();
+}
+
+class _DockedTabItemState extends State<_DockedTabItem> {
+  bool _focused = false;
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    final labelColor = selected
-        ? accent
-        : Color.lerp(
-            muted,
-            isDark ? Colors.white : const Color(0xFF212A33),
-            isDark ? 0.48 : 0.38,
-          )!;
+    final c = context.briskColors;
+    final labelColor = widget.selected
+        ? c.brandText
+        : (_hovered ? c.textPrimary : c.textSecondary);
+    final pillColor = widget.selected
+        ? c.brandSubtle
+        : (_hovered ? c.surfaceHover : Colors.transparent);
 
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: label,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: Center(
-          child: AnimatedScale(
-            scale: selected ? 1.0 : 0.96,
-            duration:
-                animationsEnabled ? MobileDurations.fast : Duration.zero,
-            curve: MobileCurves.springOut,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(height: 26, child: Center(child: icon)),
-                const SizedBox(height: 2),
-                AnimatedDefaultTextStyle(
-                  duration:
-                      animationsEnabled ? MobileDurations.fast : Duration.zero,
-                  curve: MobileCurves.springOut,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    height: 1.15,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: labelColor,
-                    letterSpacing: -0.1,
+    return Tooltip(
+      message: widget.tooltip,
+      child: Semantics(
+        button: true,
+        selected: widget.selected,
+        label: widget.label,
+        excludeSemantics: true,
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          onShowHoverHighlight: (v) => setState(() => _hovered = v),
+          onShowFocusHighlight: (v) => setState(() => _focused = v),
+          actions: <Type, Action<Intent>>{
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                widget.onTap();
+                return null;
+              },
+            ),
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            onLongPress: widget.onLongPress,
+            onSecondaryTapDown: widget.onSecondaryTap != null
+                ? (d) => widget.onSecondaryTap!(d.globalPosition)
+                : null,
+            child: SizedBox(
+              height: BriskSpacing.bottomNavHeight,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                  AnimatedContainer(
+                    duration: widget.animate
+                        ? const Duration(milliseconds: 140)
+                        : Duration.zero,
+                    curve: Curves.easeOutCubic,
+                    width: 52,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: pillColor,
+                      borderRadius: BriskRadius.full,
+                      border: _focused
+                          ? Border.all(color: c.glacierAccent, width: 2.0)
+                          : null,
+                    ),
+                    alignment: Alignment.center,
+                    child: widget.icon,
                   ),
-                  child: Text(
-                    label,
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: BriskType.micro(
+                      isPersian: widget.isPersian,
+                      color: labelColor,
+                      weight:
+                          widget.selected ? FontWeight.w600 : FontWeight.w500,
+                      tabular: false,
+                    ).copyWith(height: 1.2),
                   ),
-                ),
-              ],
+                ],
+              ),
+            ),
             ),
           ),
         ),
@@ -379,46 +275,54 @@ class _BadgedTabIcon extends StatelessWidget {
     required this.icon,
     required this.color,
     required this.count,
-    required this.badgeColor,
+    required this.isPersian,
+    required this.badgeBg,
+    required this.badgeFg,
+    required this.cutoutColor,
   });
 
   final IconData icon;
   final Color color;
   final int count;
-  final Color badgeColor;
+  final bool isPersian;
+  final Color badgeBg;
+  final Color badgeFg;
+  final Color cutoutColor;
 
   @override
   Widget build(BuildContext context) {
-    final badgeText = count > 99 ? '99+' : '$count';
+    final badgeText = BriskDigits.localize(
+      count > 999 ? '999+' : '$count',
+      isPersian: isPersian,
+    );
 
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        Icon(icon, size: 22, color: color),
+        Icon(icon, size: 20, color: color),
         if (count > 0)
           PositionedDirectional(
-            top: -5,
-            end: -10,
+            top: -2,
+            end: -12,
             child: Container(
               constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-              padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
               decoration: BoxDecoration(
-                color: badgeColor,
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.45),
-                  width: 0.8,
-                ),
+                color: badgeBg,
+                borderRadius: BriskRadius.full,
+                border: Border.all(color: cutoutColor, width: 1.5),
               ),
               alignment: Alignment.center,
               child: Text(
                 badgeText,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w700,
-                  height: 1.0,
-                ),
+                maxLines: 1,
+                softWrap: false,
+                style: BriskType.micro(
+                  isPersian: isPersian,
+                  color: badgeFg,
+                  weight: FontWeight.w600,
+                  tabular: true,
+                ).copyWith(fontSize: 10.5, height: 1.0),
               ),
             ),
           ),
@@ -427,26 +331,22 @@ class _BadgedTabIcon extends StatelessWidget {
   }
 }
 
-class _SettingsAvatarIcon extends StatefulWidget {
-  const _SettingsAvatarIcon({
+class _SettingsTabIcon extends StatefulWidget {
+  const _SettingsTabIcon({
     required this.selected,
-    required this.accent,
-    required this.isDark,
     this.avatarBytes,
     this.initials,
   });
 
   final bool selected;
-  final Color accent;
-  final bool isDark;
   final Uint8List? avatarBytes;
   final String? initials;
 
   @override
-  State<_SettingsAvatarIcon> createState() => _SettingsAvatarIconState();
+  State<_SettingsTabIcon> createState() => _SettingsTabIconState();
 }
 
-class _SettingsAvatarIconState extends State<_SettingsAvatarIcon> {
+class _SettingsTabIconState extends State<_SettingsTabIcon> {
   Uint8List? _cachedBytes;
   int _cachedDim = 0;
   ImageProvider? _cachedProvider;
@@ -469,6 +369,7 @@ class _SettingsAvatarIconState extends State<_SettingsAvatarIcon> {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     final trimmedInitials = widget.initials?.trim() ?? '';
     final bytes = widget.avatarBytes;
     final hasBytes = bytes != null && bytes.isNotEmpty;
@@ -476,36 +377,41 @@ class _SettingsAvatarIconState extends State<_SettingsAvatarIcon> {
 
     if (!hasBytes && !hasInitials) {
       return Icon(
-        widget.selected ? Icons.settings_rounded : Icons.settings_outlined,
-        size: 22,
-        color: widget.selected
-            ? widget.accent
-            : (widget.isDark
-                ? Colors.white.withValues(alpha: 0.84)
-                : const Color(0xFF333D47)),
+        LucideIcons.settings,
+        size: 20,
+        color: widget.selected ? c.brandText : c.textSecondary,
       );
     }
 
-    final fallback = _InitialsCircle(
-      initials: hasInitials ? trimmedInitials : '?',
-      accent: widget.accent,
-      selected: widget.selected,
-      isDark: widget.isDark,
+    final display = trimmedInitials.length > 2
+        ? trimmedInitials.substring(0, 2).toUpperCase()
+        : trimmedInitials.toUpperCase();
+
+    final fallback = ColoredBox(
+      color: widget.selected ? c.brandPrimary : c.surface2,
+      child: Center(
+        child: Text(
+          display.isEmpty ? '?' : display,
+          style: BriskType.micro(
+            color: widget.selected ? c.brandOnPrimary : c.textPrimary,
+            weight: FontWeight.w600,
+            tabular: false,
+          ).copyWith(fontSize: 9.5, height: 1.0),
+        ),
+      ),
     );
 
-    final cacheDim = (24 * MediaQuery.devicePixelRatioOf(context))
+    final cacheDim = (22 * MediaQuery.devicePixelRatioOf(context))
         .round()
-        .clamp(48, 128);
+        .clamp(44, 128);
 
     return Container(
-      width: 24,
-      height: 24,
+      width: 22,
+      height: 22,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         border: Border.all(
-          color: widget.selected
-              ? widget.accent
-              : Colors.white.withValues(alpha: widget.isDark ? 0.28 : 0.75),
+          color: widget.selected ? c.brandText : c.borderStrong,
           width: widget.selected ? 1.8 : 1.0,
         ),
       ),
@@ -513,52 +419,13 @@ class _SettingsAvatarIconState extends State<_SettingsAvatarIcon> {
         child: hasBytes
             ? Image(
                 image: _resolveProvider(bytes, cacheDim),
-                width: 24,
-                height: 24,
+                width: 22,
+                height: 22,
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
                 errorBuilder: (_, _, _) => fallback,
               )
             : fallback,
-      ),
-    );
-  }
-}
-
-class _InitialsCircle extends StatelessWidget {
-  const _InitialsCircle({
-    required this.initials,
-    required this.accent,
-    required this.selected,
-    required this.isDark,
-  });
-
-  final String initials;
-  final Color accent;
-  final bool selected;
-  final bool isDark;
-
-  @override
-  Widget build(BuildContext context) {
-    final display =
-        initials.length > 2 ? initials.substring(0, 2).toUpperCase() : initials.toUpperCase();
-
-    return ColoredBox(
-      color: selected
-          ? accent
-          : accent.withValues(alpha: isDark ? 0.28 : 0.16),
-      child: Center(
-        child: Text(
-          display,
-          style: TextStyle(
-            fontSize: 9.5,
-            fontWeight: FontWeight.w700,
-            color: selected
-                ? Colors.white
-                : (isDark ? Colors.white : accent),
-            height: 1.0,
-          ),
-        ),
       ),
     );
   }

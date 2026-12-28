@@ -1,11 +1,14 @@
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/theme.dart';
 import '../state/app_controller.dart';
+import 'design/design_system.dart';
 
 /// SharedPreferences key marking that the user has seen or dismissed the
 /// multi-stage onboarding guide.
@@ -123,10 +126,11 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   int get _lastIndex => _kOnboardingSlides.length - 1;
   bool get _isLast => _page == _lastIndex;
 
-  bool get _isMobilePlatform =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS);
+  bool _isMobilePlatform(BuildContext context) {
+    final platform = Theme.of(context).platform;
+    return !kIsWeb &&
+        (platform == TargetPlatform.android || platform == TargetPlatform.iOS);
+  }
 
   Duration get _motionDuration => widget.controller.animationsEnabled
       ? const Duration(milliseconds: 360)
@@ -179,32 +183,35 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     if (_page > 0) _goToPage(_page - 1);
   }
 
-  String _formatCounter(int index) {
+  String _formatCounter(int index, {required bool isRtl}) {
     final current = (index + 1).toString().padLeft(2, '0');
     final total = _kOnboardingSlides.length.toString().padLeft(2, '0');
-    return '$current / $total';
+    return BriskDigits.localize('$current / $total', isPersian: isRtl);
   }
+
+  bool _isMacOS(BuildContext context) =>
+      Theme.of(context).platform == TargetPlatform.macOS ||
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS);
 
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
     final s = c.strings;
     final isRtl = s.isRtl;
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final canvasBg = isDark ? kBriskObsidianCanvas : kBriskLightCanvas;
+    final colors = context.briskColors;
+    final isDark = colors.isDark;
 
     return Directionality(
       textDirection: s.direction,
       child: Scaffold(
-        backgroundColor: canvasBg,
+        backgroundColor: colors.canvas,
         body: LayoutBuilder(
           builder: (context, constraints) {
-            final useMobileLayout = _isMobilePlatform || constraints.maxWidth < 680;
+            final useMobileLayout = _isMobilePlatform(context) || constraints.maxWidth < 680;
             if (useMobileLayout) {
-              return _buildMobile(context, p, isDark, isRtl, constraints);
+              return _buildMobile(context, colors, isDark, isRtl, constraints);
             }
-            return _buildDesktop(context, p, isDark, isRtl, constraints);
+            return _buildDesktop(context, colors, isDark, isRtl, constraints);
           },
         ),
       ),
@@ -213,14 +220,14 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
 
   Widget _buildMobile(
     BuildContext context,
-    BriskPalette p,
+    BriskColors c,
     bool isDark,
     bool isRtl,
     BoxConstraints constraints,
   ) {
-    final mutedText = isDark ? const Color(0xFF93A1B5) : const Color(0xFF5A6678);
-    final headingColor = isDark ? const Color(0xFFF3F6FA) : const Color(0xFF0E1522);
-    final borderColor = isDark ? kBriskObsidianBorder : kBriskLightBorder;
+    final mutedText = c.textSecondary;
+    final headingColor = c.textPrimary;
+    final borderColor = c.borderSubtle;
     final primaryLabel = _isLast
         ? (isRtl ? 'شروع گفتگو' : 'Start Messaging')
         : (isRtl ? 'ادامه' : 'Continue');
@@ -235,14 +242,12 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
             child: Row(
               children: [
                 Text(
-                  _formatCounter(_page),
-                  textDirection: TextDirection.ltr,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 1.0,
+                  _formatCounter(_page, isRtl: isRtl),
+                  textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+                  style: BriskType.caption(
+                    isPersian: isRtl,
                     color: mutedText,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                    tabular: true,
                   ),
                 ),
                 const Spacer(),
@@ -320,7 +325,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                     slide: slide,
                                     isDark: isDark,
                                     borderColor: borderColor,
-                                    accent: p.accent,
+                                    accent: c.brandPrimary,
                                   ),
                                 ),
                               ),
@@ -337,11 +342,10 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                 children: [
                                   Text(
                                     slide.meta(isRtl),
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      letterSpacing: isRtl ? 0 : 1.8,
-                                      color: p.accent,
+                                    style: BriskType.micro(
+                                      isPersian: isRtl,
+                                      color: c.brandText,
+                                      weight: FontWeight.w600,
                                     ),
                                   ),
                                   const SizedBox(height: 10),
@@ -384,7 +388,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                 _StepDotIndicator(
                   count: _kOnboardingSlides.length,
                   currentIndex: _page,
-                  accent: p.accent,
+                  accent: c.brandPrimary,
                   isDark: isDark,
                   duration: _fastDuration,
                   onTap: _goToPage,
@@ -396,11 +400,11 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                   child: FilledButton(
                     onPressed: _nextOrFinish,
                     style: FilledButton.styleFrom(
-                      backgroundColor: p.accent,
-                      foregroundColor: Colors.white,
+                      backgroundColor: c.brandPrimary,
+                      foregroundColor: c.brandOnPrimary,
                       elevation: 0,
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(15),
+                        borderRadius: BriskRadius.md,
                       ),
                     ),
                     child: AnimatedSwitcher(
@@ -411,15 +415,14 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                         children: [
                           Text(
                             primaryLabel,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: -0.1,
+                            style: BriskType.labelStrong(
+                              isPersian: isRtl,
+                              color: c.brandOnPrimary,
                             ),
                           ),
                           const SizedBox(width: 8),
                           Icon(
-                            isRtl ? Icons.arrow_back_rounded : Icons.arrow_forward_rounded,
+                            isRtl ? LucideIcons.arrowLeft : LucideIcons.arrowRight,
                             size: 18,
                           ),
                         ],
@@ -437,21 +440,24 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
 
   Widget _buildDesktop(
     BuildContext context,
-    BriskPalette p,
+    BriskColors c,
     bool isDark,
     bool isRtl,
     BoxConstraints constraints,
   ) {
     final slide = _kOnboardingSlides[_page];
-    final rightSurface = isDark ? kBriskObsidianSurface : kBriskLightSurface;
-    final outerBorder = isDark ? kBriskObsidianBorder : kBriskLightBorder;
-    final mutedText = isDark ? const Color(0xFF8F9DB2) : const Color(0xFF5E6A7D);
-    final headingColor = isDark ? const Color(0xFFF3F6FA) : const Color(0xFF0E1522);
+    final rightSurface = c.surface1;
+    final outerBorder = c.borderSubtle;
+    final mutedText = c.textSecondary;
+    final headingColor = c.textPrimary;
+    final isMacOS = _isMacOS(context);
     final skipLabel = isRtl ? 'رد کردن' : 'Skip';
     final primaryLabel = _isLast
         ? (isRtl ? 'ادامه به ورود' : 'Continue to Sign In')
         : (isRtl ? 'ادامه' : 'Continue');
-    final panelHeight = math.min(540.0, math.max(420.0, constraints.maxHeight - 48.0));
+    final topPad = isMacOS ? 40.0 : 24.0;
+    final panelHeight =
+        math.min(540.0, math.max(400.0, constraints.maxHeight - topPad - 24.0));
 
     return CallbackShortcuts(
       bindings: {
@@ -466,7 +472,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         autofocus: true,
         child: Center(
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.fromLTRB(24, topPad, 24, 24),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 880),
               child: Container(
@@ -474,15 +480,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                 clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(
                   color: rightSurface,
-                  borderRadius: BorderRadius.circular(24),
+                  borderRadius: BriskRadius.lg,
                   border: Border.all(color: outerBorder),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.08),
-                      blurRadius: 40,
-                      offset: const Offset(0, 18),
-                    ),
-                  ],
                 ),
                 child: Row(
                   children: [
@@ -523,7 +522,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                   key: ValueKey(slide.indexLabel),
                                   child: _SlideArtwork(
                                     slide: slide,
-                                    accent: p.accent,
+                                    accent: c.brandPrimary,
                                   ),
                                 ),
                               ),
@@ -532,14 +531,13 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                               top: 24,
                               start: 26,
                               child: Text(
-                                _formatCounter(_page),
-                                textDirection: TextDirection.ltr,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  letterSpacing: 1.1,
-                                  color: Color(0xFF7B899E),
-                                  fontFeatures: [FontFeature.tabularFigures()],
+                                _formatCounter(_page, isRtl: isRtl),
+                                textDirection:
+                                    isRtl ? TextDirection.rtl : TextDirection.ltr,
+                                style: BriskType.caption(
+                                  isPersian: isRtl,
+                                  color: const Color(0xFF7B899E),
+                                  tabular: true,
                                 ),
                               ),
                             ),
@@ -556,13 +554,11 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                   ),
                                   const SizedBox(width: 10),
                                   Text(
-                                    '${isRtl ? "بریسک" : "BRISK"}  ·  ${slide.indexLabel}',
-                                    style: const TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w500,
-                                      letterSpacing: 1.6,
-                                      color: Color(0xFF627187),
-                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    '${isRtl ? "بریسک" : "BRISK"}  ·  ${BriskDigits.localize(slide.indexLabel, isPersian: isRtl)}',
+                                    style: BriskType.micro(
+                                      isPersian: isRtl,
+                                      color: const Color(0xFF7B899E),
+                                      tabular: true,
                                     ),
                                   ),
                                 ],
@@ -585,11 +581,10 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                               children: [
                                 Text(
                                   slide.meta(isRtl),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: isRtl ? 0 : 1.8,
-                                    color: p.accent,
+                                  style: BriskType.micro(
+                                    isPersian: isRtl,
+                                    color: c.brandText,
+                                    weight: FontWeight.w600,
                                   ),
                                 ),
                                 const Spacer(),
@@ -629,10 +624,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                             _StepProgressBar(
                               step: _page + 1,
                               total: _kOnboardingSlides.length,
-                              accent: p.accent,
-                              trackColor: isDark
-                                  ? const Color(0x18FFFFFF)
-                                  : const Color(0xFFE7ECF2),
+                              accent: c.brandPrimary,
+                              trackColor: c.surface2,
                               duration: _motionDuration,
                             ),
                             const Spacer(),
@@ -693,7 +686,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                 _StepDotIndicator(
                                   count: _kOnboardingSlides.length,
                                   currentIndex: _page,
-                                  accent: p.accent,
+                                  accent: c.brandPrimary,
                                   isDark: isDark,
                                   duration: _fastDuration,
                                   onTap: _goToPage,
@@ -716,8 +709,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                               children: [
                                 _HairlineNavButton(
                                   icon: isRtl
-                                      ? Icons.arrow_forward_rounded
-                                      : Icons.arrow_back_rounded,
+                                      ? LucideIcons.arrowRight
+                                      : LucideIcons.arrowLeft,
                                   tooltip: isRtl ? 'قبلی' : 'Previous',
                                   enabled: _page > 0,
                                   isDark: isDark,
@@ -727,8 +720,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                 const SizedBox(width: 8),
                                 _HairlineNavButton(
                                   icon: isRtl
-                                      ? Icons.arrow_back_rounded
-                                      : Icons.arrow_forward_rounded,
+                                      ? LucideIcons.arrowLeft
+                                      : LucideIcons.arrowRight,
                                   tooltip: isRtl ? 'بعدی' : 'Next',
                                   enabled: !_isLast,
                                   isDark: isDark,
@@ -739,15 +732,15 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                 FilledButton(
                                   onPressed: _nextOrFinish,
                                   style: FilledButton.styleFrom(
-                                    backgroundColor: p.accent,
-                                    foregroundColor: Colors.white,
+                                    backgroundColor: c.brandPrimary,
+                                    foregroundColor: c.brandOnPrimary,
                                     elevation: 0,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 22,
                                       vertical: 14,
                                     ),
                                     shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12),
+                                      borderRadius: BriskRadius.md,
                                     ),
                                   ),
                                   child: Row(
@@ -755,16 +748,16 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                                     children: [
                                       Text(
                                         primaryLabel,
-                                        style: const TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600,
+                                        style: BriskType.labelStrong(
+                                          isPersian: isRtl,
+                                          color: c.brandOnPrimary,
                                         ),
                                       ),
                                       const SizedBox(width: 8),
                                       Icon(
                                         isRtl
-                                            ? Icons.arrow_back_rounded
-                                            : Icons.arrow_forward_rounded,
+                                            ? LucideIcons.arrowLeft
+                                            : LucideIcons.arrowRight,
                                         size: 16,
                                       ),
                                     ],
@@ -821,15 +814,8 @@ class _MobileArtworkFrame extends StatelessWidget {
       child: Container(
         decoration: BoxDecoration(
           color: kBriskObsidianCanvas,
-          borderRadius: BorderRadius.circular(28),
+          borderRadius: BorderRadius.circular(24),
           border: Border.all(color: borderColor),
-          boxShadow: [
-            BoxShadow(
-              color: const Color(0xFF0A101C).withValues(alpha: 0.14),
-              blurRadius: 28,
-              offset: const Offset(0, 14),
-            ),
-          ],
         ),
         clipBehavior: Clip.antiAlias,
         padding: const EdgeInsets.all(14),
@@ -901,20 +887,8 @@ class _BrandEmblemFrame extends StatelessWidget {
           height: 146,
           decoration: BoxDecoration(
             color: const Color(0xFF0E1626),
-            borderRadius: BorderRadius.circular(36),
+            borderRadius: BorderRadius.circular(32),
             border: Border.all(color: const Color(0x24FFFFFF)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.52),
-                blurRadius: 34,
-                offset: const Offset(0, 16),
-              ),
-              BoxShadow(
-                color: accent.withValues(alpha: 0.08),
-                blurRadius: 48,
-                spreadRadius: -8,
-              ),
-            ],
           ),
           padding: const EdgeInsets.all(28),
           child: Image.asset(
@@ -1430,7 +1404,7 @@ class BriskUtilityControls extends StatelessWidget {
 
   Color _presetSwatch(BriskThemePreset preset) {
     return switch (preset) {
-      BriskThemePreset.nightBlue => const Color(0xFF17212B),
+      BriskThemePreset.nightBlue => const Color(0xFF161B22),
       BriskThemePreset.tintedSlate => const Color(0xFF282B35),
       BriskThemePreset.dayClassic => const Color(0xFFDDE7DF),
       BriskThemePreset.dayCrisp => const Color(0xFFE9EFF5),
@@ -1440,10 +1414,10 @@ class BriskUtilityControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = controller.strings;
-    final p = context.palette;
-    final fill = isDark ? const Color(0x14FFFFFF) : const Color(0xFFF0F3F7);
-    final border = isDark ? kBriskObsidianBorder : kBriskLightBorder;
-    final fg = isDark ? const Color(0xFFC8D3E3) : const Color(0xFF334155);
+    final colors = context.briskColors;
+    final fill = colors.surface2;
+    final border = colors.borderSubtle;
+    final fg = colors.textSecondary;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -1452,28 +1426,28 @@ class BriskUtilityControls extends StatelessWidget {
           message: s.languageToggle,
           child: Material(
             color: fill,
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BriskRadius.sm,
             child: InkWell(
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BriskRadius.sm,
               onTap: controller.toggleLanguage,
               child: Container(
-                height: 30,
-                padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 9),
+                height: 32,
+                padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BriskRadius.sm,
                   border: Border.all(color: border),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.translate_rounded, size: 13.5, color: fg),
-                    const SizedBox(width: 4),
+                    Icon(LucideIcons.languages, size: 14, color: fg),
+                    const SizedBox(width: 5),
                     Text(
                       s.isRtl ? 'EN' : 'فا',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: fg,
+                      style: BriskType.micro(
+                        isPersian: !s.isRtl,
+                        color: colors.textPrimary,
+                        weight: FontWeight.w600,
                       ),
                     ),
                   ],
@@ -1486,6 +1460,13 @@ class BriskUtilityControls extends StatelessWidget {
         PopupMenuButton<BriskThemePreset>(
           tooltip: s.themes,
           offset: const Offset(0, 36),
+          color: colors.elevated,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BriskRadius.md,
+            side: BorderSide(color: colors.borderSubtle),
+          ),
           onSelected: controller.setThemePreset,
           itemBuilder: (context) => [
             for (final preset in BriskThemePreset.values)
@@ -1495,15 +1476,15 @@ class BriskUtilityControls extends StatelessWidget {
                 child: Row(
                   children: [
                     Container(
-                      width: 15,
-                      height: 15,
+                      width: 14,
+                      height: 14,
                       decoration: BoxDecoration(
                         color: _presetSwatch(preset),
                         shape: BoxShape.circle,
                         border: Border.all(
                           color: controller.themePreset == preset
-                              ? p.accent
-                              : p.mutedText.withValues(alpha: 0.45),
+                              ? colors.brandPrimary
+                              : colors.borderStrong,
                           width: controller.themePreset == preset ? 2 : 1,
                         ),
                       ),
@@ -1512,31 +1493,32 @@ class BriskUtilityControls extends StatelessWidget {
                     Expanded(
                       child: Text(
                         preset.label,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: controller.themePreset == preset
+                        style: BriskType.bodyCompact(
+                          isPersian: s.isRtl,
+                          color: colors.textPrimary,
+                          weight: controller.themePreset == preset
                               ? FontWeight.w600
                               : FontWeight.w400,
                         ),
                       ),
                     ),
                     if (controller.themePreset == preset)
-                      Icon(Icons.check_rounded, size: 16, color: p.accent),
+                      Icon(LucideIcons.check, size: 16, color: colors.brandText),
                   ],
                 ),
               ),
           ],
           child: Container(
-            width: 30,
-            height: 30,
+            width: 32,
+            height: 32,
             decoration: BoxDecoration(
               color: fill,
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BriskRadius.sm,
               border: Border.all(color: border),
             ),
             child: Icon(
-              isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
-              size: 14.5,
+              isDark ? LucideIcons.moon : LucideIcons.sun,
+              size: 14,
               color: fg,
             ),
           ),

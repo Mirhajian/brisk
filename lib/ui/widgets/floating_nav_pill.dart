@@ -1,14 +1,14 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
 import '../../services/models.dart';
-import 'brisk_icons.dart';
+import '../design/design_system.dart';
 import 'motion.dart';
 
-/// Floating glass-styled bottom navigation pill centered over the lower edge
-/// of the sidebar column.
+/// Solid elevated bottom navigation pill centered over the lower edge of the
+/// sidebar column (`DESIGN.md` Phase 2C — zero blur, zero glow).
 class FloatingSidebarNavPill extends StatelessWidget {
   const FloatingSidebarNavPill({
     super.key,
@@ -37,48 +37,28 @@ class FloatingSidebarNavPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark
-        ? Color.alphaBlend(Colors.white.withValues(alpha: 0.08), p.sidebarBg).withValues(alpha: 0.94)
-        : Colors.white.withValues(alpha: 0.95);
+    final c = context.briskColors;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
       decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.12)
-              : Colors.black.withValues(alpha: 0.08),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.12),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
+        color: c.elevated,
+        borderRadius: BriskRadius.full,
+        border: Border.all(color: c.borderSubtle),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           _NavPillBtn(
+            icon: LucideIcons.phone,
             tooltip: 'Calls',
             active: activeSection == AppSidebarSection.calls,
             animate: animate,
             onTap: () => onSelect(AppSidebarSection.calls),
-            glyphBuilder: (color) => BriskVoiceCallGlyph(
-              size: 19,
-              color: color,
-              animate: animate,
-            ),
           ),
           const SizedBox(width: 4),
           _NavPillBtn(
-            icon: Icons.chat_bubble_outline_rounded,
-            activeIcon: Icons.chat_bubble_rounded,
+            icon: LucideIcons.messageSquare,
             tooltip: 'Chats',
             active: activeSection == AppSidebarSection.chats,
             animate: animate,
@@ -87,7 +67,7 @@ class FloatingSidebarNavPill extends StatelessWidget {
           const SizedBox(width: 4),
           _AccountNavPillBtn(
             initials: accountInitials,
-            color: accountColor ?? p.accent,
+            color: accountColor ?? BriskAvatarHelper.toneFor(accountInitials, c),
             avatarBytes: accountAvatarBytes,
             avatarKey: accountAvatarKey,
             avatarLoader: accountAvatarLoader,
@@ -105,18 +85,14 @@ class FloatingSidebarNavPill extends StatelessWidget {
 
 class _NavPillBtn extends StatelessWidget {
   const _NavPillBtn({
-    this.icon,
-    this.activeIcon,
-    this.glyphBuilder,
+    required this.icon,
     required this.tooltip,
     required this.active,
     required this.animate,
     required this.onTap,
-  }) : assert(glyphBuilder != null || (icon != null && activeIcon != null));
+  });
 
-  final IconData? icon;
-  final IconData? activeIcon;
-  final Widget Function(Color color)? glyphBuilder;
+  final IconData icon;
   final String tooltip;
   final bool active;
   final bool animate;
@@ -124,43 +100,23 @@ class _NavPillBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final targetColor = active
-        ? p.accent
-        : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.78);
-    final duration = animate ? BriskDurations.fast : Duration.zero;
+    final c = context.briskColors;
+    final targetColor = active ? c.brandText : c.textSecondary;
 
     return Tooltip(
       message: tooltip,
       child: PressScale(
         enabled: animate,
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: duration,
-          curve: BriskCurves.easeOut,
+        child: Container(
           width: 46,
           height: 36,
           decoration: BoxDecoration(
-            color: active ? p.accent.withValues(alpha: 0.22) : Colors.transparent,
-            borderRadius: BorderRadius.circular(18),
+            color: active ? c.brandSubtle : Colors.transparent,
+            borderRadius: BriskRadius.full,
           ),
           alignment: Alignment.center,
-          child: TweenAnimationBuilder<Color?>(
-            tween: ColorTween(end: targetColor),
-            duration: duration,
-            curve: BriskCurves.easeOut,
-            builder: (context, animatedColor, _) {
-              final resolved = animatedColor ?? targetColor;
-              if (glyphBuilder != null) {
-                return glyphBuilder!(resolved);
-              }
-              return Icon(
-                active ? activeIcon : icon,
-                size: 20,
-                color: resolved,
-              );
-            },
-          ),
+          child: Icon(icon, size: 19, color: targetColor),
         ),
       ),
     );
@@ -194,14 +150,8 @@ class _AccountNavPillBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final c = context.briskColors;
     final normalizedInitials = initials.trim().isEmpty ? 'ME' : initials.trim();
-    final ringColor = active
-        ? p.accent
-        : (isDark
-            ? Colors.white.withValues(alpha: 0.20)
-            : Colors.black.withValues(alpha: 0.14));
 
     return Tooltip(
       message: tooltip,
@@ -216,25 +166,15 @@ class _AccountNavPillBtn extends StatelessWidget {
             width: 38,
             height: 36,
             child: Center(
-              child: AnimatedContainer(
-                duration: animate ? BriskDurations.fast : Duration.zero,
-                curve: BriskCurves.easeOut,
+              child: Container(
                 width: 32,
                 height: 32,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: ringColor,
-                    width: active ? 2.2 : 1.5,
+                    color: active ? c.brandPrimary : c.borderStrong,
+                    width: active ? 2.0 : 1.0,
                   ),
-                  boxShadow: active
-                      ? [
-                          BoxShadow(
-                            color: p.accent.withValues(alpha: 0.36),
-                            blurRadius: 10,
-                          ),
-                        ]
-                      : null,
                 ),
                 alignment: Alignment.center,
                 child: BriskAvatar(

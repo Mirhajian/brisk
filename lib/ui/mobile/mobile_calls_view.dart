@@ -1,8 +1,5 @@
-import 'dart:ui';
-
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart' hide TextDirection;
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/theme.dart';
 import '../../services/call_controller.dart';
@@ -11,8 +8,8 @@ import '../../services/call_models.dart';
 import '../../services/models.dart';
 import '../../services/presence_store.dart';
 import '../../state/app_controller.dart';
+import '../design/design_system.dart';
 import '../new_chat_dialog.dart';
-import '../widgets/brisk_icons.dart';
 import 'mobile_motion.dart';
 
 /// Clean mobile Calls tab matching Brisk's frosted aesthetic.
@@ -74,7 +71,10 @@ class _MobileCallsViewState extends State<MobileCallsView> {
 
   @override
   Widget build(BuildContext context) {
-    final controller = widget.controller;
+    return ListenableBuilder(
+      listenable: widget.controller.roomsNotifier,
+      builder: (context, _) {
+        final controller = widget.controller;
     final callController = widget.callController;
     final p = context.palette;
     final s = controller.strings;
@@ -86,14 +86,12 @@ class _MobileCallsViewState extends State<MobileCallsView> {
         .where((r) => r.isDirect && !r.isInvite && !r.isAdminRoom)
         .toList();
 
-    final useBlur = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+    final c = context.briskColors;
     final headerHeight = 60.0 + mediaPadding.top;
-    final dividerColor = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.black.withValues(alpha: 0.07);
+    final dividerColor = c.borderSubtle;
 
     final headerRow = Padding(
-      padding: EdgeInsets.fromLTRB(
+      padding: EdgeInsetsDirectional.fromSTEB(
         20,
         mediaPadding.top,
         12,
@@ -104,31 +102,25 @@ class _MobileCallsViewState extends State<MobileCallsView> {
           Expanded(
             child: Text(
               isRtl ? 'تماس‌ها' : 'Calls',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                letterSpacing: isRtl ? 0 : -0.6,
-                color: fg,
+              style: BriskType.displayTitle(
+                isPersian: isRtl,
+                color: c.textPrimary,
               ),
             ),
           ),
           MobileScaleTap(
             onTap: () => showNewChatDialog(context, controller),
             child: Container(
-              width: 38,
-              height: 38,
+              width: 44,
+              height: 44,
               decoration: BoxDecoration(
-                color: p.accent.withValues(alpha: isDark ? 0.18 : 0.12),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: p.accent.withValues(alpha: 0.25),
-                  width: 0.75,
-                ),
+                color: c.brandPrimary,
+                borderRadius: BriskRadius.md,
               ),
               child: Icon(
-                Icons.add_call,
-                size: 20,
-                color: p.accent,
+                LucideIcons.plus,
+                size: 19,
+                color: c.brandOnPrimary,
               ),
             ),
           ),
@@ -367,41 +359,22 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                   valueListenable: _scrollOffset,
                   builder: (context, offset, child) {
                     final progress = (offset / _kCollapseDistance).clamp(0.0, 1.0);
-                    final baseAlpha = useBlur ? (isDark ? 0.72 : 0.78) : 0.92;
-                    final boost = (useBlur ? 0.12 : 0.04) * progress;
-                    final headerTint = useBlur
-                        ? (isDark
-                            ? p.sidebarBg.withValues(alpha: baseAlpha + boost)
-                            : Colors.white.withValues(alpha: baseAlpha + boost))
-                        : p.headerBg.withValues(alpha: baseAlpha + boost);
-                    final bar = Container(
+                    final headerColor = context.briskColors.surface1;
+                    return Container(
                       height: headerHeight,
                       decoration: BoxDecoration(
-                        color: headerTint,
+                        color: headerColor,
                         border: Border(
                           bottom: BorderSide(
                             color: dividerColor.withValues(
-                              alpha: dividerColor.a * (0.45 + 0.55 * progress),
+                              alpha: progress > 0.05 ? 1.0 : 0.65,
                             ),
-                            width: 0.7,
+                            width: 1.0,
                           ),
                         ),
                       ),
                       child: child,
                     );
-                    if (useBlur) {
-                      return ClipRect(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(
-                            sigmaX: 14,
-                            sigmaY: 14,
-                            tileMode: TileMode.clamp,
-                          ),
-                          child: bar,
-                        ),
-                      );
-                    }
-                    return bar;
                   },
                   child: headerRow,
                 ),
@@ -410,6 +383,8 @@ class _MobileCallsViewState extends State<MobileCallsView> {
           ],
         ),
       ),
+    );
+      },
     );
   }
 }
@@ -437,26 +412,14 @@ class _ActiveCallBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final activeGreen = const Color(0xFF2EA67D);
+    final c = context.briskColors;
     return MobileScaleTap(
       onTap: onReturn,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              activeGreen,
-              const Color(0xFF238A68),
-            ],
-          ),
-          borderRadius: BorderRadius.circular(18),
-          boxShadow: [
-            BoxShadow(
-              color: activeGreen.withValues(alpha: 0.30),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            ),
-          ],
+          color: c.statusOnline,
+          borderRadius: BriskRadius.md,
         ),
         child: Row(
           children: [
@@ -468,9 +431,9 @@ class _ActiveCallBanner extends StatelessWidget {
                 shape: BoxShape.circle,
               ),
               child: Icon(
-                call.isVideo ? Icons.videocam_rounded : Icons.call_rounded,
+                call.isVideo ? LucideIcons.video : LucideIcons.phone,
                 color: Colors.white,
-                size: 20,
+                size: 19,
               ),
             ),
             const SizedBox(width: 12),
@@ -483,32 +446,31 @@ class _ActiveCallBanner extends StatelessWidget {
                     call.peerName ?? (isRtl ? 'تماس فعال' : 'Active call'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: BriskType.labelStrong(
+                      isPersian: isRtl,
                       color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 1),
                   Text(
                     isRtl
-                        ? '${_phaseLabel()} · لمس برای بازگشت به تماس'
+                        ? '${BriskDigits.localize(_phaseLabel(), isPersian: true)} · لمس برای بازگشت به تماس'
                         : '${_phaseLabel()} · Tap to return to call',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.88),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
+                    style: BriskType.caption(
+                      isPersian: isRtl,
+                      color: Colors.white.withValues(alpha: 0.90),
+                      tabular: true,
                     ),
                   ),
                 ],
               ),
             ),
             Icon(
-              isRtl ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+              isRtl ? LucideIcons.chevronLeft : LucideIcons.chevronRight,
               color: Colors.white,
-              size: 22,
+              size: 20,
             ),
           ],
         ),
@@ -542,62 +504,23 @@ class _RecentCallRow extends StatelessWidget {
   final VoidCallback? onRedialVoice;
   final VoidCallback? onRedialVideo;
 
-  static final DateFormat _timeFmt = DateFormat('HH:mm');
-  static final DateFormat _weekdayFmt = DateFormat('EEE');
-  static final DateFormat _monthDayFmt = DateFormat('MMM d');
-  static final DateFormat _fullDateFmt = DateFormat('y/M/d');
+  static void _syncDayCache({required bool isRtl}) {}
 
-  static final Map<int, String> _timeCache = <int, String>{};
-  static int _cachedDayKey = -1;
-  static bool _cachedIsRtl = false;
-  static DateTime _cachedToday = DateTime(2000);
-  static int _cachedYear = 2000;
-
-  static void _syncDayCache({required bool isRtl}) {
-    final now = DateTime.now();
-    final dayKey = now.year * 10000 + now.month * 100 + now.day;
-    if (dayKey != _cachedDayKey || isRtl != _cachedIsRtl) {
-      _cachedDayKey = dayKey;
-      _cachedIsRtl = isRtl;
-      _cachedYear = now.year;
-      _cachedToday = DateTime(now.year, now.month, now.day);
-      _timeCache.clear();
-    } else if (_timeCache.length > 256) {
-      _timeCache.clear();
-    }
-  }
-
-  static String _formatDuration(int totalSeconds) {
+  static String _formatDuration(int totalSeconds, {required bool isRtl}) {
     final m = totalSeconds ~/ 60;
     final s = totalSeconds % 60;
-    return '$m:${s.toString().padLeft(2, '0')}';
+    return BriskDigits.localize(
+      '$m:${s.toString().padLeft(2, '0')}',
+      isPersian: isRtl,
+    );
   }
 
-  static String _formatTimestamp(int timestampMs, {required bool isRtl}) {
-    final cached = _timeCache[timestampMs];
-    if (cached != null) return cached;
-
-    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
-    final day = DateTime(dt.year, dt.month, dt.day);
-    final diffDays = _cachedToday.difference(day).inDays;
-
-    final formatted = diffDays <= 0
-        ? _timeFmt.format(dt)
-        : diffDays == 1
-            ? (isRtl ? 'دیروز' : 'Yesterday')
-            : diffDays < 7
-                ? _weekdayFmt.format(dt)
-                : dt.year == _cachedYear
-                    ? _monthDayFmt.format(dt)
-                    : _fullDateFmt.format(dt);
-    _timeCache[timestampMs] = formatted;
-    return formatted;
-  }
+  static String _formatTimestamp(int timestampMs, {required bool isRtl}) =>
+      BriskDateFormatter.formatChatListTime(timestampMs, isPersian: isRtl);
 
   @override
   Widget build(BuildContext context) {
-    final p = palette;
-    final fg = fgColor;
+    final c = context.briskColors;
     final isMissed = entry.outcome == CallOutcome.missed;
     final isDeclined = entry.outcome == CallOutcome.declined;
 
@@ -606,26 +529,26 @@ class _RecentCallRow extends StatelessWidget {
     final String outcomeLabel;
 
     if (isMissed) {
-      arrowColor = const Color(0xFFFF453A);
-      arrowIcon = Icons.call_missed_rounded;
+      arrowColor = c.statusDangerText;
+      arrowIcon = LucideIcons.phoneMissed;
       outcomeLabel = isRtl ? 'بی‌پاسخ' : 'Missed';
     } else if (isDeclined) {
-      arrowColor = const Color(0xFFFF453A);
+      arrowColor = c.statusDangerText;
       arrowIcon = entry.direction == CallDirection.incoming
-          ? Icons.call_missed_rounded
-          : Icons.call_missed_outgoing_rounded;
+          ? LucideIcons.phoneMissed
+          : LucideIcons.phoneOff;
       outcomeLabel = isRtl ? 'رد شده' : 'Declined';
     } else if (entry.outcome == CallOutcome.cancelled) {
-      arrowColor = const Color(0xFF4F8FF7);
-      arrowIcon = Icons.call_made_rounded;
+      arrowColor = c.brandText;
+      arrowIcon = LucideIcons.phoneOutgoing;
       outcomeLabel = isRtl ? 'لغو شده' : 'Cancelled';
     } else if (entry.direction == CallDirection.incoming) {
-      arrowColor = const Color(0xFF34C759);
-      arrowIcon = Icons.call_received_rounded;
+      arrowColor = c.statusOnline;
+      arrowIcon = LucideIcons.phoneIncoming;
       outcomeLabel = isRtl ? 'ورودی' : 'Incoming';
     } else {
-      arrowColor = const Color(0xFF4F8FF7);
-      arrowIcon = Icons.call_made_rounded;
+      arrowColor = c.brandText;
+      arrowIcon = LucideIcons.phoneOutgoing;
       outcomeLabel = isRtl ? 'خروجی' : 'Outgoing';
     }
 
@@ -634,7 +557,7 @@ class _RecentCallRow extends StatelessWidget {
         : (isRtl ? 'صوتی' : 'Voice');
     final durationLabel =
         (entry.outcome == CallOutcome.answered && entry.durationSeconds > 0)
-            ? ' · ${_formatDuration(entry.durationSeconds)}'
+            ? ' · ${_formatDuration(entry.durationSeconds, isRtl: isRtl)}'
             : '';
     final peerLabel = entry.peerName.trim().isNotEmpty
         ? entry.peerName.trim()
@@ -654,10 +577,12 @@ class _RecentCallRow extends StatelessWidget {
                     width: 44,
                     height: 44,
                     decoration: BoxDecoration(
-                      color: arrowColor.withValues(alpha: isDark ? 0.16 : 0.12),
+                      color: isMissed || isDeclined
+                          ? c.statusDangerSubtle
+                          : c.surface2,
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(arrowIcon, size: 21, color: arrowColor),
+                    child: Icon(arrowIcon, size: 19, color: arrowColor),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -672,20 +597,19 @@ class _RecentCallRow extends StatelessWidget {
                                 peerLabel,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: isMissed ? arrowColor : fg,
+                                style: BriskType.sectionTitle(
+                                  isPersian: isRtl,
+                                  color: isMissed ? arrowColor : c.textPrimary,
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Text(
                               _formatTimestamp(entry.timestampMs, isRtl: isRtl),
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: p.mutedText,
-                                fontFeatures: const [FontFeature.tabularFigures()],
+                              style: BriskType.micro(
+                                isPersian: isRtl,
+                                color: c.textMuted,
+                                tabular: true,
                               ),
                             ),
                           ],
@@ -695,10 +619,10 @@ class _RecentCallRow extends StatelessWidget {
                           children: [
                             Icon(
                               entry.isVideo
-                                  ? Icons.videocam_rounded
-                                  : Icons.call_rounded,
-                              size: 13.5,
-                              color: p.mutedText,
+                                  ? LucideIcons.video
+                                  : LucideIcons.phone,
+                              size: 13,
+                              color: c.textMuted,
                             ),
                             const SizedBox(width: 4),
                             Flexible(
@@ -706,15 +630,10 @@ class _RecentCallRow extends StatelessWidget {
                                 '$typeLabel · $outcomeLabel$durationLabel',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: isMissed
-                                      ? arrowColor.withValues(alpha: 0.9)
-                                      : p.mutedText,
-                                  fontWeight: isMissed
-                                      ? FontWeight.w500
-                                      : FontWeight.w400,
-                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                style: BriskType.caption(
+                                  isPersian: isRtl,
+                                  color: isMissed ? arrowColor : c.textSecondary,
+                                  tabular: true,
                                 ),
                               ),
                             ),
@@ -723,37 +642,37 @@ class _RecentCallRow extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 4),
                   MobileScaleTap(
                     onTap: onRedialVoice,
                     child: Container(
-                      width: 36,
-                      height: 36,
+                      width: 44,
+                      height: 44,
                       decoration: BoxDecoration(
-                        color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                        color: c.surface2,
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
-                        Icons.call_outlined,
-                        size: 18,
-                        color: onRedialVoice != null ? p.accent : p.mutedText,
+                        LucideIcons.phone,
+                        size: 17,
+                        color: onRedialVoice != null ? c.brandText : c.textMuted,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   MobileScaleTap(
                     onTap: onRedialVideo,
                     child: Container(
-                      width: 36,
-                      height: 36,
+                      width: 44,
+                      height: 44,
                       decoration: BoxDecoration(
-                        color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                        color: c.surface2,
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
-                        Icons.videocam_outlined,
-                        size: 19,
-                        color: onRedialVideo != null ? p.accent : p.mutedText,
+                        LucideIcons.video,
+                        size: 18,
+                        color: onRedialVideo != null ? c.brandText : c.textMuted,
                       ),
                     ),
                   ),
@@ -807,8 +726,7 @@ class _CallContactRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = palette;
-    final fg = fgColor;
+    final c = context.briskColors;
     final isOnline = presence?.isOnline ?? false;
     final subtitle = presence != null
         ? formatLastSeen(
@@ -826,12 +744,12 @@ class _CallContactRow extends StatelessWidget {
             child: Row(
               children: [
                 BriskAvatar(
-                  initials: room.initials,
-                  color: p.accent,
+                  initials: BriskAvatarHelper.initialsFor(room.displayName),
+                  color: BriskAvatarHelper.toneFor(room.id, c),
                   size: 46,
                   showStatusDot: isOnline,
-                  statusDotColor: const Color(0xFF2ECC71),
-                  statusRingColor: p.chatBg,
+                  statusDotColor: c.statusOnline,
+                  statusRingColor: c.canvas,
                   imageBytes: controller.cachedAvatarBytes(room.avatarUrl),
                   imageKey: room.avatarUrl,
                   imageLoader: room.avatarUrl != null
@@ -848,10 +766,9 @@ class _CallContactRow extends StatelessWidget {
                         room.displayName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                          color: fg,
+                        style: BriskType.sectionTitle(
+                          isPersian: isRtl,
+                          color: c.textPrimary,
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -859,46 +776,46 @@ class _CallContactRow extends StatelessWidget {
                         subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: isOnline ? const Color(0xFF2EA67D) : p.mutedText,
-                          fontWeight: isOnline ? FontWeight.w500 : FontWeight.w400,
+                        style: BriskType.caption(
+                          isPersian: isRtl,
+                          color: isOnline ? c.statusOnline : c.textMuted,
+                          weight: isOnline ? FontWeight.w500 : FontWeight.w400,
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 MobileScaleTap(
                   onTap: onVoiceCall,
                   child: Container(
-                    width: 38,
-                    height: 38,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
-                      color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                      color: c.surface2,
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
-                      Icons.call_outlined,
-                      size: 19,
-                      color: onVoiceCall != null ? p.accent : p.mutedText,
+                      LucideIcons.phone,
+                      size: 18,
+                      color: onVoiceCall != null ? c.brandText : c.textMuted,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 4),
                 MobileScaleTap(
                   onTap: onVideoCall,
                   child: Container(
-                    width: 38,
-                    height: 38,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
-                      color: p.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                      color: c.surface2,
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
-                      Icons.videocam_outlined,
-                      size: 20,
-                      color: onVideoCall != null ? p.accent : p.mutedText,
+                      LucideIcons.video,
+                      size: 19,
+                      color: onVideoCall != null ? c.brandText : c.textMuted,
                     ),
                   ),
                 ),
@@ -939,63 +856,15 @@ class _EmptyCallsState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = isDark ? Colors.white : const Color(0xFF141B22);
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 72,
-            height: 72,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: isDark ? 0.16 : 0.10),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.call_outlined, size: 32, color: accent),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            isRtl ? 'هنوز مخاطبی برای تماس نیست' : 'No contacts to call yet',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w700,
-              color: fg,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            isRtl
-                ? 'گفتگوی جدیدی آغاز کنید تا تماس صوتی یا تصویری برقرار کنید.'
-                : 'Start a direct chat to make crisp voice or video calls.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13.5,
-              color: muted,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 20),
-          MobileScaleTap(
-            onTap: onStartNew,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
-              decoration: BoxDecoration(
-                color: accent,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Text(
-                isRtl ? 'شروع گفتگو' : 'New Chat',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+    return BriskEmptyState(
+      icon: LucideIcons.phone,
+      title: isRtl ? 'هنوز مخاطبی برای تماس نیست' : 'No contacts to call yet',
+      subtitle: isRtl
+          ? 'گفتگوی جدیدی آغاز کنید تا تماس صوتی یا تصویری برقرار کنید.'
+          : 'Start a direct chat to make voice or video calls.',
+      actionLabel: isRtl ? 'شروع گفتگو' : 'New chat',
+      onAction: onStartNew,
+      isPersian: isRtl,
     );
   }
 }

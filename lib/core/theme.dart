@@ -1,30 +1,35 @@
 import 'package:flutter/material.dart';
 
+import '../ui/design/brisk_tokens.dart';
+
+/// Accent color choices derived from Brisk's palette (zero legacy third-party hexes).
 enum BriskAccent {
-  azure('Azure', Color(0xFF2EA6FF)),
-  ocean('Ocean', Color(0xFF3390EC)),
-  emerald('Emerald', Color(0xFF2EA67D)),
-  amber('Amber', Color(0xFFE59738)),
-  coral('Coral', Color(0xFFE0626E)),
-  indigo('Indigo', Color(0xFF6B7FF2));
+  azure('Cobalt', Color(0xFF1554DF)),
+  ocean('Glacier', Color(0xFF0369A1)),
+  emerald('Emerald', Color(0xFF15803D)),
+  amber('Amber', Color(0xFFB45309)),
+  coral('Crimson', Color(0xFFC81E1E)),
+  indigo('Indigo', Color(0xFF4338CA));
 
   const BriskAccent(this.label, this.color);
   final String label;
   final Color color;
 }
 
-/// Curated macOS-native inspired color themes for Brisk (original tokens).
+/// Curated Brisk theme presets (enum names kept stable for persisted settings).
 enum BriskThemePreset {
-  nightBlue('Night Blue', Brightness.dark),
-  tintedSlate('Tinted Slate', Brightness.dark),
-  dayClassic('Classic Day', Brightness.light),
-  dayCrisp('Crisp Day', Brightness.light);
+  nightBlue('Carbon Slate', Brightness.dark),
+  tintedSlate('Deep Graphite', Brightness.dark),
+  dayClassic('Warm Porcelain', Brightness.light),
+  dayCrisp('Porcelain', Brightness.light);
 
   const BriskThemePreset(this.label, this.brightness);
   final String label;
   final Brightness brightness;
 }
 
+/// Legacy compatibility extension kept for untouched Phase 2D screens while
+/// sourcing all colors from Brisk's Porcelain / Carbon Slate + Cobalt Ink system.
 class BriskPalette extends ThemeExtension<BriskPalette> {
   const BriskPalette({
     required this.sidebarBg,
@@ -73,100 +78,106 @@ class BriskPalette extends ThemeExtension<BriskPalette> {
   Color get outgoingBubble => outgoingBubbleBottom;
 
   static BriskPalette forPreset(BriskThemePreset preset, Color accent) {
+    final c = preset.brightness == Brightness.dark
+        ? BriskColors.dark
+        : BriskColors.light;
+
     return switch (preset) {
       BriskThemePreset.nightBlue => BriskPalette(
-          sidebarBg: const Color(0xFF17212B),
-          headerBg: const Color(0xFF17212B),
-          chatBg: const Color(0xFF0E1621),
-          infoBg: const Color(0xFF17212B),
-          surfaceElevated: const Color(0xFF1F2D3B),
-          searchFill: const Color(0xFF242F3D),
-          divider: const Color(0xFF101921),
-          incomingBubble: const Color(0xFF182533),
-          incomingBorder: const Color(0x14FFFFFF),
-          outgoingBubbleTop: Color.alphaBlend(accent.withValues(alpha: 0.36), const Color(0xFF2B5278)),
-          outgoingBubbleBottom: Color.alphaBlend(accent.withValues(alpha: 0.24), const Color(0xFF25486A)),
-          outgoingText: const Color(0xFFFFFFFF),
-          outgoingMeta: const Color(0xC2D5E7F8),
-          selectedChat: Color.alphaBlend(accent.withValues(alpha: 0.26), const Color(0xFF1D2C3D)),
-          hoverChat: const Color(0x0DFFFFFF),
-          codeBg: const Color(0xFF0B131B),
-          mutedText: const Color(0xFF7D93A8),
-          datePillBg: const Color(0xB8182533),
-          datePillText: const Color(0xFFD5E1EC),
-          accent: accent,
+          sidebarBg: c.surface1,
+          headerBg: c.surface1,
+          chatBg: c.canvas,
+          infoBg: c.surface1,
+          surfaceElevated: c.elevated,
+          searchFill: c.surface2,
+          divider: c.borderSubtle,
+          incomingBubble: c.bubbleIncoming,
+          incomingBorder: c.borderSubtle,
+          outgoingBubbleTop: c.bubbleOutgoing,
+          outgoingBubbleBottom: c.bubbleOutgoing,
+          outgoingText: c.bubbleOutgoingText,
+          outgoingMeta: c.bubbleOutgoingMeta,
+          selectedChat: c.surfaceSelected,
+          hoverChat: c.surfaceHover,
+          codeBg: c.canvas,
+          mutedText: c.textMuted,
+          datePillBg: c.surface2,
+          datePillText: c.textSecondary,
+          accent: c.brandPrimary,
         ),
       BriskThemePreset.tintedSlate => BriskPalette(
-          sidebarBg: const Color(0xFF23252D),
-          headerBg: const Color(0xFF23252D),
-          chatBg: const Color(0xFF191B22),
-          infoBg: const Color(0xFF23252D),
-          surfaceElevated: const Color(0xFF2E313B),
-          searchFill: const Color(0xFF323540),
-          divider: const Color(0xFF343844),
-          incomingBubble: const Color(0xFF2D303A),
-          incomingBorder: const Color(0x14FFFFFF),
-          outgoingBubbleTop: Color.alphaBlend(accent.withValues(alpha: 0.52), const Color(0xFF202530)),
-          outgoingBubbleBottom: Color.alphaBlend(accent.withValues(alpha: 0.40), const Color(0xFF1C2029)),
-          outgoingText: const Color(0xFFF5F6FA),
-          outgoingMeta: const Color(0xB8E0E4EE),
-          selectedChat: Color.alphaBlend(accent.withValues(alpha: 0.24), const Color(0xFF23252D)),
-          hoverChat: const Color(0x0EFFFFFF),
-          codeBg: const Color(0xFF15171D),
-          mutedText: const Color(0xFF9198A8),
-          datePillBg: const Color(0xBF282B35),
-          datePillText: const Color(0xFFDCE0E8),
-          accent: accent,
+          sidebarBg: const Color(0xFF161A22),
+          headerBg: const Color(0xFF161A22),
+          chatBg: const Color(0xFF0F131A),
+          infoBg: const Color(0xFF161A22),
+          surfaceElevated: const Color(0xFF232938),
+          searchFill: const Color(0xFF1E2431),
+          divider: const Color(0xFF293244),
+          incomingBubble: const Color(0xFF1E2431),
+          incomingBorder: const Color(0xFF2B3548),
+          outgoingBubbleTop: c.bubbleOutgoing,
+          outgoingBubbleBottom: c.bubbleOutgoing,
+          outgoingText: c.bubbleOutgoingText,
+          outgoingMeta: c.bubbleOutgoingMeta,
+          selectedChat: c.surfaceSelected,
+          hoverChat: const Color(0xFF252D3D),
+          codeBg: const Color(0xFF0F131A),
+          mutedText: c.textMuted,
+          datePillBg: const Color(0xFF1E2431),
+          datePillText: c.textSecondary,
+          accent: c.brandPrimary,
         ),
       BriskThemePreset.dayClassic => BriskPalette(
-          sidebarBg: const Color(0xFFFFFFFF),
-          headerBg: const Color(0xFFFFFFFF),
-          chatBg: const Color(0xFFDDE7DF),
-          infoBg: const Color(0xFFFFFFFF),
-          surfaceElevated: const Color(0xFFF6F8FA),
-          searchFill: const Color(0xFFF1F3F5),
-          divider: const Color(0xFFE6EAEE),
-          incomingBubble: const Color(0xFFFFFFFF),
-          incomingBorder: const Color(0x14000000),
-          outgoingBubbleTop: const Color(0xFFECFCE0),
-          outgoingBubbleBottom: const Color(0xFFE0F7D2),
-          outgoingText: const Color(0xFF11181C),
-          outgoingMeta: const Color(0xFF5A7F54),
-          selectedChat: Color.alphaBlend(accent.withValues(alpha: 0.14), const Color(0xFFFFFFFF)),
-          hoverChat: const Color(0x08000000),
-          codeBg: const Color(0xFFF2F5F7),
-          mutedText: const Color(0xFF707C88),
-          datePillBg: const Color(0xC83A5240),
-          datePillText: const Color(0xFFFFFFFF),
+          sidebarBg: c.surface1,
+          headerBg: c.surface1,
+          chatBg: const Color(0xFFF2F4F7),
+          infoBg: c.surface1,
+          surfaceElevated: c.elevated,
+          searchFill: const Color(0xFFE9EEF4),
+          divider: c.borderSubtle,
+          incomingBubble: c.bubbleIncoming,
+          incomingBorder: c.borderSubtle,
+          outgoingBubbleTop: c.bubbleOutgoing,
+          outgoingBubbleBottom: c.bubbleOutgoing,
+          outgoingText: c.bubbleOutgoingText,
+          outgoingMeta: c.bubbleOutgoingMeta,
+          selectedChat: c.surfaceSelected,
+          hoverChat: c.surfaceHover,
+          codeBg: c.surface2,
+          mutedText: c.textMuted,
+          datePillBg: c.surface2,
+          datePillText: c.textSecondary,
           accent: accent,
         ),
       BriskThemePreset.dayCrisp => BriskPalette(
-          sidebarBg: const Color(0xFFFFFFFF),
-          headerBg: const Color(0xFFFCFDFF),
-          chatBg: const Color(0xFFE9EFF5),
-          infoBg: const Color(0xFFFFFFFF),
-          surfaceElevated: const Color(0xFFF4F7FA),
-          searchFill: const Color(0xFFF0F3F7),
-          divider: const Color(0xFFE4E9EF),
-          incomingBubble: const Color(0xFFFFFFFF),
-          incomingBorder: const Color(0x12000000),
-          outgoingBubbleTop: Color.alphaBlend(accent.withValues(alpha: 0.90), const Color(0xFFFFFFFF)),
-          outgoingBubbleBottom: Color.alphaBlend(accent.withValues(alpha: 0.98), const Color(0xFF1D4E89)),
-          outgoingText: const Color(0xFFFFFFFF),
-          outgoingMeta: const Color(0xD6FFFFFF),
-          selectedChat: Color.alphaBlend(accent.withValues(alpha: 0.14), const Color(0xFFFFFFFF)),
-          hoverChat: const Color(0x08000000),
-          codeBg: const Color(0xFFF2F5F9),
-          mutedText: const Color(0xFF707E8C),
-          datePillBg: const Color(0xBD3E566E),
-          datePillText: const Color(0xFFFFFFFF),
+          sidebarBg: c.surface1,
+          headerBg: c.surface1,
+          chatBg: c.canvas,
+          infoBg: c.surface1,
+          surfaceElevated: c.elevated,
+          searchFill: c.surface2,
+          divider: c.borderSubtle,
+          incomingBubble: c.bubbleIncoming,
+          incomingBorder: c.borderSubtle,
+          outgoingBubbleTop: c.bubbleOutgoing,
+          outgoingBubbleBottom: c.bubbleOutgoing,
+          outgoingText: c.bubbleOutgoingText,
+          outgoingMeta: c.bubbleOutgoingMeta,
+          selectedChat: c.surfaceSelected,
+          hoverChat: c.surfaceHover,
+          codeBg: c.surface2,
+          mutedText: c.textMuted,
+          datePillBg: c.surface2,
+          datePillText: c.textSecondary,
           accent: accent,
         ),
     };
   }
 
-  static BriskPalette dark(Color accent) => forPreset(BriskThemePreset.nightBlue, accent);
-  static BriskPalette light(Color accent) => forPreset(BriskThemePreset.dayCrisp, accent);
+  static BriskPalette dark(Color accent) =>
+      forPreset(BriskThemePreset.nightBlue, accent);
+  static BriskPalette light(Color accent) =>
+      forPreset(BriskThemePreset.dayCrisp, accent);
 
   @override
   BriskPalette copyWith({
@@ -227,8 +238,10 @@ class BriskPalette extends ThemeExtension<BriskPalette> {
       divider: Color.lerp(divider, other.divider, t)!,
       incomingBubble: Color.lerp(incomingBubble, other.incomingBubble, t)!,
       incomingBorder: Color.lerp(incomingBorder, other.incomingBorder, t)!,
-      outgoingBubbleTop: Color.lerp(outgoingBubbleTop, other.outgoingBubbleTop, t)!,
-      outgoingBubbleBottom: Color.lerp(outgoingBubbleBottom, other.outgoingBubbleBottom, t)!,
+      outgoingBubbleTop:
+          Color.lerp(outgoingBubbleTop, other.outgoingBubbleTop, t)!,
+      outgoingBubbleBottom:
+          Color.lerp(outgoingBubbleBottom, other.outgoingBubbleBottom, t)!,
       outgoingText: Color.lerp(outgoingText, other.outgoingText, t)!,
       outgoingMeta: Color.lerp(outgoingMeta, other.outgoingMeta, t)!,
       selectedChat: Color.lerp(selectedChat, other.selectedChat, t)!,
@@ -245,59 +258,122 @@ class BriskPalette extends ThemeExtension<BriskPalette> {
 class BriskTheme {
   BriskTheme._();
 
-  static ThemeData build(Brightness brightness, BriskAccent accent, {BriskThemePreset? preset}) {
+  static ThemeData build(
+    Brightness brightness,
+    BriskAccent accent, {
+    BriskThemePreset? preset,
+  }) {
     final resolvedPreset = preset ??
-        (brightness == Brightness.dark ? BriskThemePreset.nightBlue : BriskThemePreset.dayCrisp);
+        (brightness == Brightness.dark
+            ? BriskThemePreset.nightBlue
+            : BriskThemePreset.dayCrisp);
+    final isDark = resolvedPreset.brightness == Brightness.dark;
+    final briskColors = isDark ? BriskColors.dark : BriskColors.light;
     final palette = BriskPalette.forPreset(resolvedPreset, accent.color);
-    final scheme = ColorScheme.fromSeed(
-      seedColor: accent.color,
+
+    final scheme = ColorScheme(
       brightness: resolvedPreset.brightness,
-      surface: palette.sidebarBg,
+      primary: briskColors.brandPrimary,
+      onPrimary: briskColors.brandOnPrimary,
+      primaryContainer: briskColors.brandSubtle,
+      onPrimaryContainer: briskColors.brandText,
+      secondary: briskColors.glacierAccent,
+      onSecondary: isDark ? briskColors.canvas : briskColors.brandOnPrimary,
+      secondaryContainer: briskColors.glacierSubtle,
+      onSecondaryContainer: briskColors.glacierAccent,
+      error: briskColors.statusDanger,
+      onError: briskColors.brandOnPrimary,
+      errorContainer: briskColors.statusDangerSubtle,
+      onErrorContainer: briskColors.statusDangerText,
+      surface: briskColors.surface1,
+      onSurface: briskColors.textPrimary,
+      surfaceContainerHighest: briskColors.surface2,
+      onSurfaceVariant: briskColors.textSecondary,
+      outline: briskColors.borderStrong,
+      outlineVariant: briskColors.borderSubtle,
+      shadow: isDark ? const Color(0xFF04070C) : const Color(0xFF0F172A),
+      scrim: briskColors.scrim,
     );
 
     return ThemeData(
       useMaterial3: true,
       brightness: resolvedPreset.brightness,
       colorScheme: scheme,
-      scaffoldBackgroundColor: palette.chatBg,
-      dividerColor: palette.divider,
-      extensions: [palette],
-      fontFamilyFallback: const ['Vazirmatn', '.AppleSystemUIFont', 'SF Pro Text', 'Helvetica Neue', 'Arial'],
+      fontFamily: BriskType.fontFamily,
+      scaffoldBackgroundColor: briskColors.canvas,
+      canvasColor: briskColors.canvas,
+      dividerColor: briskColors.borderSubtle,
+      dividerTheme: DividerThemeData(
+        color: briskColors.borderSubtle,
+        thickness: 1.0,
+        space: 1.0,
+      ),
+      iconTheme: IconThemeData(
+        color: briskColors.textSecondary,
+        size: 20,
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: briskColors.brandPrimary,
+        selectionColor: briskColors.surfaceSelected,
+        selectionHandleColor: briskColors.brandPrimary,
+      ),
+      extensions: <ThemeExtension<dynamic>>[briskColors, palette],
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: palette.searchFill,
+        fillColor: briskColors.surface2,
+        hintStyle: BriskType.bodyCompact(color: briskColors.textMuted),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide.none,
+          borderRadius: BriskRadius.md,
+          borderSide: BorderSide(color: briskColors.borderSubtle, width: 1.0),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide.none,
+          borderRadius: BriskRadius.md,
+          borderSide: BorderSide(color: briskColors.borderSubtle, width: 1.0),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide(color: palette.accent.withValues(alpha: 0.55), width: 1.2),
+          borderRadius: BriskRadius.md,
+          borderSide: BorderSide(color: briskColors.brandPrimary, width: 1.5),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BriskRadius.md,
+          borderSide: BorderSide(color: briskColors.statusDanger, width: 1.2),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BriskRadius.md,
+          borderSide: BorderSide(color: briskColors.statusDanger, width: 1.5),
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: BriskSpacing.sp12,
+          vertical: BriskSpacing.sp12,
+        ),
       ),
       tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 450),
         decoration: BoxDecoration(
-          color: palette.surfaceElevated,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: palette.divider),
+          color: briskColors.elevated,
+          borderRadius: BriskRadius.sm,
+          boxShadow: BriskElevation.floating(resolvedPreset.brightness),
         ),
-        textStyle: TextStyle(
-          fontSize: 11,
-          color: resolvedPreset.brightness == Brightness.dark ? Colors.white : const Color(0xFF1A1F24),
-        ),
+        textStyle: BriskType.caption(color: briskColors.textPrimary),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: palette.surfaceElevated,
-        elevation: 6,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: palette.divider),
+        color: briskColors.elevated,
+        elevation: 8,
+        shadowColor: isDark
+            ? const Color(0x7004070C)
+            : const Color(0x1F0F172A),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BriskRadius.md,
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: briskColors.elevated,
+        elevation: 12,
+        shadowColor: isDark
+            ? const Color(0x7004070C)
+            : const Color(0x1F0F172A),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BriskRadius.lg,
         ),
       ),
     );

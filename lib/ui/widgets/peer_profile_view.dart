@@ -4,14 +4,15 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart' hide TextDirection;
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../core/emoji/brisk_emoji.dart';
 import '../../core/localization.dart';
-import '../../core/theme.dart';
+import '../../core/text_direction.dart';
 import '../../platform/media_save_service.dart';
 import '../../services/models.dart';
 import '../../services/presence_store.dart';
-import 'brisk_icons.dart';
+import '../design/design_system.dart';
 import 'media_lightbox.dart';
 import 'user_profile_modal.dart';
 
@@ -19,8 +20,10 @@ enum _ProfileTab { members, media, files, links, security }
 
 /// Full-width center-pane Profile / Room View for a contact, group, or admin room.
 ///
-/// Keeps the right panel free for Emoji & Stickers while giving shared media,
-/// files, links, members, and encryption details generous breathing room.
+/// Built on the Phase 2C flat-tonal design system (`BriskColors`, `BriskType`,
+/// `BriskAvatarHelper`, `LucideIcons`, zero blur/glow, honest `RoomEncryptionState`
+/// warnings with zero decorative lock noise on hero avatars, and full RTL +
+/// Jalali / Persian digits).
 class PeerProfileView extends StatefulWidget {
   const PeerProfileView({
     super.key,
@@ -67,7 +70,8 @@ class PeerProfileView extends StatefulWidget {
   final void Function(String userId)? onMemberTap;
   final ValueChanged<String>? onBioSaved;
   final void Function(String emoji, String text)? onStatusSaved;
-  final void Function(ActivityKind kind, String title, String detail)? onActivitySaved;
+  final void Function(ActivityKind kind, String title, String detail)?
+      onActivitySaved;
   final Map<String, UserPresenceInfo> memberPresences;
   final bool reserveTrafficLightSpace;
 
@@ -77,7 +81,6 @@ class PeerProfileView extends StatefulWidget {
 
 class _PeerProfileViewState extends State<PeerProfileView> {
   static final RegExp _urlRegex = RegExp(r'https?://[^\s<>()\[\]]+');
-  static final DateFormat _shortDateFmt = DateFormat('MMM d, y');
   static const double _maxContentWidth = 720;
 
   late _ProfileTab _tab;
@@ -164,33 +167,28 @@ class _PeerProfileViewState extends State<PeerProfileView> {
     super.dispose();
   }
 
-  Color _avatarBase(String id) {
-    const palette = [
-      Color(0xFF4F8FF7),
-      Color(0xFF39A87B),
-      Color(0xFFE08B3E),
-      Color(0xFFD9647A),
-      Color(0xFF816EE8),
-      Color(0xFF3FA6B8),
-      Color(0xFF2EA66B),
-      Color(0xFFE06D53),
-      Color(0xFF5B86E5),
-      Color(0xFFC471ED),
-    ];
-    final hash = id.codeUnits.fold<int>(0, (acc, c) => (acc * 37 + c) & 0x7fffffff);
-    return palette[hash % palette.length];
-  }
-
   String _subtitleText(RoomSummary room, AppStrings s) {
     if (room.isDirect) {
-      if (room.isEncrypted) {
-        return s.isRtl
-            ? 'گفتگوی خصوصی · رمزنگاری سرتاسری'
-            : 'Private chat · End-to-end encrypted';
-      }
       return s.isRtl ? 'گفتگوی خصوصی' : 'Private chat';
     }
-    return '${room.memberCount} ${s.members}';
+    final countLabel = BriskDigits.localize(
+      '${room.memberCount}',
+      isPersian: s.isRtl,
+    );
+    return '$countLabel ${s.members}';
+  }
+
+  String _localizeCryptoState(String raw, bool isRtl) {
+    final normalized = raw.trim().toLowerCase();
+    return switch (normalized) {
+      'enabled' || 'active' => isRtl ? 'فعال' : 'Enabled',
+      'disabled' || 'inactive' || 'none' => isRtl ? 'غیرفعال' : 'Disabled',
+      'incomplete' => isRtl ? 'ناقص' : 'Incomplete',
+      'enabling' => isRtl ? 'در حال فعال‌سازی' : 'Enabling',
+      'disabling' => isRtl ? 'در حال غیرفعال‌سازی' : 'Disabling',
+      'unknown' || '' => isRtl ? 'نامشخص' : 'Unknown',
+      _ => raw,
+    };
   }
 
   List<_ExtractedLink> _extractLinks(List<ChatMessage> messages) {
@@ -200,14 +198,16 @@ class _PeerProfileViewState extends State<PeerProfileView> {
       for (final match in _urlRegex.allMatches(m.body)) {
         var raw = match.group(0);
         if (raw == null) continue;
-        while (raw!.isNotEmpty && _isTrailingPunctuation(raw.codeUnitAt(raw.length - 1))) {
+        while (raw!.isNotEmpty &&
+            _isTrailingPunctuation(raw.codeUnitAt(raw.length - 1))) {
           raw = raw.substring(0, raw.length - 1);
         }
         if (raw.isEmpty || !seen.add(raw)) continue;
         results.add(
           _ExtractedLink(
             url: raw,
-            host: Uri.tryParse(raw)?.host.replaceFirst(RegExp(r'^www\.'), '') ?? raw,
+            host: Uri.tryParse(raw)?.host.replaceFirst(RegExp(r'^www\.'), '') ??
+                raw,
             senderName: m.senderName,
             timestamp: m.timestamp,
           ),
@@ -239,12 +239,10 @@ class _PeerProfileViewState extends State<PeerProfileView> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final s = widget.strings;
     final room = widget.room;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryText = isDark ? const Color(0xFFF2F6FA) : const Color(0xFF141B22);
-    final avatarColor = room.isAdminRoom ? const Color(0xFFE88D38) : _avatarBase(room.id);
+    final avatarColor = BriskAvatarHelper.toneFor(room.avatarColorSeed, c);
 
     final mediaMsgs = widget.messages
         .where((m) => m.mediaKind == 'image' && m.mediaSourceJson != null)
@@ -286,61 +284,67 @@ class _PeerProfileViewState extends State<PeerProfileView> {
       ),
     ];
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.escape): widget.onBack,
-      },
-      child: Focus(
-        autofocus: true,
-        child: ColoredBox(
-          color: p.chatBg,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeader(p, s, room, primaryText),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final sidePad = math.max(20.0, (constraints.maxWidth - _maxContentWidth) / 2);
-                    return CustomScrollView(
-                      slivers: [
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(sidePad, 28, sidePad, 0),
-                          sliver: SliverToBoxAdapter(
-                            child: _buildHero(p, s, room, avatarColor, primaryText),
+    return Directionality(
+      textDirection: s.direction,
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.escape): widget.onBack,
+        },
+        child: Focus(
+          autofocus: true,
+          child: ColoredBox(
+            color: c.canvas,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(c, s, room),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final sidePad = math.max(
+                        20.0,
+                        (constraints.maxWidth - _maxContentWidth) / 2,
+                      );
+                      return CustomScrollView(
+                        slivers: [
+                          SliverPadding(
+                            padding:
+                                EdgeInsets.fromLTRB(sidePad, 20, sidePad, 0),
+                            sliver: SliverToBoxAdapter(
+                              child: _buildHero(c, s, room, avatarColor),
+                            ),
                           ),
-                        ),
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(sidePad, 26, sidePad, 0),
-                          sliver: SliverToBoxAdapter(
-                            child: _buildTabBar(p, tabs, primaryText),
+                          SliverPadding(
+                            padding:
+                                EdgeInsets.fromLTRB(sidePad, 18, sidePad, 0),
+                            sliver: SliverToBoxAdapter(
+                              child: _buildTabBar(c, s, tabs),
+                            ),
                           ),
-                        ),
-                        ..._buildActiveTabSlivers(
-                          p: p,
-                          s: s,
-                          room: room,
-                          sidePad: sidePad,
-                          primaryText: primaryText,
-                          isDark: isDark,
-                          mediaMsgs: mediaMsgs,
-                          fileMsgs: fileMsgs,
-                          links: links,
-                        ),
-                        const SliverToBoxAdapter(child: SizedBox(height: 36)),
-                      ],
-                    );
-                  },
+                          ..._buildActiveTabSlivers(
+                            c: c,
+                            s: s,
+                            room: room,
+                            sidePad: sidePad,
+                            mediaMsgs: mediaMsgs,
+                            fileMsgs: fileMsgs,
+                            links: links,
+                          ),
+                          const SliverToBoxAdapter(child: SizedBox(height: 36)),
+                        ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildHeader(BriskPalette p, AppStrings s, RoomSummary room, Color primaryText) {
+  Widget _buildHeader(BriskColors c, AppStrings s, RoomSummary room) {
     final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
     final topSafe = isMobile ? MediaQuery.paddingOf(context).top : 0.0;
     final extraTop = widget.reserveTrafficLightSpace ? 28.0 : 0.0;
@@ -348,53 +352,54 @@ class _PeerProfileViewState extends State<PeerProfileView> {
       height: 58 + extraTop + topSafe,
       padding: EdgeInsets.fromLTRB(12, extraTop + topSafe, 12, 0),
       decoration: BoxDecoration(
-        color: p.headerBg,
-        border: Border(bottom: BorderSide(color: p.divider)),
+        color: c.surface1,
+        border: Border(bottom: BorderSide(color: c.borderSubtle, width: 1.0)),
       ),
       child: Row(
         children: [
           _HeaderBackButton(
             label: s.back,
             isRtl: s.isRtl,
-            accent: p.accent,
             onTap: widget.onBack,
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: BriskSpacing.sp8),
           Expanded(
             child: Text(
               room.displayName,
+              textDirection: BidiDetector.detect(
+                room.displayName,
+                fallback: s.direction,
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: primaryText,
-                letterSpacing: -0.1,
+              style: BriskType.labelStrong(
+                isPersian: BidiDetector.containsRtl(room.displayName),
+                color: c.textPrimary,
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: BriskSpacing.sp8),
           if (!isMobile)
             Tooltip(
               message: '${s.close} (Esc)',
               child: InkWell(
-                borderRadius: BorderRadius.circular(7),
+                borderRadius: BriskRadius.sm,
                 onTap: widget.onBack,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: p.surfaceElevated,
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(color: p.divider),
+                    color: c.surface2,
+                    borderRadius: BriskRadius.sm,
+                    border: Border.all(color: c.borderSubtle, width: 1.0),
                   ),
                   child: Text(
                     'Esc',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      color: p.mutedText,
-                      letterSpacing: 0.2,
+                    style: BriskType.micro(
+                      color: c.textMuted,
+                      weight: FontWeight.w600,
+                      tabular: false,
                     ),
                   ),
                 ),
@@ -408,121 +413,81 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   Widget _buildHero(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     RoomSummary room,
     Color avatarColor,
-    Color primaryText,
   ) {
     final presence = widget.peerPresence;
     final showOnlineDot = presence?.isOnline == true &&
         (widget.isOwnProfile ||
             widget.lastSeenPrivacy != LastSeenPrivacy.nobody);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final hasBioSection =
         (presence?.hasBio == true) || widget.isOwnProfile;
     final hasActivitySection =
         (presence?.hasActivity == true) || widget.isOwnProfile;
     final hasStatusSection =
         (presence?.hasStatus == true) || widget.isOwnProfile;
+    final isRtl = s.isRtl;
 
     return Column(
       children: [
-        Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(3),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: showOnlineDot
-                      ? kBriskOnlineGreen.withValues(alpha: 0.55)
-                      : p.divider,
-                  width: 1.5,
-                ),
-              ),
-              child: BriskAvatar(
-                initials: room.initials,
-                color: avatarColor,
-                size: 92,
-                fontSize: 30,
-                imageKey: room.avatarUrl,
-                imageLoader: room.avatarUrl != null && widget.avatarLoader != null
-                    ? () => widget.avatarLoader!(room.avatarUrl!)
-                    : null,
-                child: room.isAdminRoom
-                    ? const Icon(Icons.terminal_rounded, color: Colors.white, size: 40)
-                    : null,
-              ),
-            ),
-            if (showOnlineDot)
-              Positioned(
-                right: 4,
-                bottom: 4,
-                child: Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: kBriskOnlineGreen,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: p.chatBg, width: 3.5),
-                  ),
-                ),
-              ),
-            if (room.isEncrypted)
-              Positioned(
-                left: showOnlineDot ? 2 : null,
-                right: showOnlineDot ? null : 2,
-                bottom: 2,
-                child: Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: p.headerBg,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: p.divider, width: 1.5),
-                  ),
-                  alignment: Alignment.center,
-                  child: const BriskLockGlyph(size: 13, color: Color(0xFF3CCB7F)),
-                ),
-              ),
-          ],
+        BriskAvatar(
+          initials: BriskAvatarHelper.initialsFor(room.displayName),
+          color: avatarColor,
+          size: 88,
+          fontSize: 28,
+          imageKey: room.avatarUrl,
+          imageLoader: room.avatarUrl != null && widget.avatarLoader != null
+              ? () => widget.avatarLoader!(room.avatarUrl!)
+              : null,
+          isOnline: showOnlineDot,
+          statusDotColor: c.statusOnline,
+          statusRingColor: c.canvas,
+          child: room.isAdminRoom
+              ? Icon(
+                  LucideIcons.terminal,
+                  color: BriskAvatarHelper.foregroundFor(avatarColor, c),
+                  size: 36,
+                )
+              : null,
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: BriskSpacing.sp16),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Flexible(
-              child: Text(
+              child: BriskEmojiText(
                 room.displayName,
                 textAlign: TextAlign.center,
+                textDirection: BidiDetector.detect(
+                  room.displayName,
+                  fallback: s.direction,
+                ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.35,
-                  color: primaryText,
-                  height: 1.2,
+                style: BriskType.displayTitle(
+                  isPersian: BidiDetector.containsRtl(room.displayName),
+                  color: c.textPrimary,
                 ),
               ),
             ),
             if (room.isAdminRoom) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: BriskSpacing.sp8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: Colors.orangeAccent.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(5),
+                  color: c.statusWarningSubtle,
+                  borderRadius: BriskRadius.sm,
+                  border: Border.all(color: c.statusWarningBorder, width: 1.0),
                 ),
                 child: Text(
                   s.adminBadge,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.orangeAccent,
+                  style: BriskType.micro(
+                    isPersian: isRtl,
+                    color: c.statusWarning,
+                    weight: FontWeight.w600,
+                    tabular: false,
                   ),
                 ),
               ),
@@ -534,15 +499,9 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3.5),
             decoration: BoxDecoration(
-              color: showOnlineDot
-                  ? kBriskOnlineGreen.withValues(alpha: 0.14)
-                  : p.surfaceElevated.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: showOnlineDot
-                    ? kBriskOnlineGreen.withValues(alpha: 0.30)
-                    : p.divider,
-              ),
+              color: c.surface1,
+              borderRadius: BriskRadius.full,
+              border: Border.all(color: c.borderSubtle, width: 1.0),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -551,36 +510,31 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                   Container(
                     width: 7,
                     height: 7,
-                    decoration: const BoxDecoration(
-                      color: kBriskOnlineGreen,
+                    decoration: BoxDecoration(
+                      color: c.statusOnline,
                       shape: BoxShape.circle,
                     ),
                   ),
                   const SizedBox(width: 6),
                 ],
                 Text(
-                  formatLastSeen(
-                    presence,
-                    isRtl: s.isRtl,
-                    privacy: widget.isOwnProfile
-                        ? LastSeenPrivacy.everybody
-                        : widget.lastSeenPrivacy,
+                  BriskDigits.localize(
+                    formatLastSeen(
+                      presence,
+                      isRtl: isRtl,
+                      privacy: widget.isOwnProfile
+                          ? LastSeenPrivacy.everybody
+                          : widget.lastSeenPrivacy,
+                    ),
+                    isPersian: isRtl,
                   ),
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: showOnlineDot ? kBriskOnlineGreen : p.mutedText,
+                  style: BriskType.caption(
+                    isPersian: isRtl,
+                    color: showOnlineDot ? c.statusOnline : c.textMuted,
+                    weight: FontWeight.w600,
+                    tabular: true,
                   ),
                 ),
-                if (room.isEncrypted) ...[
-                  const SizedBox(width: 7),
-                  Text(
-                    '·',
-                    style: TextStyle(color: p.mutedText.withValues(alpha: 0.6)),
-                  ),
-                  const SizedBox(width: 5),
-                  const BriskLockGlyph(size: 11, color: Color(0xFF3CCB7F)),
-                ],
               ],
             ),
           ),
@@ -588,24 +542,32 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           Text(
             _subtitleText(room, s),
             textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              color: p.mutedText,
-              fontWeight: FontWeight.w500,
+            style: BriskType.caption(
+              isPersian: isRtl,
+              color: c.textMuted,
+              tabular: true,
             ),
           ),
+        if (room.encryptionState != RoomEncryptionState.encrypted) ...[
+          const SizedBox(height: BriskSpacing.sp8),
+          BriskUnencryptedWarning(
+            state: room.encryptionState,
+            compact: false,
+            isPersian: isRtl,
+          ),
+        ],
         if (hasStatusSection) ...[
           const SizedBox(height: 10),
           if (_editingStatus && widget.isOwnProfile)
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 460),
-              child: _buildStatusEditor(p, s, primaryText, isDark),
+              child: _buildStatusEditor(c, s),
             )
           else
             ProfileStatusPill(
               emoji: presence?.statusEmoji ?? '',
               text: presence?.statusText ?? '',
-              placeholder: s.isRtl ? 'تنظیم وضعیت…' : 'Set status…',
+              placeholder: isRtl ? 'تنظیم وضعیت…' : 'Set status…',
               onTap: widget.isOwnProfile
                   ? () {
                       _statusEmojiController.text = presence?.statusEmoji ?? '';
@@ -616,16 +578,19 @@ class _PeerProfileViewState extends State<PeerProfileView> {
             ),
         ],
         if (room.topic != null && room.topic!.trim().isNotEmpty) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: BriskSpacing.sp12),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 520),
             child: Text(
               room.topic!.trim(),
               textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.45,
-                color: p.mutedText,
+              textDirection: BidiDetector.detect(
+                room.topic!.trim(),
+                fallback: s.direction,
+              ),
+              style: BriskType.bodyCompact(
+                isPersian: BidiDetector.containsRtl(room.topic!),
+                color: c.textSecondary,
               ),
             ),
           ),
@@ -638,28 +603,30 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           children: [
             if (widget.onVoiceCall != null)
               _ActionPill(
-                icon: Icons.call_outlined,
+                icon: LucideIcons.phone,
                 label: s.call,
+                isPersian: isRtl,
                 onTap: widget.onVoiceCall!,
               ),
             if (widget.onVideoCall != null)
               _ActionPill(
-                icon: Icons.videocam_outlined,
+                icon: LucideIcons.video,
                 label: s.videoCall,
+                isPersian: isRtl,
                 onTap: widget.onVideoCall!,
               ),
             _ActionPill(
-              icon: widget.isMuted
-                  ? Icons.notifications_off_rounded
-                  : Icons.notifications_active_outlined,
+              icon: widget.isMuted ? LucideIcons.bellOff : LucideIcons.bell,
               label: widget.isMuted ? s.unmute : s.mute,
+              isPersian: isRtl,
               active: widget.isMuted,
               onTap: widget.onToggleMute,
             ),
             if (widget.onSearchTap != null)
               _ActionPill(
-                icon: Icons.search_rounded,
+                icon: LucideIcons.search,
                 label: s.search,
+                isPersian: isRtl,
                 onTap: widget.onSearchTap!,
               ),
           ],
@@ -672,11 +639,10 @@ class _PeerProfileViewState extends State<PeerProfileView> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (hasActivitySection) ...[
-                  _buildActivitySection(p, s, presence, primaryText, isDark),
+                  _buildActivitySection(c, s, presence),
                   if (hasBioSection) const SizedBox(height: 10),
                 ],
-                if (hasBioSection)
-                  _buildBioSection(p, s, presence, primaryText, isDark),
+                if (hasBioSection) _buildBioSection(c, s, presence),
               ],
             ),
           ),
@@ -685,18 +651,42 @@ class _PeerProfileViewState extends State<PeerProfileView> {
     );
   }
 
-  Widget _buildStatusEditor(
-    BriskPalette p,
-    AppStrings s,
-    Color primaryText,
-    bool isDark,
-  ) {
+  InputDecoration _editorFieldDecoration(
+    BriskColors c,
+    String hint,
+    bool isRtl, {
+    EdgeInsets? padding,
+  }) =>
+      InputDecoration(
+        hintText: hint,
+        hintStyle: BriskType.caption(isPersian: isRtl, color: c.textMuted),
+        filled: true,
+        fillColor: c.surface2,
+        isDense: true,
+        contentPadding:
+            padding ?? const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        border: OutlineInputBorder(
+          borderRadius: BriskRadius.sm,
+          borderSide: BorderSide(color: c.borderSubtle),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BriskRadius.sm,
+          borderSide: BorderSide(color: c.borderSubtle),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BriskRadius.sm,
+          borderSide: BorderSide(color: c.glacierAccent, width: 1.5),
+        ),
+      );
+
+  Widget _buildStatusEditor(BriskColors c, AppStrings s) {
+    final isRtl = s.isRtl;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(BriskSpacing.sp12),
       decoration: BoxDecoration(
-        color: p.surfaceElevated,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: p.divider),
+        color: c.surface1,
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: c.borderSubtle, width: 1.0),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -708,29 +698,36 @@ class _PeerProfileViewState extends State<PeerProfileView> {
             children: [
               for (final emoji in kBriskQuickStatusEmojis)
                 InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => setState(() => _statusEmojiController.text = emoji),
+                  borderRadius: BriskRadius.sm,
+                  onTap: () =>
+                      setState(() => _statusEmojiController.text = emoji),
                   child: Container(
-                    width: 30,
-                    height: 30,
+                    width: 32,
+                    height: 32,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: _statusEmojiController.text.trim() == emoji
-                          ? p.accent.withValues(alpha: 0.22)
-                          : p.searchFill,
-                      borderRadius: BorderRadius.circular(8),
+                          ? c.surfaceSelected
+                          : c.surface2,
+                      borderRadius: BriskRadius.sm,
                       border: Border.all(
                         color: _statusEmojiController.text.trim() == emoji
-                            ? p.accent.withValues(alpha: 0.55)
-                            : Colors.transparent,
+                            ? c.borderSelected
+                            : c.borderSubtle,
                       ),
                     ),
-                    child: Text(emoji, style: const TextStyle(fontSize: 15)),
+                    child: Text(
+                      emoji,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontFamilyFallback: BriskType.emojiFallback,
+                      ),
+                    ),
                   ),
                 ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: BriskSpacing.sp8),
           Row(
             children: [
               SizedBox(
@@ -738,71 +735,68 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                 child: TextField(
                   controller: _statusEmojiController,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 15),
-                  decoration: InputDecoration(
-                    hintText: '🙂',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontFamilyFallback: BriskType.emojiFallback,
+                  ),
+                  decoration: _editorFieldDecoration(
+                    c,
+                    '🙂',
+                    isRtl,
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: BriskSpacing.sp8),
               Expanded(
                 child: TextField(
                   controller: _statusTextController,
                   autofocus: true,
-                  style: TextStyle(fontSize: 13, color: primaryText),
+                  style: BriskType.bodyCompact(
+                    isPersian: isRtl,
+                    color: c.textPrimary,
+                  ),
                   onSubmitted: (_) => _saveStatus(),
-                  decoration: InputDecoration(
-                    hintText: s.isRtl ? 'وضعیت شما…' : 'What are you up to?',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 9,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide.none,
-                    ),
+                  decoration: _editorFieldDecoration(
+                    c,
+                    isRtl ? 'وضعیت شما…' : 'What are you up to?',
+                    isRtl,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: BriskSpacing.sp8),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              TextButton(
+              BriskButton(
+                label: isRtl ? 'پاک کردن' : 'Clear',
+                variant: BriskButtonVariant.ghost,
+                compact: true,
+                isPersian: isRtl,
                 onPressed: () {
                   _statusEmojiController.clear();
                   _statusTextController.clear();
                   widget.onStatusSaved?.call('', '');
                   setState(() => _editingStatus = false);
                 },
-                child: Text(s.isRtl ? 'پاک کردن' : 'Clear'),
-              ),
-              TextButton(
-                onPressed: () => setState(() => _editingStatus = false),
-                child: Text(s.cancel),
               ),
               const SizedBox(width: 4),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: p.accent,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  minimumSize: const Size(0, 32),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                ),
+              BriskButton(
+                label: s.cancel,
+                variant: BriskButtonVariant.ghost,
+                compact: true,
+                isPersian: isRtl,
+                onPressed: () => setState(() => _editingStatus = false),
+              ),
+              const SizedBox(width: 6),
+              BriskButton(
+                label: isRtl ? 'ذخیره' : 'Save',
+                variant: BriskButtonVariant.primary,
+                compact: true,
+                isPersian: isRtl,
                 onPressed: _saveStatus,
-                child: Text(s.isRtl ? 'ذخیره' : 'Save'),
               ),
             ],
           ),
@@ -819,57 +813,57 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   Widget _buildBioSection(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     UserPresenceInfo? presence,
-    Color primaryText,
-    bool isDark,
   ) {
+    final isRtl = s.isRtl;
     final bioText = presence?.bio.trim() ?? '';
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: p.surfaceElevated,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: p.divider),
+        color: c.surface1,
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: c.borderSubtle, width: 1.0),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Icon(Icons.info_outline_rounded, size: 15, color: p.mutedText),
+              Icon(LucideIcons.info, size: 14, color: c.textMuted),
               const SizedBox(width: 6),
               Text(
-                s.isRtl ? 'بیوگرافی' : 'BIO',
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: s.isRtl ? 0 : 0.6,
-                  color: p.mutedText,
+                isRtl ? 'بیوگرافی' : 'Bio',
+                style: BriskType.micro(
+                  isPersian: isRtl,
+                  color: c.textMuted,
+                  weight: FontWeight.w600,
+                  tabular: false,
                 ),
               ),
               const Spacer(),
               if (widget.isOwnProfile && !_editingBio)
                 InkWell(
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BriskRadius.sm,
                   onTap: () {
                     _bioController.text = bioText;
                     setState(() => _editingBio = true);
                   },
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.edit_rounded, size: 13, color: p.accent),
+                        Icon(LucideIcons.pencil, size: 13, color: c.brandText),
                         const SizedBox(width: 4),
                         Text(
                           s.edit,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: p.accent,
+                          style: BriskType.caption(
+                            isPersian: isRtl,
+                            color: c.brandText,
+                            weight: FontWeight.w600,
                           ),
                         ),
                       ],
@@ -886,46 +880,43 @@ class _PeerProfileViewState extends State<PeerProfileView> {
               maxLines: 3,
               minLines: 2,
               maxLength: 240,
-              style: TextStyle(fontSize: 13.5, height: 1.4, color: primaryText),
-              decoration: InputDecoration(
-                hintText: s.isRtl
+              style: BriskType.bodyCompact(
+                isPersian: isRtl,
+                color: c.textPrimary,
+              ),
+              decoration: _editorFieldDecoration(
+                c,
+                isRtl
                     ? 'چند جمله کوتاه درباره خودتان بنویسید…'
                     : 'Add a short bio…',
-                isDense: true,
-                contentPadding: const EdgeInsets.all(10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
+                isRtl,
+                padding: const EdgeInsets.all(10),
               ),
             ),
             const SizedBox(height: 6),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(
+                BriskButton(
+                  label: s.cancel,
+                  variant: BriskButtonVariant.ghost,
+                  compact: true,
+                  isPersian: isRtl,
                   onPressed: () {
                     _bioController.text = bioText;
                     setState(() => _editingBio = false);
                   },
-                  child: Text(s.cancel),
                 ),
                 const SizedBox(width: 6),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: p.accent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    minimumSize: const Size(0, 32),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                  ),
+                BriskButton(
+                  label: isRtl ? 'ذخیره' : 'Save',
+                  variant: BriskButtonVariant.primary,
+                  compact: true,
+                  isPersian: isRtl,
                   onPressed: () {
                     widget.onBioSaved?.call(_bioController.text.trim());
                     setState(() => _editingBio = false);
                   },
-                  child: Text(s.isRtl ? 'ذخیره' : 'Save'),
                 ),
               ],
             ),
@@ -933,14 +924,18 @@ class _PeerProfileViewState extends State<PeerProfileView> {
             SelectableText(
               bioText.isNotEmpty
                   ? bioText
-                  : (s.isRtl
+                  : (isRtl
                       ? 'برای افزودن بیوگرافی روی ویرایش بزنید…'
                       : 'Add a short bio about yourself…'),
-              style: TextStyle(
-                fontSize: 13.5,
-                height: 1.45,
-                color: bioText.isNotEmpty ? primaryText : p.mutedText,
-                fontStyle: bioText.isEmpty ? FontStyle.italic : FontStyle.normal,
+              textDirection: BidiDetector.detect(
+                bioText.isNotEmpty ? bioText : (isRtl ? 'ف' : 'A'),
+                fallback: s.direction,
+              ),
+              style: BriskType.bodyCompact(
+                isPersian: bioText.isNotEmpty
+                    ? BidiDetector.containsRtl(bioText)
+                    : isRtl,
+                color: bioText.isNotEmpty ? c.textPrimary : c.textMuted,
               ),
             ),
         ],
@@ -949,12 +944,11 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   Widget _buildActivitySection(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     UserPresenceInfo? presence,
-    Color primaryText,
-    bool isDark,
   ) {
+    final isRtl = s.isRtl;
     if (_editingActivity && widget.isOwnProfile) {
       final presets = <ActivityKind>[
         ActivityKind.videoCall,
@@ -969,30 +963,30 @@ class _PeerProfileViewState extends State<PeerProfileView> {
       return Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: p.surfaceElevated,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: p.divider),
+          color: c.surface1,
+          borderRadius: BriskRadius.md,
+          border: Border.all(color: c.borderSubtle, width: 1.0),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              s.isRtl ? 'تنظیم فعالیت فعلی' : 'SET CURRENT ACTIVITY',
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: s.isRtl ? 0 : 0.6,
-                color: p.mutedText,
+              isRtl ? 'تنظیم فعالیت فعلی' : 'Set current activity',
+              style: BriskType.micro(
+                isPersian: isRtl,
+                color: c.textMuted,
+                weight: FontWeight.w600,
+                tabular: false,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: BriskSpacing.sp8),
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
                 for (final kind in presets)
                   InkWell(
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BriskRadius.full,
                     onTap: () => setState(() {
                       _selectedActivityKind = kind;
                       if (kind == ActivityKind.none) {
@@ -1001,22 +995,20 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                       }
                     }),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
                       decoration: BoxDecoration(
                         color: _selectedActivityKind == kind
-                            ? (kind == ActivityKind.none
-                                    ? p.mutedText
-                                    : activityKindColor(kind))
-                                .withValues(alpha: 0.20)
-                            : p.searchFill,
-                        borderRadius: BorderRadius.circular(999),
+                            ? c.surfaceSelected
+                            : c.surface2,
+                        borderRadius: BriskRadius.full,
                         border: Border.all(
                           color: _selectedActivityKind == kind
-                              ? (kind == ActivityKind.none
-                                      ? p.mutedText
-                                      : activityKindColor(kind))
-                                  .withValues(alpha: 0.55)
-                              : p.divider,
+                              ? c.borderSelected
+                              : c.borderSubtle,
+                          width: 1.0,
                         ),
                       ),
                       child: Row(
@@ -1024,26 +1016,25 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                         children: [
                           Icon(
                             kind == ActivityKind.none
-                                ? Icons.close_rounded
+                                ? LucideIcons.x
                                 : activityKindIcon(kind),
                             size: 13.5,
                             color: _selectedActivityKind == kind
                                 ? (kind == ActivityKind.none
-                                    ? p.mutedText
+                                    ? c.textMuted
                                     : activityKindColor(kind))
-                                : p.mutedText,
+                                : c.textMuted,
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            activityKindLabel(kind, isRtl: s.isRtl),
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
+                            activityKindLabel(kind, isRtl: isRtl),
+                            style: BriskType.micro(
+                              isPersian: isRtl,
                               color: _selectedActivityKind == kind
-                                  ? (kind == ActivityKind.none
-                                      ? primaryText
-                                      : activityKindColor(kind))
-                                  : p.mutedText,
+                                  ? c.textPrimary
+                                  : c.textSecondary,
+                              weight: FontWeight.w600,
+                              tabular: false,
                             ),
                           ),
                         ],
@@ -1056,44 +1047,39 @@ class _PeerProfileViewState extends State<PeerProfileView> {
               const SizedBox(height: 10),
               TextField(
                 controller: _activityTitleController,
-                style: TextStyle(fontSize: 13, color: primaryText),
-                decoration: InputDecoration(
-                  hintText: switch (_selectedActivityKind) {
-                    ActivityKind.playing => s.isRtl ? 'نام بازی…' : 'Game name…',
+                style: BriskType.bodyCompact(
+                  isPersian: isRtl,
+                  color: c.textPrimary,
+                ),
+                decoration: _editorFieldDecoration(
+                  c,
+                  switch (_selectedActivityKind) {
+                    ActivityKind.playing =>
+                      isRtl ? 'نام بازی…' : 'Game name…',
                     ActivityKind.listening =>
-                      s.isRtl ? 'آهنگ یا پادکست…' : 'Track or playlist…',
+                      isRtl ? 'آهنگ یا پادکست…' : 'Track or playlist…',
                     ActivityKind.videoCall || ActivityKind.voiceCall =>
-                      s.isRtl ? 'نام اتاق تماس…' : 'Call room (optional)…',
+                      isRtl ? 'نام اتاق تماس…' : 'Call room (optional)…',
                     ActivityKind.coding =>
-                      s.isRtl ? 'نام پروژه…' : 'Project name (optional)…',
-                    _ => s.isRtl ? 'عنوان فعالیت…' : 'Activity title…',
+                      isRtl ? 'نام پروژه…' : 'Project name (optional)…',
+                    _ => isRtl ? 'عنوان فعالیت…' : 'Activity title…',
                   },
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 9,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide.none,
-                  ),
+                  isRtl,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: BriskSpacing.sp8),
               TextField(
                 controller: _activityDetailController,
-                style: TextStyle(fontSize: 12.5, color: primaryText),
-                decoration: InputDecoration(
-                  hintText: s.isRtl ? 'جزئیات (اختیاری)' : 'Details (optional)',
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide.none,
-                  ),
+                style: BriskType.caption(
+                  isPersian: isRtl,
+                  color: c.textPrimary,
+                ),
+                decoration: _editorFieldDecoration(
+                  c,
+                  isRtl ? 'جزئیات (اختیاری)' : 'Details (optional)',
+                  isRtl,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 ),
               ),
             ],
@@ -1101,28 +1087,27 @@ class _PeerProfileViewState extends State<PeerProfileView> {
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(
+                BriskButton(
+                  label: s.cancel,
+                  variant: BriskButtonVariant.ghost,
+                  compact: true,
+                  isPersian: isRtl,
                   onPressed: () {
                     _selectedActivityKind =
                         presence?.activityKind ?? ActivityKind.none;
-                    _activityTitleController.text = presence?.activityTitle ?? '';
+                    _activityTitleController.text =
+                        presence?.activityTitle ?? '';
                     _activityDetailController.text =
                         presence?.activityDetail ?? '';
                     setState(() => _editingActivity = false);
                   },
-                  child: Text(s.cancel),
                 ),
                 const SizedBox(width: 6),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: p.accent,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    minimumSize: const Size(0, 32),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                  ),
+                BriskButton(
+                  label: isRtl ? 'ذخیره' : 'Save',
+                  variant: BriskButtonVariant.primary,
+                  compact: true,
+                  isPersian: isRtl,
                   onPressed: () {
                     widget.onActivitySaved?.call(
                       _selectedActivityKind,
@@ -1135,7 +1120,6 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                     );
                     setState(() => _editingActivity = false);
                   },
-                  child: Text(s.isRtl ? 'ذخیره' : 'Save'),
                 ),
               ],
             ),
@@ -1147,12 +1131,14 @@ class _PeerProfileViewState extends State<PeerProfileView> {
     if (presence != null && presence.hasActivity) {
       return ProfileActivityCard(
         presence: presence,
-        isRtl: s.isRtl,
+        isRtl: isRtl,
         trailing: widget.isOwnProfile
-            ? IconButton(
+            ? BriskIconButton(
                 tooltip: s.edit,
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.edit_rounded, size: 16, color: p.mutedText),
+                size: 32,
+                iconSize: 15,
+                color: c.textMuted,
+                icon: const Icon(LucideIcons.pencil),
                 onPressed: () {
                   _selectedActivityKind = presence.activityKind;
                   _activityTitleController.text = presence.activityTitle;
@@ -1164,86 +1150,84 @@ class _PeerProfileViewState extends State<PeerProfileView> {
       );
     }
 
-    // Own profile with no active activity: show compact invite button.
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BriskRadius.md,
       onTap: () => setState(() => _editingActivity = true),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         decoration: BoxDecoration(
-          color: p.surfaceElevated.withValues(alpha: 0.65),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: p.divider),
+          color: c.surface1,
+          borderRadius: BriskRadius.md,
+          border: Border.all(color: c.borderSubtle, width: 1.0),
         ),
         child: Row(
           children: [
-            Icon(Icons.bolt_rounded, size: 18, color: p.accent),
-            const SizedBox(width: 8),
-            Text(
-              s.isRtl ? 'تنظیم فعالیت فعلی (تماس، بازی، موسیقی…)' : 'Set current activity (call, playing, listening…)',
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-                color: p.mutedText,
+            Icon(LucideIcons.zap, size: 17, color: c.brandText),
+            const SizedBox(width: BriskSpacing.sp8),
+            Expanded(
+              child: Text(
+                isRtl
+                    ? 'تنظیم فعالیت فعلی (تماس، بازی، موسیقی…)'
+                    : 'Set current activity (call, playing, listening…)',
+                style: BriskType.caption(
+                  isPersian: isRtl,
+                  color: c.textSecondary,
+                ),
               ),
             ),
-            const Spacer(),
-            Icon(Icons.add_rounded, size: 18, color: p.mutedText),
+            Icon(LucideIcons.plus, size: 17, color: c.textMuted),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildTabBar(BriskPalette p, List<_TabSpec> tabs, Color primaryText) {
+  Widget _buildTabBar(BriskColors c, AppStrings s, List<_TabSpec> tabs) {
     return Container(
+      width: double.infinity,
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: p.divider)),
+        border: Border(bottom: BorderSide(color: c.borderSubtle, width: 1.0)),
       ),
-      child: Row(
-        children: [
-          for (final spec in tabs)
-            Expanded(
-              child: _ProfileTabButton(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final spec in tabs)
+              _ProfileTabButton(
                 label: spec.label,
                 count: spec.count,
+                isPersian: s.isRtl,
                 active: _tab == spec.tab,
-                accent: p.accent,
-                inactiveColor: p.mutedText,
-                activeTextColor: primaryText,
                 onTap: () => setState(() => _tab = spec.tab),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   List<Widget> _buildActiveTabSlivers({
-    required BriskPalette p,
+    required BriskColors c,
     required AppStrings s,
     required RoomSummary room,
     required double sidePad,
-    required Color primaryText,
-    required bool isDark,
     required List<ChatMessage> mediaMsgs,
     required List<ChatMessage> fileMsgs,
     required List<_ExtractedLink> links,
   }) {
     return switch (_tab) {
-      _ProfileTab.members => _buildMembersSlivers(p, s, sidePad, primaryText),
-      _ProfileTab.media => _buildMediaSlivers(p, s, sidePad, mediaMsgs),
-      _ProfileTab.files => _buildFilesSlivers(p, s, sidePad, primaryText, fileMsgs),
-      _ProfileTab.links => _buildLinksSlivers(p, s, sidePad, primaryText, links),
-      _ProfileTab.security => _buildSecuritySlivers(p, s, room, sidePad, primaryText, isDark),
+      _ProfileTab.members => _buildMembersSlivers(c, s, sidePad),
+      _ProfileTab.media => _buildMediaSlivers(c, s, sidePad, mediaMsgs),
+      _ProfileTab.files => _buildFilesSlivers(c, s, sidePad, fileMsgs),
+      _ProfileTab.links => _buildLinksSlivers(c, s, sidePad, links),
+      _ProfileTab.security => _buildSecuritySlivers(c, s, room, sidePad),
     };
   }
 
   List<Widget> _buildMembersSlivers(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     double sidePad,
-    Color primaryText,
   ) {
     if (widget.members.isEmpty) {
       return [
@@ -1251,9 +1235,9 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           padding: EdgeInsets.fromLTRB(sidePad, 28, sidePad, 0),
           sliver: SliverToBoxAdapter(
             child: _EmptySectionState(
-              icon: Icons.group_outlined,
+              icon: LucideIcons.users,
               message: s.members,
-              palette: p,
+              isPersian: s.isRtl,
             ),
           ),
         ),
@@ -1274,42 +1258,44 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                 ? formatActivitySubtitle(memberPresence, isRtl: s.isRtl)
                 : null;
             final statusText = memberPresence != null && memberPresence.hasStatus
-                ? '${memberPresence.statusEmoji} ${memberPresence.statusText}'.trim()
+                ? '${memberPresence.statusEmoji} ${memberPresence.statusText}'
+                    .trim()
                 : null;
             final subLine = activitySub ?? statusText;
-            final initial = m.displayName.trim().isNotEmpty
-                ? String.fromCharCode(m.displayName.trim().runes.first).toUpperCase()
-                : '?';
             return Material(
-              color: p.surfaceElevated,
-              borderRadius: BorderRadius.circular(12),
+              color: c.surface1,
+              borderRadius: BriskRadius.md,
               child: InkWell(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BriskRadius.md,
                 onTap: widget.onMemberTap != null
                     ? () => widget.onMemberTap!(m.userId)
                     : null,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: BriskSpacing.sp12,
+                    vertical: 10,
+                  ),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: p.divider),
+                    borderRadius: BriskRadius.md,
+                    border: Border.all(color: c.borderSubtle, width: 1.0),
                   ),
                   child: Row(
                     children: [
                       BriskAvatar(
-                        initials: initial,
-                        color: _avatarBase(m.userId),
+                        initials: BriskAvatarHelper.initialsFor(m.displayName),
+                        color: BriskAvatarHelper.toneFor(m.userId, c),
                         size: 38,
                         fontSize: 13.5,
                         imageKey: m.avatarUrl,
-                        imageLoader: m.avatarUrl != null && widget.avatarLoader != null
-                            ? () => widget.avatarLoader!(m.avatarUrl!)
-                            : null,
-                        showStatusDot: isOnline,
-                        statusDotColor: kBriskOnlineGreen,
-                        statusRingColor: p.surfaceElevated,
+                        imageLoader:
+                            m.avatarUrl != null && widget.avatarLoader != null
+                                ? () => widget.avatarLoader!(m.avatarUrl!)
+                                : null,
+                        isOnline: isOnline,
+                        statusDotColor: c.statusOnline,
+                        statusRingColor: c.surface1,
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: BriskSpacing.sp12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1317,14 +1303,15 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                             Row(
                               children: [
                                 Flexible(
-                                  child: Text(
+                                  child: BriskEmojiText(
                                     m.displayName,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: primaryText,
+                                    style: BriskType.bodyCompact(
+                                      isPersian:
+                                          BidiDetector.containsRtl(m.displayName),
+                                      color: c.textPrimary,
+                                      weight: FontWeight.w600,
                                     ),
                                   ),
                                 ),
@@ -1333,8 +1320,8 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                                   Container(
                                     width: 6.5,
                                     height: 6.5,
-                                    decoration: const BoxDecoration(
-                                      color: kBriskOnlineGreen,
+                                    decoration: BoxDecoration(
+                                      color: c.statusOnline,
                                       shape: BoxShape.circle,
                                     ),
                                   ),
@@ -1344,16 +1331,21 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                             const SizedBox(height: 2),
                             Text(
                               subLine ?? m.userId,
+                              textDirection:
+                                  subLine == null ? TextDirection.ltr : null,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
+                              style: BriskType.caption(
+                                isPersian: subLine != null &&
+                                    BidiDetector.containsRtl(subLine),
                                 color: activitySub != null
-                                    ? activityKindColor(memberPresence!.activityKind)
-                                    : p.mutedText,
-                                fontWeight: activitySub != null
+                                    ? activityKindColor(
+                                        memberPresence!.activityKind,
+                                      )
+                                    : c.textMuted,
+                                weight: activitySub != null
                                     ? FontWeight.w500
-                                    : FontWeight.normal,
+                                    : FontWeight.w400,
                               ),
                             ),
                           ],
@@ -1361,28 +1353,29 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                       ),
                       if (m.role != 'Member')
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
                           decoration: BoxDecoration(
-                            color: p.accent.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(6),
+                            color: c.brandSubtle,
+                            borderRadius: BriskRadius.sm,
                           ),
                           child: Text(
                             m.role,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: p.accent,
-                              fontWeight: FontWeight.w600,
+                            style: BriskType.micro(
+                              color: c.brandText,
+                              weight: FontWeight.w600,
+                              tabular: false,
                             ),
                           ),
                         ),
                       if (widget.onMemberTap != null) ...[
                         const SizedBox(width: 4),
                         Icon(
-                          s.isRtl
-                              ? Icons.chevron_left_rounded
-                              : Icons.chevron_right_rounded,
-                          size: 18,
-                          color: p.mutedText.withValues(alpha: 0.7),
+                          LucideIcons.chevronRightDir,
+                          size: 16,
+                          color: c.textMuted,
                         ),
                       ],
                     ],
@@ -1397,7 +1390,7 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   List<Widget> _buildMediaSlivers(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     double sidePad,
     List<ChatMessage> mediaMsgs,
@@ -1408,9 +1401,9 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           padding: EdgeInsets.fromLTRB(sidePad, 28, sidePad, 0),
           sliver: SliverToBoxAdapter(
             child: _EmptySectionState(
-              icon: Icons.photo_library_outlined,
+              icon: LucideIcons.images,
               message: s.noSharedMedia,
-              palette: p,
+              isPersian: s.isRtl,
             ),
           ),
         ),
@@ -1429,11 +1422,15 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           delegate: SliverChildBuilderDelegate(
             (_, i) {
               final msg = mediaMsgs[i];
+              final dateStr = BriskDateFormatter.formatChatListTime(
+                msg.timestampMs,
+                isPersian: s.isRtl,
+              );
               return _MediaThumbTile(
                 mediaSourceJson: msg.mediaSourceJson!,
                 mediaLoader: widget.mediaLoader!,
                 title: msg.senderName,
-                subtitle: _shortDateFmt.format(msg.timestamp),
+                subtitle: dateStr,
                 onOpenGallery: () => showMediaGalleryLightbox(
                   context: context,
                   initialIndex: i,
@@ -1442,11 +1439,16 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                       MediaLightboxItem(
                         loader: () => widget.mediaLoader!(m.mediaSourceJson!),
                         title: m.senderName,
-                        subtitle: _shortDateFmt.format(m.timestamp),
+                        subtitle: BriskDateFormatter.formatChatListTime(
+                          m.timestampMs,
+                          isPersian: s.isRtl,
+                        ),
                         filename: m.mediaFilename,
                         caption: (m.body.trim().isNotEmpty &&
                                 m.body.trim().toLowerCase() !=
-                                    (m.mediaFilename ?? '').trim().toLowerCase())
+                                    (m.mediaFilename ?? '')
+                                        .trim()
+                                        .toLowerCase())
                             ? m.body.trim()
                             : null,
                       ),
@@ -1462,10 +1464,9 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   List<Widget> _buildFilesSlivers(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     double sidePad,
-    Color primaryText,
     List<ChatMessage> fileMsgs,
   ) {
     if (fileMsgs.isEmpty) {
@@ -1474,9 +1475,9 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           padding: EdgeInsets.fromLTRB(sidePad, 28, sidePad, 0),
           sliver: SliverToBoxAdapter(
             child: _EmptySectionState(
-              icon: Icons.folder_open_rounded,
+              icon: LucideIcons.folderOpen,
               message: s.noSharedFiles,
-              palette: p,
+              isPersian: s.isRtl,
             ),
           ),
         ),
@@ -1491,20 +1492,28 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           separatorBuilder: (_, _) => const SizedBox(height: 6),
           itemBuilder: (_, i) {
             final m = fileMsgs[i];
-            final (icon, badgeColor) = switch (m.mediaKind) {
-              'video' => (Icons.videocam_rounded, const Color(0xFF6B7FF2)),
-              'audio' => (Icons.graphic_eq_rounded, const Color(0xFF2EA67D)),
-              _ => (Icons.insert_drive_file_rounded, p.accent),
+            final (icon, iconColor) = switch (m.mediaKind) {
+              'video' => (LucideIcons.video, c.glacierAccent),
+              'audio' => (LucideIcons.audioLines, c.statusOnline),
+              _ => (LucideIcons.fileText, c.brandText),
             };
-            final title = (m.mediaFilename != null && m.mediaFilename!.isNotEmpty)
-                ? m.mediaFilename!
-                : m.body;
+            final title =
+                (m.mediaFilename != null && m.mediaFilename!.isNotEmpty)
+                    ? m.mediaFilename!
+                    : m.body;
+            final dateStr = BriskDateFormatter.formatChatListTime(
+              m.timestampMs,
+              isPersian: s.isRtl,
+            );
             return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(
+                horizontal: BriskSpacing.sp12,
+                vertical: 10,
+              ),
               decoration: BoxDecoration(
-                color: p.surfaceElevated,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.divider),
+                color: c.surface1,
+                borderRadius: BriskRadius.md,
+                border: Border.all(color: c.borderSubtle, width: 1.0),
               ),
               child: Row(
                 children: [
@@ -1512,12 +1521,13 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: badgeColor.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(10),
+                      color: c.surface2,
+                      borderRadius: BriskRadius.sm,
                     ),
-                    child: Icon(icon, size: 20, color: badgeColor),
+                    alignment: Alignment.center,
+                    child: Icon(icon, size: 19, color: iconColor),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: BriskSpacing.sp12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1526,29 +1536,38 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: primaryText,
+                          style: BriskType.bodyCompact(
+                            isPersian: BidiDetector.containsRtl(title),
+                            color: c.textPrimary,
+                            weight: FontWeight.w600,
                           ),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${m.senderName} · ${_shortDateFmt.format(m.timestamp)}',
+                          '${m.senderName} · $dateStr',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11.5, color: p.mutedText),
+                          style: BriskType.caption(
+                            isPersian: s.isRtl,
+                            color: c.textMuted,
+                            tabular: true,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  if (m.mediaSourceJson != null && widget.mediaLoader != null) ...[
-                    IconButton(
-                      tooltip: s.isRtl ? 'ذخیره در Downloads' : 'Save to Downloads',
-                      visualDensity: VisualDensity.compact,
-                      icon: Icon(Icons.download_rounded, size: 17, color: p.accent),
+                  if (m.mediaSourceJson != null &&
+                      widget.mediaLoader != null) ...[
+                    BriskIconButton(
+                      tooltip:
+                          s.isRtl ? 'ذخیره در دانلودها' : 'Save to Downloads',
+                      size: 36,
+                      iconSize: 17,
+                      color: c.brandText,
+                      icon: const Icon(LucideIcons.download),
                       onPressed: () async {
-                        final bytes = await widget.mediaLoader!(m.mediaSourceJson!);
+                        final bytes =
+                            await widget.mediaLoader!(m.mediaSourceJson!);
                         if (bytes == null || !mounted) return;
                         await MediaSaveService.saveToDownloads(
                           context,
@@ -1558,12 +1577,15 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                         );
                       },
                     ),
-                    IconButton(
+                    BriskIconButton(
                       tooltip: s.isRtl ? 'ذخیره در مسیر دلخواه…' : 'Save As…',
-                      visualDensity: VisualDensity.compact,
-                      icon: Icon(Icons.save_alt_rounded, size: 16, color: p.mutedText),
+                      size: 36,
+                      iconSize: 16,
+                      color: c.textSecondary,
+                      icon: const Icon(LucideIcons.folderDown),
                       onPressed: () async {
-                        final bytes = await widget.mediaLoader!(m.mediaSourceJson!);
+                        final bytes =
+                            await widget.mediaLoader!(m.mediaSourceJson!);
                         if (bytes == null || !mounted) return;
                         await MediaSaveService.saveAs(
                           context,
@@ -1574,10 +1596,12 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                       },
                     ),
                   ],
-                  IconButton(
+                  BriskIconButton(
                     tooltip: s.copy,
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(Icons.copy_rounded, size: 16, color: p.mutedText),
+                    size: 36,
+                    iconSize: 16,
+                    color: c.textMuted,
+                    icon: const Icon(LucideIcons.copy),
                     onPressed: () => _copyToClipboard(title),
                   ),
                 ],
@@ -1590,10 +1614,9 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   List<Widget> _buildLinksSlivers(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     double sidePad,
-    Color primaryText,
     List<_ExtractedLink> links,
   ) {
     if (links.isEmpty) {
@@ -1602,9 +1625,9 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           padding: EdgeInsets.fromLTRB(sidePad, 28, sidePad, 0),
           sliver: SliverToBoxAdapter(
             child: _EmptySectionState(
-              icon: Icons.link_off_rounded,
+              icon: LucideIcons.link2Off,
               message: s.noSharedLinks,
-              palette: p,
+              isPersian: s.isRtl,
             ),
           ),
         ),
@@ -1620,16 +1643,19 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           itemBuilder: (_, i) {
             final link = links[i];
             return Material(
-              color: p.surfaceElevated,
-              borderRadius: BorderRadius.circular(12),
+              color: c.surface1,
+              borderRadius: BriskRadius.md,
               child: InkWell(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BriskRadius.md,
                 onTap: () => _copyToClipboard(link.url, feedback: s.linkCopied),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: BriskSpacing.sp12,
+                    vertical: 10,
+                  ),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: p.divider),
+                    borderRadius: BriskRadius.md,
+                    border: Border.all(color: c.borderSubtle, width: 1.0),
                   ),
                   child: Row(
                     children: [
@@ -1637,38 +1663,44 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                         width: 38,
                         height: 38,
                         decoration: BoxDecoration(
-                          color: p.accent.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(10),
+                          color: c.brandSubtle,
+                          borderRadius: BriskRadius.sm,
                         ),
-                        child: Icon(Icons.link_rounded, size: 19, color: p.accent),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          LucideIcons.link2,
+                          size: 18,
+                          color: c.brandText,
+                        ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: BriskSpacing.sp12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               link.host,
+                              textDirection: TextDirection.ltr,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                                color: primaryText,
+                              style: BriskType.bodyCompact(
+                                color: c.textPrimary,
+                                weight: FontWeight.w600,
                               ),
                             ),
                             const SizedBox(height: 2),
                             Text(
                               link.url,
+                              textDirection: TextDirection.ltr,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 11.5, color: p.mutedText),
+                              style: BriskType.caption(color: c.textMuted),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Icon(Icons.copy_rounded, size: 16, color: p.mutedText),
+                      const SizedBox(width: BriskSpacing.sp8),
+                      Icon(LucideIcons.copy, size: 16, color: c.textMuted),
                     ],
                   ),
                 ),
@@ -1681,15 +1713,34 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   }
 
   List<Widget> _buildSecuritySlivers(
-    BriskPalette p,
+    BriskColors c,
     AppStrings s,
     RoomSummary room,
     double sidePad,
-    Color primaryText,
-    bool isDark,
   ) {
     final enc = widget.encryptionStatus;
-    final encryptedColor = room.isEncrypted ? const Color(0xFF3CCB7F) : p.mutedText;
+    final isRtl = s.isRtl;
+    final encState = room.encryptionState;
+    final isEncrypted = encState == RoomEncryptionState.encrypted;
+    final isNotEncrypted = encState == RoomEncryptionState.notEncrypted;
+
+    final encTitle = isEncrypted
+        ? s.encrypted
+        : (isNotEncrypted
+            ? (isRtl ? 'رمزنگاری نشده' : 'Not encrypted')
+            : (isRtl ? 'وضعیت رمزنگاری نامشخص' : 'Encryption unverified'));
+
+    final encDesc = isEncrypted
+        ? (isRtl
+            ? 'پیام‌های این گفتگو روی دستگاه شما رمزنگاری می‌شوند.'
+            : 'Messages in this room are encrypted on your device.')
+        : (isNotEncrypted
+            ? (isRtl
+                ? 'این گفتگو بدون رمزنگاری سرتاسری است.'
+                : 'End-to-end encryption is not enabled for this room.')
+            : (isRtl
+                ? 'وضعیت رمزنگاری این گفتگو هنوز تایید نشده است.'
+                : 'Encryption status for this room has not been confirmed yet.'));
 
     return [
       SliverPadding(
@@ -1698,18 +1749,15 @@ class _PeerProfileViewState extends State<PeerProfileView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // E2EE status banner
+              // Honest E2EE / Unencrypted / Unknown status banner
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: room.isEncrypted
-                      ? const Color(0xFF3CCB7F).withValues(alpha: isDark ? 0.12 : 0.10)
-                      : p.surfaceElevated,
-                  borderRadius: BorderRadius.circular(14),
+                  color: isEncrypted ? c.surface1 : c.statusWarningSubtle,
+                  borderRadius: BriskRadius.md,
                   border: Border.all(
-                    color: room.isEncrypted
-                        ? const Color(0xFF3CCB7F).withValues(alpha: 0.34)
-                        : p.divider,
+                    color: isEncrypted ? c.borderSubtle : c.statusWarningBorder,
+                    width: 1.0,
                   ),
                 ),
                 child: Row(
@@ -1718,37 +1766,50 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                       width: 40,
                       height: 40,
                       decoration: BoxDecoration(
-                        color: encryptedColor.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(11),
+                        color: isEncrypted
+                            ? c.glacierSubtle
+                            : c.statusWarningSubtle,
+                        borderRadius: BriskRadius.sm,
+                        border: isEncrypted
+                            ? null
+                            : Border.all(
+                                color: c.statusWarningBorder,
+                                width: 1.0,
+                              ),
                       ),
                       alignment: Alignment.center,
-                      child: room.isEncrypted
-                          ? const BriskLockGlyph(size: 18, color: Color(0xFF3CCB7F))
-                          : Icon(Icons.lock_open_rounded, size: 18, color: p.mutedText),
+                      child: Icon(
+                        isEncrypted
+                            ? LucideIcons.shieldCheck
+                            : (isNotEncrypted
+                                ? LucideIcons.shieldOff
+                                : LucideIcons.shieldAlert),
+                        size: 18,
+                        color: isEncrypted ? c.glacierAccent : c.statusWarning,
+                      ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: BriskSpacing.sp12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            room.isEncrypted ? s.encrypted : s.unencrypted,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: room.isEncrypted ? const Color(0xFF3CCB7F) : primaryText,
+                            encTitle,
+                            style: BriskType.bodyCompact(
+                              isPersian: isRtl,
+                              color: isEncrypted
+                                  ? c.textPrimary
+                                  : c.statusWarning,
+                              weight: FontWeight.w600,
                             ),
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            room.isEncrypted
-                                ? (s.isRtl
-                                    ? 'پیام‌های این گفتگو روی دستگاه شما رمزنگاری می‌شوند.'
-                                    : 'Messages in this room are encrypted on your device.')
-                                : (s.isRtl
-                                    ? 'این گفتگو بدون رمزنگاری سرتاسری است.'
-                                    : 'End-to-end encryption is not enabled for this room.'),
-                            style: TextStyle(fontSize: 12, color: p.mutedText),
+                            encDesc,
+                            style: BriskType.caption(
+                              isPersian: isRtl,
+                              color: c.textSecondary,
+                            ),
                           ),
                         ],
                       ),
@@ -1756,43 +1817,49 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: BriskSpacing.sp12),
 
               // Room identifiers card
               Container(
                 decoration: BoxDecoration(
-                  color: p.surfaceElevated,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: p.divider),
+                  color: c.surface1,
+                  borderRadius: BriskRadius.md,
+                  border: Border.all(color: c.borderSubtle, width: 1.0),
                 ),
                 child: Column(
                   children: [
                     _SecurityRow(
-                      icon: Icons.tag_rounded,
+                      icon: LucideIcons.hash,
                       label: s.roomId,
                       value: room.id,
+                      isPersian: isRtl,
                       monospace: true,
-                      primaryText: primaryText,
-                      trailing: IconButton(
+                      trailing: BriskIconButton(
                         tooltip: s.copy,
-                        visualDensity: VisualDensity.compact,
-                        icon: Icon(Icons.copy_rounded, size: 16, color: p.mutedText),
+                        size: 36,
+                        iconSize: 16,
+                        color: c.textMuted,
+                        icon: const Icon(LucideIcons.copy),
                         onPressed: () => _copyToClipboard(room.id),
                       ),
                     ),
-                    if (room.canonicalAlias != null && room.canonicalAlias!.isNotEmpty) ...[
-                      Divider(height: 1, indent: 46, color: p.divider),
+                    if (room.canonicalAlias != null &&
+                        room.canonicalAlias!.isNotEmpty) ...[
+                      Divider(height: 1, indent: 46, color: c.borderSubtle),
                       _SecurityRow(
-                        icon: Icons.alternate_email_rounded,
-                        label: s.isRtl ? 'آدرس اتاق' : 'Canonical alias',
+                        icon: LucideIcons.atSign,
+                        label: isRtl ? 'آدرس اتاق' : 'Canonical alias',
                         value: room.canonicalAlias!,
+                        isPersian: isRtl,
                         monospace: true,
-                        primaryText: primaryText,
-                        trailing: IconButton(
+                        trailing: BriskIconButton(
                           tooltip: s.copy,
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.copy_rounded, size: 16, color: p.mutedText),
-                          onPressed: () => _copyToClipboard(room.canonicalAlias!),
+                          size: 36,
+                          iconSize: 16,
+                          color: c.textMuted,
+                          icon: const Icon(LucideIcons.copy),
+                          onPressed: () =>
+                              _copyToClipboard(room.canonicalAlias!),
                         ),
                       ),
                     ],
@@ -1801,63 +1868,67 @@ class _PeerProfileViewState extends State<PeerProfileView> {
               ),
 
               if (enc != null) ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: BriskSpacing.sp16),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Text(
                     s.security,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: p.mutedText,
+                    style: BriskType.caption(
+                      isPersian: isRtl,
+                      color: c.textMuted,
+                      weight: FontWeight.w600,
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: BriskSpacing.sp8),
                 Container(
                   decoration: BoxDecoration(
-                    color: p.surfaceElevated,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: p.divider),
+                    color: c.surface1,
+                    borderRadius: BriskRadius.md,
+                    border: Border.all(color: c.borderSubtle, width: 1.0),
                   ),
                   child: Column(
                     children: [
                       _SecurityRow(
-                        icon: Icons.devices_rounded,
-                        label: s.isRtl ? 'شناسه دستگاه' : 'Device ID',
+                        icon: LucideIcons.monitorSmartphone,
+                        label: isRtl ? 'شناسه دستگاه' : 'Device ID',
                         value: enc.deviceId,
+                        isPersian: isRtl,
                         monospace: true,
-                        primaryText: primaryText,
-                        trailing: IconButton(
+                        trailing: BriskIconButton(
                           tooltip: s.copy,
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.copy_rounded, size: 16, color: p.mutedText),
+                          size: 36,
+                          iconSize: 16,
+                          color: c.textMuted,
+                          icon: const Icon(LucideIcons.copy),
                           onPressed: () => _copyToClipboard(enc.deviceId),
                         ),
                       ),
-                      Divider(height: 1, indent: 46, color: p.divider),
+                      Divider(height: 1, indent: 46, color: c.borderSubtle),
                       _SecurityRow(
-                        icon: Icons.vpn_key_outlined,
-                        label: s.isRtl ? 'بازیابی کلید' : 'Recovery',
-                        value: enc.recoveryState,
-                        primaryText: primaryText,
+                        icon: LucideIcons.keyRound,
+                        label: isRtl ? 'بازیابی کلید' : 'Recovery',
+                        value: _localizeCryptoState(enc.recoveryState, isRtl),
+                        isPersian: isRtl,
                       ),
-                      Divider(height: 1, indent: 46, color: p.divider),
+                      Divider(height: 1, indent: 46, color: c.borderSubtle),
                       _SecurityRow(
-                        icon: Icons.cloud_done_outlined,
-                        label: s.isRtl ? 'پشتیبان‌گیری کلید' : 'Backup',
-                        value: enc.backupState,
-                        primaryText: primaryText,
+                        icon: LucideIcons.cloud,
+                        label: isRtl ? 'پشتیبان‌گیری کلید' : 'Backup',
+                        value: _localizeCryptoState(enc.backupState, isRtl),
+                        isPersian: isRtl,
                       ),
-                      Divider(height: 1, indent: 46, color: p.divider),
+                      Divider(height: 1, indent: 46, color: c.borderSubtle),
                       _SecurityRow(
-                        icon: Icons.verified_user_outlined,
-                        label: s.isRtl ? 'امضای متقابل' : 'Cross-signing',
-                        value: enc.isCrossSigningReady ? 'Ready' : 'Pending',
+                        icon: LucideIcons.shield,
+                        label: isRtl ? 'امضای متقابل' : 'Cross-signing',
+                        value: enc.isCrossSigningReady
+                            ? (isRtl ? 'آماده' : 'Ready')
+                            : (isRtl ? 'نیاز به تنظیم' : 'Needs setup'),
                         valueColor: enc.isCrossSigningReady
-                            ? const Color(0xFF3CCB7F)
-                            : Colors.orangeAccent,
-                        primaryText: primaryText,
+                            ? c.glacierAccent
+                            : c.statusWarning,
+                        isPersian: isRtl,
                       ),
                     ],
                   ),
@@ -1865,25 +1936,35 @@ class _PeerProfileViewState extends State<PeerProfileView> {
               ],
 
               if (room.isAdminRoom) ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: BriskSpacing.sp16),
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: Colors.orangeAccent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
+                    color: c.statusWarningSubtle,
+                    borderRadius: BriskRadius.md,
                     border: Border.all(
-                      color: Colors.orangeAccent.withValues(alpha: 0.35),
+                      color: c.statusWarningBorder,
+                      width: 1.0,
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.shield_rounded, size: 18, color: Colors.orangeAccent),
-                      SizedBox(width: 10),
+                      Icon(
+                        LucideIcons.shield,
+                        size: 18,
+                        color: c.statusWarning,
+                      ),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'Conduit Admin Room. Destructive commands prompt for confirmation before sending.',
-                          style: TextStyle(fontSize: 12.5, height: 1.4),
+                          isRtl
+                              ? 'اتاق مدیریت سرور. دستورات مخرب پیش از ارسال نیاز به تایید دارند.'
+                              : 'Server Admin Room. Destructive commands prompt for confirmation before sending.',
+                          style: BriskType.caption(
+                            isPersian: isRtl,
+                            color: c.textPrimary,
+                          ),
                         ),
                       ),
                     ],
@@ -1928,19 +2009,18 @@ class _HeaderBackButton extends StatelessWidget {
   const _HeaderBackButton({
     required this.label,
     required this.isRtl,
-    required this.accent,
     required this.onTap,
   });
 
   final String label;
   final bool isRtl;
-  final Color accent;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     return InkWell(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BriskRadius.sm,
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -1948,17 +2028,16 @@ class _HeaderBackButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              isRtl ? Icons.arrow_forward_ios_rounded : Icons.arrow_back_ios_new_rounded,
-              size: 15,
-              color: accent,
+              LucideIcons.chevronLeftDir,
+              size: 18,
+              color: c.brandText,
             ),
-            const SizedBox(width: 5),
+            const SizedBox(width: 4),
             Text(
               label,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                color: accent,
+              style: BriskType.labelStrong(
+                isPersian: isRtl,
+                color: c.brandText,
               ),
             ),
           ],
@@ -1972,44 +2051,45 @@ class _ActionPill extends StatelessWidget {
   const _ActionPill({
     required this.icon,
     required this.label,
+    required this.isPersian,
     required this.onTap,
     this.active = false,
   });
 
   final IconData icon;
   final String label;
+  final bool isPersian;
   final VoidCallback onTap;
   final bool active;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final fg = active ? p.accent : Theme.of(context).colorScheme.onSurface;
-    final bg = active ? p.accent.withValues(alpha: 0.16) : p.surfaceElevated;
-    final borderColor = active ? p.accent.withValues(alpha: 0.45) : p.divider;
+    final c = context.briskColors;
+    final fg = active ? c.brandText : c.textPrimary;
+    final bg = active ? c.surfaceSelected : c.surface1;
+    final borderColor = active ? c.borderSelected : c.borderSubtle;
 
     return Material(
       color: bg,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BriskRadius.full,
       child: InkWell(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BriskRadius.full,
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: borderColor),
+            borderRadius: BriskRadius.full,
+            border: Border.all(color: borderColor, width: 1.0),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 17, color: fg),
+              Icon(icon, size: 16, color: fg),
               const SizedBox(width: 7),
               Text(
                 label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+                style: BriskType.labelStrong(
+                  isPersian: isPersian,
                   color: fg,
                 ),
               ),
@@ -2024,24 +2104,24 @@ class _ActionPill extends StatelessWidget {
 class _ProfileTabButton extends StatelessWidget {
   const _ProfileTabButton({
     required this.label,
+    required this.isPersian,
     required this.active,
-    required this.accent,
-    required this.inactiveColor,
-    required this.activeTextColor,
     required this.onTap,
     this.count,
   });
 
   final String label;
   final int? count;
+  final bool isPersian;
   final bool active;
-  final Color accent;
-  final Color inactiveColor;
-  final Color activeTextColor;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final countStr = count != null
+        ? BriskDigits.localize('$count', isPersian: isPersian)
+        : null;
     return InkWell(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
       onTap: onTap,
@@ -2059,22 +2139,22 @@ class _ProfileTabButton extends StatelessWidget {
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                      color: active ? activeTextColor : inactiveColor,
+                    style: BriskType.labelStrong(
+                      isPersian: isPersian,
+                      color: active ? c.textPrimary : c.textMuted,
+                      weight: active ? FontWeight.w600 : FontWeight.w500,
                     ),
                   ),
                 ),
-                if (count != null) ...[
+                if (countStr != null) ...[
                   const SizedBox(width: 5),
                   Text(
-                    '$count',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: active ? accent : inactiveColor.withValues(alpha: 0.78),
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                    countStr,
+                    style: BriskType.micro(
+                      isPersian: isPersian,
+                      color: active ? c.brandText : c.textMuted,
+                      weight: FontWeight.w600,
+                      tabular: true,
                     ),
                   ),
                 ],
@@ -2082,12 +2162,12 @@ class _ProfileTabButton extends StatelessWidget {
             ),
           ),
           AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
+            duration: const Duration(milliseconds: 140),
             curve: Curves.easeOutCubic,
             height: 2.5,
             decoration: BoxDecoration(
-              color: active ? accent : Colors.transparent,
-              borderRadius: BorderRadius.circular(2),
+              color: active ? c.brandPrimary : Colors.transparent,
+              borderRadius: BriskRadius.full,
             ),
           ),
         ],
@@ -2101,7 +2181,7 @@ class _SecurityRow extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.value,
-    required this.primaryText,
+    required this.isPersian,
     this.monospace = false,
     this.valueColor,
     this.trailing,
@@ -2110,38 +2190,46 @@ class _SecurityRow extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-  final Color primaryText;
+  final bool isPersian;
   final bool monospace;
   final Color? valueColor;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: p.mutedText),
-          const SizedBox(width: 12),
+          Icon(icon, size: 17, color: c.textMuted),
+          const SizedBox(width: BriskSpacing.sp12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   label,
-                  style: TextStyle(fontSize: 11.5, color: p.mutedText),
+                  style: BriskType.micro(
+                    isPersian: isPersian,
+                    color: c.textMuted,
+                    tabular: false,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 SelectableText(
                   value,
-                  style: TextStyle(
-                    fontSize: monospace ? 12 : 13,
-                    fontWeight: FontWeight.w500,
-                    fontFamily: monospace ? 'SF Mono' : null,
-                    fontFamilyFallback: monospace ? const ['Menlo', 'monospace'] : null,
-                    color: valueColor ?? primaryText,
-                  ),
+                  textDirection: monospace ? TextDirection.ltr : null,
+                  style: monospace
+                      ? BriskType.mono(
+                          fontSize: 12,
+                          color: valueColor ?? c.textPrimary,
+                        )
+                      : BriskType.bodyCompact(
+                          isPersian: isPersian,
+                          color: valueColor ?? c.textPrimary,
+                          weight: FontWeight.w500,
+                        ),
                 ),
               ],
             ),
@@ -2157,31 +2245,35 @@ class _EmptySectionState extends StatelessWidget {
   const _EmptySectionState({
     required this.icon,
     required this.message,
-    required this.palette,
+    required this.isPersian,
   });
 
   final IconData icon;
   final String message;
-  final BriskPalette palette;
+  final bool isPersian;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
       decoration: BoxDecoration(
-        color: palette.surfaceElevated.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: palette.divider),
+        color: c.surface1,
+        borderRadius: BriskRadius.md,
+        border: Border.all(color: c.borderSubtle, width: 1.0),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 32, color: palette.mutedText.withValues(alpha: 0.8)),
+          Icon(icon, size: 28, color: c.textMuted),
           const SizedBox(height: 10),
           Text(
             message,
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: palette.mutedText),
+            style: BriskType.bodyCompact(
+              isPersian: isPersian,
+              color: c.textMuted,
+            ),
           ),
         ],
       ),
@@ -2228,7 +2320,7 @@ class _MediaThumbTileState extends State<_MediaThumbTile> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     return FutureBuilder<Uint8List?>(
       future: _future,
       builder: (_, snap) {
@@ -2236,9 +2328,9 @@ class _MediaThumbTileState extends State<_MediaThumbTile> {
         if (bytes == null || bytes.isEmpty) {
           return Container(
             decoration: BoxDecoration(
-              color: p.surfaceElevated,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: p.divider),
+              color: c.surface2,
+              borderRadius: BriskRadius.sm,
+              border: Border.all(color: c.borderSubtle, width: 1.0),
             ),
             alignment: Alignment.center,
             child: snap.connectionState == ConnectionState.waiting
@@ -2247,14 +2339,10 @@ class _MediaThumbTileState extends State<_MediaThumbTile> {
                     height: 18,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      color: p.mutedText.withValues(alpha: 0.6),
+                      color: c.textMuted,
                     ),
                   )
-                : Icon(
-                    Icons.broken_image_outlined,
-                    size: 20,
-                    color: p.mutedText.withValues(alpha: 0.6),
-                  ),
+                : Icon(LucideIcons.imageOff, size: 18, color: c.textMuted),
           );
         }
         return MouseRegion(
@@ -2269,8 +2357,8 @@ class _MediaThumbTileState extends State<_MediaThumbTile> {
                     ),
             child: Container(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: p.divider),
+                borderRadius: BriskRadius.sm,
+                border: Border.all(color: c.borderSubtle, width: 1.0),
               ),
               clipBehavior: Clip.antiAlias,
               child: Image.memory(

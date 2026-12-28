@@ -51,6 +51,8 @@ class SessionInfo {
   }
 }
 
+enum RoomEncryptionState { encrypted, notEncrypted, unknown }
+
 @immutable
 class RoomSummary {
   const RoomSummary({
@@ -60,8 +62,10 @@ class RoomSummary {
     required this.unreadCount,
     required this.isDirect,
     required this.isEncrypted,
+    RoomEncryptionState? encryptionState,
     required this.isAdminRoom,
     required this.isPinned,
+    this.pinOrder,
     required this.memberCount,
     this.isInvite = false,
     this.lastTimestampMs,
@@ -69,7 +73,11 @@ class RoomSummary {
     this.topic,
     this.pinnedEventIds = const [],
     this.avatarUrl,
-  });
+    this.directPeerUserId,
+  }) : encryptionState = encryptionState ??
+            (isEncrypted
+                ? RoomEncryptionState.encrypted
+                : RoomEncryptionState.notEncrypted);
 
   final String id;
   final String displayName;
@@ -77,8 +85,10 @@ class RoomSummary {
   final int unreadCount;
   final bool isDirect;
   final bool isEncrypted;
+  final RoomEncryptionState encryptionState;
   final bool isAdminRoom;
   final bool isPinned;
+  final double? pinOrder;
   final bool isInvite;
   final int memberCount;
   final int? lastTimestampMs;
@@ -86,17 +96,37 @@ class RoomSummary {
   final String? topic;
   final List<String> pinnedEventIds;
   final String? avatarUrl;
+  final String? directPeerUserId;
+
+  /// Canonical color-hash seed shared across chat list, chat header, and profile.
+  String get avatarColorSeed => directPeerUserId ?? id;
+
+  static final RegExp _stripNonLetter = RegExp(
+    r'[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFE00-\uFE0F\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}]',
+    unicode: true,
+  );
+  static final RegExp _rtlLetter = RegExp(r'[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]');
+  static final RegExp _wordLetter = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
   String get initials {
-    final clean = displayName.trim();
-    if (clean.isEmpty) return '?';
-    final parts = clean.split(RegExp(r'\s+'));
-    if (parts.length >= 2) {
-      final a = String.fromCharCode(parts[0].runes.first);
-      final b = String.fromCharCode(parts[1].runes.first);
-      return '$a$b'.toUpperCase();
+    final cleaned = displayName.replaceAll(_stripNonLetter, ' ').trim();
+    if (cleaned.isEmpty) return '?';
+    final words = cleaned
+        .split(RegExp(r'\s+'))
+        .map((w) => w.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), ''))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return '?';
+    final firstChar = String.fromCharCode(words.first.runes.first);
+    if (_rtlLetter.hasMatch(firstChar)) {
+      return firstChar;
     }
-    return String.fromCharCodes(clean.runes.take(2)).toUpperCase();
+    if (words.length >= 2) {
+      final secondChar = String.fromCharCode(words[1].runes.first);
+      return '$firstChar$secondChar'.toUpperCase();
+    }
+    final letters = _wordLetter.allMatches(words.first).map((m) => m.group(0)!).take(2).join();
+    return letters.isEmpty ? '?' : letters.toUpperCase();
   }
 }
 
@@ -197,6 +227,7 @@ class EncryptionStatus {
     required this.recoveryState,
     required this.backupState,
     required this.isCrossSigningReady,
+    this.backupExistsOnServer = false,
   });
 
   final String userId;
@@ -204,7 +235,10 @@ class EncryptionStatus {
   final String recoveryState;
   final String backupState;
   final bool isCrossSigningReady;
+  final bool backupExistsOnServer;
 }
+
+enum PendingSendStatus { sending, pausedTransient, failedPermanent }
 
 @immutable
 class PendingOutgoing {
@@ -214,13 +248,66 @@ class PendingOutgoing {
     required this.body,
     required this.error,
     this.replyToEventId,
+    this.status = PendingSendStatus.sending,
+    this.isMedia = false,
   });
 
+  /// SDK `TransactionId` returned by `room.send_queue()`.
   final String localId;
   final String roomId;
   final String body;
   final String error;
   final String? replyToEventId;
+  final PendingSendStatus status;
+  final bool isMedia;
+
+  String get transactionId => localId;
+
+  PendingOutgoing copyWith({
+    String? body,
+    String? error,
+    String? replyToEventId,
+    PendingSendStatus? status,
+    bool? isMedia,
+  }) =>
+      PendingOutgoing(
+        localId: localId,
+        roomId: roomId,
+        body: body ?? this.body,
+        error: error ?? this.error,
+        replyToEventId: replyToEventId ?? this.replyToEventId,
+        status: status ?? this.status,
+        isMedia: isMedia ?? this.isMedia,
+      );
+}
+
+@immutable
+class SendQueueEvent {
+  const SendQueueEvent({
+    required this.kind,
+    required this.roomId,
+    required this.transactionId,
+    this.body,
+    this.replyToEventId,
+    this.status,
+    this.error,
+    this.eventId,
+    this.progress,
+    this.isMedia = false,
+    this.isRecoverable,
+  });
+
+  final String kind;
+  final String roomId;
+  final String transactionId;
+  final String? body;
+  final String? replyToEventId;
+  final PendingSendStatus? status;
+  final String? error;
+  final String? eventId;
+  final double? progress;
+  final bool isMedia;
+  final bool? isRecoverable;
 }
 
 @immutable
@@ -255,6 +342,69 @@ class UserProfileLookup {
   final String? displayName;
   final String? avatarUrl;
   final bool exists;
+}
+
+@immutable
+class RoomCacheUsage {
+  const RoomCacheUsage({
+    required this.roomId,
+    required this.totalBytes,
+    required this.itemCount,
+  });
+
+  final String roomId;
+  final int totalBytes;
+  final int itemCount;
+}
+
+@immutable
+class CacheUsage {
+  const CacheUsage({
+    required this.totalBytes,
+    required this.messagesBytes,
+    required this.imagesBytes,
+    required this.videosBytes,
+    required this.audioBytes,
+    required this.filesBytes,
+    required this.avatarsBytes,
+    required this.otherMediaBytes,
+    required this.maxCacheSizeMb,
+    required this.expiryDays,
+    this.byRoom = const [],
+  });
+
+  static const empty = CacheUsage(
+    totalBytes: 0,
+    messagesBytes: 0,
+    imagesBytes: 0,
+    videosBytes: 0,
+    audioBytes: 0,
+    filesBytes: 0,
+    avatarsBytes: 0,
+    otherMediaBytes: 0,
+    maxCacheSizeMb: 512,
+    expiryDays: 30,
+  );
+
+  final int totalBytes;
+  final int messagesBytes;
+  final int imagesBytes;
+  final int videosBytes;
+  final int audioBytes;
+  final int filesBytes;
+  final int avatarsBytes;
+  final int otherMediaBytes;
+  final int maxCacheSizeMb;
+  final int expiryDays;
+  final List<RoomCacheUsage> byRoom;
+
+  int get mediaBytes =>
+      imagesBytes +
+      videosBytes +
+      audioBytes +
+      filesBytes +
+      avatarsBytes +
+      otherMediaBytes;
 }
 
 @immutable

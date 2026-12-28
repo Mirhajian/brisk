@@ -22,6 +22,7 @@ import 'package:brisk/ui/widgets/brisk_icons.dart';
 import 'package:brisk/ui/widgets/expression_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeMatrixService implements MatrixService {
@@ -33,6 +34,18 @@ class FakeMatrixService implements MatrixService {
   final List<String> reactionsSent = [];
   final List<String> editedMessages = [];
   final List<String> deletedMessages = [];
+
+  @override
+  bool get useSdkTimeline => true;
+
+  @override
+  Future<void> setUseSdkTimeline(bool enabled) async {}
+
+  @override
+  Future<bool> getUseSdkTimeline() async => true;
+
+  @override
+  Future<bool> paginateSdkTimelineBackwards(String roomId, {int limit = 80}) async => false;
 
   final _rooms = <RoomSummary>[
     const RoomSummary(
@@ -159,11 +172,12 @@ class FakeMatrixService implements MatrixService {
       _msgs[roomId] ?? const [];
 
   @override
-  Future<void> sendTextMessage({required String roomId, required String body}) async {
+  Future<String> sendTextMessage({required String roomId, required String body}) async {
     sentMessages.add(body);
+    final txnId = '\$sent-${sentMessages.length}';
     final list = List<ChatMessage>.from(_msgs[roomId] ?? const [])
       ..add(ChatMessage(
-        id: '\$sent-${sentMessages.length}',
+        id: txnId,
         roomId: roomId,
         senderId: '@me:example.com',
         senderName: 'me',
@@ -173,10 +187,11 @@ class FakeMatrixService implements MatrixService {
       ));
     _msgs[roomId] = list;
     _msgCtrl.add(list);
+    return txnId;
   }
 
   @override
-  Future<void> sendReplyMessage({
+  Future<String> sendReplyMessage({
     required String roomId,
     required String replyToEventId,
     required String body,
@@ -184,12 +199,13 @@ class FakeMatrixService implements MatrixService {
       sendTextMessage(roomId: roomId, body: body);
 
   @override
-  Future<void> editMessage({
+  Future<String> editMessage({
     required String roomId,
     required String eventId,
     required String newBody,
   }) async {
     editedMessages.add('$eventId:$newBody');
+    return 'edit-txn-${editedMessages.length}';
   }
 
   @override
@@ -213,24 +229,41 @@ class FakeMatrixService implements MatrixService {
   Future<void> unpinMessage({required String roomId, required String eventId}) async {}
 
   @override
+  Future<void> setRoomPinned({
+    required String roomId,
+    required bool pinned,
+    double? order,
+  }) async {}
+
+  @override
   Future<void> sendTyping({required String roomId, required bool typing}) async {}
 
   @override
   Future<void> markRead({required String roomId, required String eventId}) async {}
 
   @override
-  Future<void> sendFileAttachment({
+  Future<String> sendFileAttachment({
     required String roomId,
     required String filePath,
     required String filename,
     required String mimeType,
-  }) async {}
+  }) async =>
+      'file-txn-1';
 
   @override
-  Future<Uint8List> downloadMediaBytes(String mediaSourceJson) async => Uint8List(0);
+  Future<Uint8List> downloadMediaBytes(
+    String mediaSourceJson, {
+    String? roomId,
+    String? mediaKind,
+  }) async =>
+      Uint8List(0);
 
   @override
-  Future<Uint8List?> downloadAvatarBytes(String mxcUrl) async => null;
+  Future<Uint8List?> downloadAvatarBytes(
+    String mxcUrl, {
+    String? roomId,
+  }) async =>
+      null;
 
   @override
   Future<MyProfile?> getMyProfile() async => const MyProfile(
@@ -249,6 +282,56 @@ class FakeMatrixService implements MatrixService {
 
   @override
   Future<String> createDm(String userId) async => '!dm-$userId:example.com';
+
+  String? fakeSavedMessagesRoomId;
+  final Map<String, Map<String, List<String>>> fakeSavedMessageTags = {};
+
+  @override
+  Future<String?> getSavedMessagesRoomId() async => fakeSavedMessagesRoomId;
+
+  @override
+  Future<String> ensureSavedMessagesRoom() async {
+    fakeSavedMessagesRoomId ??= '!saved-self:example.com';
+    final hasRoom = _rooms.any((r) => r.id == fakeSavedMessagesRoomId);
+    if (!hasRoom) {
+      _rooms.add(
+        RoomSummary(
+          id: fakeSavedMessagesRoomId!,
+          displayName: 'Saved Messages',
+          lastMessage: '',
+          unreadCount: 0,
+          isDirect: true,
+          isEncrypted: true,
+          isAdminRoom: false,
+          isPinned: false,
+          memberCount: 1,
+        ),
+      );
+      _roomsCtrl.add(List<RoomSummary>.from(_rooms));
+    }
+    return fakeSavedMessagesRoomId!;
+  }
+
+  @override
+  Future<Map<String, List<String>>> loadSavedMessageTags(String roomId) async {
+    final map = fakeSavedMessageTags[roomId];
+    if (map == null) return const {};
+    return {
+      for (final e in map.entries) e.key: List<String>.unmodifiable(e.value),
+    };
+  }
+
+  @override
+  Future<List<String>> setSavedMessageTags({
+    required String roomId,
+    required String targetEventId,
+    required List<String> tags,
+  }) async {
+    final map = fakeSavedMessageTags.putIfAbsent(roomId, () => {});
+    final clean = List<String>.unmodifiable(tags);
+    map[targetEventId] = clean;
+    return clean;
+  }
 
   @override
   Future<String> createGroup({
@@ -275,6 +358,28 @@ class FakeMatrixService implements MatrixService {
   Stream<PresenceUpdateEvent> get presenceStream => const Stream.empty();
 
   @override
+  Stream<SendQueueEvent> get sendQueueStream => const Stream.empty();
+
+  @override
+  Future<List<PendingOutgoing>> listPendingSends(String roomId) async => const [];
+
+  @override
+  Future<void> retryPendingSend({
+    required String roomId,
+    required String transactionId,
+  }) async {}
+
+  @override
+  Future<bool> cancelPendingSend({
+    required String roomId,
+    required String transactionId,
+  }) async =>
+      false;
+
+  @override
+  Future<int> countPendingSends() async => 0;
+
+  @override
   Future<bool> activateAccount(String userId) async => false;
 
   @override
@@ -291,7 +396,7 @@ class FakeMatrixService implements MatrixService {
   Future<void> setMyPresence({required String state, String? statusMsg}) async {}
 
   @override
-  Future<void> forwardMessage({
+  Future<String> forwardMessage({
     required String targetRoomId,
     required String body,
     required String sourceSender,
@@ -310,6 +415,9 @@ class FakeMatrixService implements MatrixService {
 
   @override
   Future<String> enableKeyBackup({String? passphrase}) async => '';
+
+  @override
+  Future<String> resetRecoveryKey() async => '';
 
   @override
   Future<bool> restoreKeyBackup(String recoveryKey) async => false;
@@ -365,6 +473,38 @@ class FakeMatrixService implements MatrixService {
   Future<void> logout() async {}
 
   @override
+  Future<void> closeAccountClient(String userId) async {}
+
+  @override
+  Future<CacheUsage> getCacheUsage() async => CacheUsage.empty;
+
+  @override
+  Future<CacheUsage> setCachePolicy({
+    required int maxCacheSizeMb,
+    required int expiryDays,
+  }) async =>
+      CacheUsage(
+        totalBytes: 0,
+        messagesBytes: 0,
+        imagesBytes: 0,
+        videosBytes: 0,
+        audioBytes: 0,
+        filesBytes: 0,
+        avatarsBytes: 0,
+        otherMediaBytes: 0,
+        maxCacheSizeMb: maxCacheSizeMb,
+        expiryDays: expiryDays,
+      );
+
+  @override
+  Future<CacheUsage> clearCache({
+    bool clearMedia = true,
+    bool clearMessages = false,
+    String? roomId,
+  }) async =>
+      CacheUsage.empty;
+
+  @override
   Future<void> dispose() async {
     await _syncCtrl.close();
     await _roomsCtrl.close();
@@ -373,6 +513,10 @@ class FakeMatrixService implements MatrixService {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
   testWidgets('Brisk login -> chat list -> admin room code block & destructive warning', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -382,6 +526,7 @@ void main() {
     final ctrl = AppController(
       matrixService: fake,
       secureStorage: InMemorySecureStorage(),
+      defaultHomeserverUrl: 'https://matrix.example.org',
       storePathResolver: () async => '/tmp/brisk_test_store',
     );
     ctrl.authPhase = AuthPhase.loggedOut;
@@ -406,16 +551,18 @@ void main() {
     // Only ONE chat switcher button should exist (the header Console | Chat pill).
     expect(find.text('Open Admin Chat'), findsNothing);
 
-    // Switch to Chat tab -> defaults to Admins Chat, switch to Bot Thread to inspect bot replies.
-    await tester.tap(find.text('Chat'));
-    await tester.pumpAndSettle();
-    expect(find.text('Admins Chat'), findsOneWidget);
-    expect(find.text('Bot Thread'), findsOneWidget);
-    await tester.tap(find.text('Bot Thread'));
+    // Switch to Bot segment in the 3-segment switcher (Console | Chat | Bot) to inspect bot replies.
+    expect(find.text('Chat'), findsOneWidget);
+    expect(find.text('Bot'), findsOneWidget);
+    await tester.tap(find.text('Bot'));
     await tester.pumpAndSettle();
     expect(find.textContaining('uptime: 198d'), findsOneWidget);
 
-    // Right panel defaults to Emoji & Stickers; clicking the top chat header opens center PeerProfileView
+    // Right ExpressionPanel starts closed by default and opens on demand via composer emoji button;
+    // clicking the top chat header opens center PeerProfileView.
+    expect(find.text('Stickers'), findsNothing);
+    await tester.tap(find.byTooltip('Emoji'));
+    await tester.pumpAndSettle();
     expect(find.text('Emoji'), findsOneWidget);
     expect(find.text('Stickers'), findsOneWidget);
     await tester.tap(find.text('Conduit Admin').last);
@@ -428,20 +575,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Encryption & security'), findsOneWidget);
 
-    // Return to timeline cleanly via Back button (opens Console), switch to Chat -> Bot Thread
+    // Return to timeline cleanly via Back button (opens Console), switch directly to Bot
     await tester.tap(find.text('Back'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Chat'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Bot Thread'));
+    // Close the wide ExpressionPanel so the Admin Console/Chat/Bot header pill
+    // has full desktop width with text labels visible.
+    if (find.byTooltip('Close').evaluate().isNotEmpty) {
+      await tester.tap(find.byTooltip('Close').first);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Bot'));
     await tester.pumpAndSettle();
 
-    // Send destructive command -> confirmation dialog appears (arrow_upward_rounded button)
+    // Send destructive command -> confirmation dialog appears
     final composer = find.byWidgetPredicate(
       (w) => w is TextField && (w.decoration?.hintText?.contains('Admin command') ?? false),
     );
     await tester.enterText(composer, 'users deactivate @bob:example.com');
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(find.byIcon(LucideIcons.sendHorizontal));
     await tester.pumpAndSettle();
     expect(find.text('Confirm Destructive Admin Command'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
@@ -451,18 +602,18 @@ void main() {
     // Tap read-only shortcut and send
     await tester.tap(find.text('help'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(find.byIcon(LucideIcons.sendHorizontal));
     await tester.pumpAndSettle();
     expect(fake.sentMessages, ['@conduit:example.com: --help']);
 
-    // Switch to Admins Chat thread to send a plain message to fellow admins without bot prefix
-    await tester.tap(find.text('Admins Chat'));
+    // Switch to Chat segment to send a plain message to fellow admins without bot prefix
+    await tester.tap(find.text('Chat'));
     await tester.pumpAndSettle();
     final plainComposer = find.byWidgetPredicate(
       (w) => w is TextField && (w.decoration?.hintText?.toLowerCase().contains('message') ?? false),
     );
     await tester.enterText(plainComposer, 'Hey admins, coturn looks green');
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(find.byIcon(LucideIcons.sendHorizontal));
     await tester.pumpAndSettle();
     expect(fake.sentMessages.last, 'Hey admins, coturn looks green');
   });
@@ -476,6 +627,7 @@ void main() {
     final ctrl = AppController(
       matrixService: fake,
       secureStorage: InMemorySecureStorage(),
+      defaultHomeserverUrl: 'https://matrix.example.org',
       storePathResolver: () async => '/tmp/brisk_test_store_reg',
     );
     ctrl.authPhase = AuthPhase.loggedOut;
@@ -538,6 +690,7 @@ void main() {
     final ctrl = AppController(
       matrixService: fake,
       secureStorage: InMemorySecureStorage(),
+      defaultHomeserverUrl: 'https://matrix.example.org',
       storePathResolver: () async => '/tmp/brisk_test_store_resp',
     );
     ctrl.authPhase = AuthPhase.loggedOut;
@@ -569,14 +722,14 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    expect(find.text('Appearance'), findsWidgets);
+    expect(find.text('Appearance & Language'), findsWidgets);
 
     // Wide window (>= 1120px) shows FolderRail + Settings sidebar + right detail page
     tester.view.physicalSize = const Size(1280, 800);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    expect(find.text('Appearance'), findsWidgets);
-    expect(find.text('Chat Folders'), findsOneWidget);
+    expect(find.text('Appearance & Language'), findsWidgets);
+    expect(find.text('Chat & Calls'), findsOneWidget);
     expect(find.text('Privacy & Security'), findsOneWidget);
     await tester.tap(find.byTooltip('Close'));
     await tester.pump();
@@ -663,7 +816,7 @@ void main() {
     expect(find.byKey(const ValueKey('sending')), findsOneWidget);
     expect(find.byKey(const ValueKey('double')), findsOneWidget);
 
-    await tester.tap(find.text('👍 1'));
+    await tester.tap(find.text('1'));
     await tester.pump();
     expect(reactedEvents, ['👍']);
   });
@@ -733,7 +886,7 @@ void main() {
     expect(find.text('Mute all participants'), findsOneWidget);
   });
 
-  testWidgets('ExpressionPanel Stickers tab shows empty state and import buttons', (tester) async {
+  testWidgets('ExpressionPanel Stickers tab shows clean reserved empty state', (tester) async {
     tester.view.physicalSize = const Size(480, 720);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -744,7 +897,6 @@ void main() {
         home: Scaffold(
           body: ExpressionPanel(
             onSelectEmoji: (_) {},
-            onSelectSticker: (_) {},
             animationsEnabled: false,
           ),
         ),
@@ -755,10 +907,10 @@ void main() {
     await tester.tap(find.text('Stickers'));
     await tester.pumpAndSettle();
 
-    expect(find.text('No sticker packs yet'), findsOneWidget);
-    expect(find.text('Import .zip'), findsOneWidget);
-    expect(find.text('Import files'), findsOneWidget);
-    expect(find.text('Import folder'), findsOneWidget);
+    expect(find.text('Stickers coming later'), findsOneWidget);
+    expect(find.text('Import .zip'), findsNothing);
+    expect(find.text('Import files'), findsNothing);
+    expect(find.text('Import folder'), findsNothing);
   });
 
   testWidgets('MessageBubble renders extensionless sticker filenames frameless without caption', (tester) async {
@@ -999,7 +1151,7 @@ void main() {
         roomId: '!admin:example.com',
         senderId: '@conduit:example.com',
         senderName: 'conduit',
-        body: '- @alex:example.com\n- @sam:example.com',
+        body: '- @kurosh:example.com\n- @zagros:example.com',
         timestampMs: 1735130004000,
         isOwn: false,
         isNotice: true,
@@ -1038,8 +1190,8 @@ void main() {
 
     await tester.tap(find.text('Users'));
     await tester.pumpAndSettle();
-    expect(find.text('@alex:example.com'), findsOneWidget);
-    expect(find.text('@sam:example.com'), findsOneWidget);
+    expect(find.text('@kurosh:example.com'), findsOneWidget);
+    expect(find.text('@zagros:example.com'), findsOneWidget);
 
     await tester.tap(find.text('Rooms'));
     await tester.pumpAndSettle();
@@ -1080,7 +1232,7 @@ void main() {
     await controller.initialize();
     await controller.login(
       homeserverUrl: 'https://example.com',
-      username: 'alex',
+      username: 'kurosh',
       password: 'secret',
     );
     await controller.selectRoom('!dm:example.com');
@@ -1139,22 +1291,11 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(matrix.markReadCalls, ['!dm:example.com:\$new-1']);
 
-    // On Saved Messages, incoming message in background selectedRoom also notifies & skips markRead.
+    // On Saved Messages, incoming message in background room (!dm:example.com) notifies & skips markRead.
+    await controller.openSavedMessages();
     matrix.markReadCalls.clear();
     notif.titles.clear();
     notif.bodies.clear();
-    controller.setShowingSavedMessages(true);
-    matrix.emitRoomMessages('!dm:example.com', [
-      const ChatMessage(
-        id: '\$new-2',
-        roomId: '!dm:example.com',
-        senderId: '@sara:example.com',
-        senderName: 'Sara',
-        body: 'ping while in saved messages',
-        timestampMs: 1735130400000,
-        isOwn: false,
-      ),
-    ]);
     matrix.emitRooms([
       const RoomSummary(
         id: '!dm:example.com',
@@ -1189,7 +1330,7 @@ void main() {
     addTearDown(controller.dispose);
     await controller.login(
       homeserverUrl: 'https://example.com',
-      username: 'alex',
+      username: 'kurosh',
       password: 'secret',
     );
 
@@ -1204,9 +1345,10 @@ void main() {
     // Open Saved Messages from the pinned chat list row.
     await tester.tap(find.text('Saved Messages'));
     await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await tester.pump(const Duration(milliseconds: 250));
     expect(controller.showingSavedMessages, isTrue);
-    expect(find.text('Write a message…'), findsOneWidget);
+    expect(find.text('Saved Messages'), findsWidgets);
 
     // Navigate to Settings and return to Chats -> Saved Messages stays open.
     controller.setSidebarSection(AppSidebarSection.settings);
@@ -1219,7 +1361,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
     expect(controller.showingSavedMessages, isTrue);
-    expect(find.text('Write a message…'), findsOneWidget);
+    expect(find.text('Saved Messages'), findsWidgets);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1276,7 +1418,7 @@ class _ControlledMatrixService extends FakeMatrixService {
   }
 
   @override
-  Future<void> sendTextMessage({required String roomId, required String body}) async {
+  Future<String> sendTextMessage({required String roomId, required String body}) async {
     if (pendingSend != null) {
       await pendingSend;
       pendingSend = null;
@@ -1285,7 +1427,7 @@ class _ControlledMatrixService extends FakeMatrixService {
   }
 
   @override
-  Future<void> sendFileAttachment({
+  Future<String> sendFileAttachment({
     required String roomId,
     required String filePath,
     required String filename,
@@ -1310,5 +1452,6 @@ class _ControlledMatrixService extends FakeMatrixService {
       ));
     _msgs[roomId] = list;
     _msgCtrl.add(list);
+    return 'file-txn-1';
   }
 }

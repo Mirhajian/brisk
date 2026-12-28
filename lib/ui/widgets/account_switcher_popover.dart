@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../../core/theme.dart';
 import '../../state/app_controller.dart';
-import 'brisk_icons.dart';
-import 'motion.dart';
+import '../design/design_system.dart';
 
-/// Opens a frosted liquid-glass account switcher popover displaying all signed-in
-/// accounts with profile picture previews, active indicator, and Add Account.
+/// Solid elevated account switcher popover displaying all signed-in accounts
+/// with canonical avatars, active indicator, and Add Account (`DESIGN.md` 2C).
 Future<void> showAccountSwitcherPopover({
   required BuildContext context,
   required Offset anchor,
@@ -14,33 +13,26 @@ Future<void> showAccountSwitcherPopover({
 }) {
   final size = MediaQuery.sizeOf(context);
   const popWidth = 286.0;
-  final left = (anchor.dx - popWidth / 2).clamp(12.0, size.width - popWidth - 12.0);
-  final bottom = (size.height - anchor.dy + 12.0).clamp(14.0, size.height - 120.0);
+  final left =
+      (anchor.dx - popWidth / 2).clamp(12.0, size.width - popWidth - 12.0);
+  final bottom =
+      (size.height - anchor.dy + 12.0).clamp(14.0, size.height - 120.0);
 
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Dismiss account switcher',
-    barrierColor: Colors.black.withValues(alpha: 0.14),
-    transitionDuration: const Duration(milliseconds: 180),
-    transitionBuilder: (_, anim, _, child) {
-      final curved = CurvedAnimation(parent: anim, curve: BriskCurves.snappy);
-      return FadeTransition(
-        opacity: anim,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-          alignment: Alignment.bottomCenter,
-          child: child,
-        ),
-      );
-    },
+    barrierColor: Colors.black.withValues(alpha: 0.16),
+    transitionDuration: const Duration(milliseconds: 140),
+    transitionBuilder: (_, anim, _, child) => FadeTransition(
+      opacity: anim,
+      child: child,
+    ),
     pageBuilder: (ctx, _, _) {
-      final p = ctx.palette;
+      final c = ctx.briskColors;
       final s = controller.strings;
       final accounts = controller.accounts;
       final activeId = controller.session?.userId;
-      final isDark = Theme.of(ctx).brightness == Brightness.dark;
-      final fg = isDark ? Colors.white : const Color(0xFF141B22);
 
       return Material(
         color: Colors.transparent,
@@ -59,10 +51,13 @@ Future<void> showAccountSwitcherPopover({
               width: popWidth,
               child: Directionality(
                 textDirection: s.direction,
-                child: BriskGlassSurface(
-                  borderRadius: BorderRadius.circular(16),
-                  blurSigma: 22,
+                child: Container(
                   padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: c.elevated,
+                    borderRadius: BriskRadius.lg,
+                    border: Border.all(color: c.borderSubtle),
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -71,22 +66,24 @@ Future<void> showAccountSwitcherPopover({
                         padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
                         child: Text(
                           s.isRtl ? 'حساب‌های کاربری' : 'ACCOUNTS',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: s.isRtl ? 0 : 0.7,
-                            color: p.mutedText,
+                          style: BriskType.micro(
+                            isPersian: s.isRtl,
+                            color: c.textMuted,
+                            weight: FontWeight.w600,
                           ),
                         ),
                       ),
                       for (final acc in accounts) ...[
                         _AccountRow(
                           userId: acc.userId,
-                          displayName: controller.profileForAccount(acc.userId)?.displayName,
-                          avatarUrl: controller.profileForAccount(acc.userId)?.avatarUrl,
+                          displayName: controller
+                              .profileForAccount(acc.userId)
+                              ?.displayName,
+                          avatarUrl: controller
+                              .profileForAccount(acc.userId)
+                              ?.avatarUrl,
                           controller: controller,
                           active: acc.userId == activeId,
-                          textColor: fg,
                           onTap: () {
                             Navigator.of(ctx).pop();
                             if (acc.userId != activeId) {
@@ -96,8 +93,11 @@ Future<void> showAccountSwitcherPopover({
                         ),
                       ],
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        child: Divider(height: 1, color: p.divider),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Divider(height: 1, color: c.borderSubtle),
                       ),
                       InkWell(
                         onTap: () {
@@ -105,7 +105,10 @@ Future<void> showAccountSwitcherPopover({
                           controller.startAddAccount();
                         },
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 9,
+                          ),
                           child: Row(
                             children: [
                               Container(
@@ -113,17 +116,20 @@ Future<void> showAccountSwitcherPopover({
                                 height: 32,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color: p.accent.withValues(alpha: 0.16),
+                                  color: c.brandSubtle,
                                 ),
-                                child: Icon(Icons.add_rounded, size: 18, color: p.accent),
+                                child: Icon(
+                                  LucideIcons.plus,
+                                  size: 16,
+                                  color: c.brandText,
+                                ),
                               ),
                               const SizedBox(width: 10),
                               Text(
-                                s.isRtl ? 'افزودن حساب کاربری' : 'Add Account',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: p.accent,
+                                s.isRtl ? 'افزودن حساب کاربری' : 'Add account',
+                                style: BriskType.labelStrong(
+                                  isPersian: s.isRtl,
+                                  color: c.brandText,
                                 ),
                               ),
                             ],
@@ -149,7 +155,6 @@ class _AccountRow extends StatelessWidget {
     required this.avatarUrl,
     required this.controller,
     required this.active,
-    required this.textColor,
     required this.onTap,
   });
 
@@ -158,17 +163,17 @@ class _AccountRow extends StatelessWidget {
   final String? avatarUrl;
   final AppController controller;
   final bool active;
-  final Color textColor;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final cleanLocal = userId.replaceFirst('@', '').split(':').first;
     final title = (displayName != null && displayName!.trim().isNotEmpty)
         ? displayName!.trim()
         : cleanLocal;
-    final initials = String.fromCharCodes(title.runes.take(2)).toUpperCase();
+    final initials = BriskAvatarHelper.initialsFor(title);
+    final tone = BriskAvatarHelper.toneFor(userId, c);
 
     return InkWell(
       onTap: onTap,
@@ -176,8 +181,9 @@ class _AccountRow extends StatelessWidget {
         margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
         decoration: BoxDecoration(
-          color: active ? p.accent.withValues(alpha: 0.14) : Colors.transparent,
-          borderRadius: BorderRadius.circular(11),
+          color: active ? c.surfaceSelected : Colors.transparent,
+          borderRadius: BriskRadius.md,
+          border: active ? Border.all(color: c.borderSelected) : null,
         ),
         child: Row(
           children: [
@@ -185,8 +191,8 @@ class _AccountRow extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 BriskAvatar(
-                  initials: initials.isEmpty ? '?' : initials,
-                  color: active ? p.accent : const Color(0xFF5A728A),
+                  initials: initials,
+                  color: tone,
                   size: 36,
                   fontSize: 12.5,
                   imageBytes: controller.cachedAvatarBytes(avatarUrl),
@@ -196,18 +202,22 @@ class _AccountRow extends StatelessWidget {
                       : null,
                 ),
                 if (active)
-                  Positioned(
-                    right: -1,
+                  PositionedDirectional(
+                    end: -1,
                     bottom: -1,
                     child: Container(
                       width: 14,
                       height: 14,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF2EA67D),
+                        color: c.statusOnline,
                         shape: BoxShape.circle,
-                        border: Border.all(color: p.sidebarBg, width: 2),
+                        border: Border.all(color: c.elevated, width: 2),
                       ),
-                      child: const Icon(Icons.check_rounded, size: 8, color: Colors.white),
+                      child: const Icon(
+                        LucideIcons.check,
+                        size: 8,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
               ],
@@ -222,10 +232,9 @@ class _AccountRow extends StatelessWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                      color: textColor,
+                    style: BriskType.labelStrong(
+                      isPersian: controller.strings.isRtl,
+                      color: c.textPrimary,
                     ),
                   ),
                   Directionality(
@@ -234,7 +243,10 @@ class _AccountRow extends StatelessWidget {
                       userId,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11, color: p.mutedText),
+                      style: BriskType.micro(
+                        color: c.textMuted,
+                        tabular: false,
+                      ),
                     ),
                   ),
                 ],

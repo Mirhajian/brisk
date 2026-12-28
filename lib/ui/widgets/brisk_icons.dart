@@ -1,88 +1,173 @@
-import 'dart:collection' show LinkedHashMap;
 import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../services/models.dart';
+import '../design/brisk_tokens.dart';
+
+export '../design/brisk_avatar.dart' show BriskAvatar;
 
 /// Original geometric delivery-state indicator for message metadata.
 ///
-/// Smoothly transitions between sending, sent, delivered, read, and failed
-/// states while keeping a constant layout footprint to avoid bubble jitter.
-class BriskDeliveryTick extends StatelessWidget {
+/// Honors `DESIGN.md` honest delivery states (`sending`, `sent`, `read`,
+/// `failed`; `delivered` stays compiling for legacy models without emitting
+/// false read-tint), animates checkmark stroke-draw morphs via
+/// `PathMetrics.extractPath` (`180ms`, `Curves.easeOutCubic`), and respects
+/// reduced-motion settings.
+class BriskDeliveryTick extends StatefulWidget {
   const BriskDeliveryTick({
     super.key,
     required this.status,
     this.size = 14,
-    this.color = const Color(0xFF8AA0B4),
-    this.readColor = const Color(0xFF2EA6FF),
-    this.errorColor = const Color(0xFFE0626E),
+    this.color,
+    this.readColor,
+    this.errorColor,
     this.animate = true,
   });
 
   final DeliveryStatus status;
   final double size;
-  final Color color;
-  final Color readColor;
-  final Color errorColor;
+  final Color? color;
+  final Color? readColor;
+  final Color? errorColor;
   final bool animate;
 
   @override
-  Widget build(BuildContext context) {
-    final footprint = Size(size * 1.3, size);
-    final duration = animate ? const Duration(milliseconds: 180) : Duration.zero;
-    final targetColor = switch (status) {
-      DeliveryStatus.read => readColor,
-      DeliveryStatus.failed => errorColor,
-      DeliveryStatus.sending => color.withValues(alpha: color.a * 0.85),
-      DeliveryStatus.sent || DeliveryStatus.delivered => color,
-    };
+  State<BriskDeliveryTick> createState() => _BriskDeliveryTickState();
+}
 
-    final glyphKey = switch (status) {
+class _BriskDeliveryTickState extends State<BriskDeliveryTick>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+    value: 1.0,
+  );
+  late final Animation<double> _curved = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOutCubic,
+  );
+
+  DeliveryStatus? _previousStatus;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextEnabled =
+        widget.animate && !MediaQuery.disableAnimationsOf(context);
+    if (!nextEnabled && _controller.isAnimating) {
+      _controller.stop();
+      _controller.value = 1.0;
+      _previousStatus = null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant BriskDeliveryTick oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextEnabled =
+        widget.animate && !MediaQuery.disableAnimationsOf(context);
+    if (oldWidget.status != widget.status) {
+      if (!nextEnabled) {
+        _controller.stop();
+        _controller.value = 1.0;
+        _previousStatus = null;
+      } else {
+        _previousStatus = oldWidget.status;
+        _controller.forward(from: 0.0);
+      }
+    } else if (!nextEnabled && _controller.isAnimating) {
+      _controller.stop();
+      _controller.value = 1.0;
+      _previousStatus = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Color _colorFor(
+    DeliveryStatus status,
+    Color base,
+    Color read,
+    Color error,
+  ) =>
+      switch (status) {
+        DeliveryStatus.read => read,
+        DeliveryStatus.failed => error,
+        DeliveryStatus.sending => base.withValues(alpha: base.a * 0.90),
+        DeliveryStatus.sent || DeliveryStatus.delivered => base,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final resolvedColor = widget.color ?? c.bubbleOutgoingMeta;
+    final resolvedReadColor = widget.readColor ?? c.bubbleOutgoingRead;
+    final resolvedErrorColor = widget.errorColor ?? c.statusDanger;
+    final motionEnabled =
+        widget.animate && !MediaQuery.disableAnimationsOf(context);
+    final footprint = Size(widget.size * 1.3, widget.size);
+
+    final targetColor = _colorFor(
+      widget.status,
+      resolvedColor,
+      resolvedReadColor,
+      resolvedErrorColor,
+    );
+    final fromColor = _previousStatus != null
+        ? _colorFor(
+            _previousStatus!,
+            resolvedColor,
+            resolvedReadColor,
+            resolvedErrorColor,
+          )
+        : targetColor;
+
+    final glyphKey = switch (widget.status) {
       DeliveryStatus.sending => 'sending',
       DeliveryStatus.sent => 'sent',
       DeliveryStatus.delivered || DeliveryStatus.read => 'double',
       DeliveryStatus.failed => 'failed',
     };
 
-    if (!animate) {
-      return SizedBox.fromSize(
-        size: footprint,
-        child: CustomPaint(
-          key: ValueKey(glyphKey),
+    if (!motionEnabled) {
+      return RepaintBoundary(
+        child: SizedBox.fromSize(
           size: footprint,
-          painter: _DeliveryGlyphPainter(
-            status: status,
-            color: targetColor,
+          child: CustomPaint(
+            key: ValueKey(glyphKey),
+            size: footprint,
+            painter: _DeliveryGlyphPainter(
+              status: widget.status,
+              previousStatus: null,
+              progress: 1.0,
+              color: targetColor,
+              fromColor: targetColor,
+            ),
           ),
         ),
       );
     }
 
-    return SizedBox.fromSize(
-      size: footprint,
-      child: AnimatedSwitcher(
-        duration: duration,
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, animation) => FadeTransition(
-          opacity: animation,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.78, end: 1.0).animate(animation),
-            child: child,
-          ),
-        ),
-        child: TweenAnimationBuilder<Color?>(
-          key: ValueKey(glyphKey),
-          tween: ColorTween(end: targetColor),
-          duration: animate ? const Duration(milliseconds: 220) : Duration.zero,
-          curve: Curves.easeOutCubic,
-          builder: (context, animatedColor, _) => CustomPaint(
+    return RepaintBoundary(
+      child: SizedBox.fromSize(
+        size: footprint,
+        child: AnimatedBuilder(
+          animation: _curved,
+          builder: (context, _) => CustomPaint(
+            key: ValueKey(glyphKey),
             size: footprint,
             painter: _DeliveryGlyphPainter(
-              status: status,
-              color: animatedColor ?? targetColor,
+              status: widget.status,
+              previousStatus: _controller.isCompleted ? null : _previousStatus,
+              progress: _curved.value,
+              color: targetColor,
+              fromColor: fromColor,
             ),
           ),
         ),
@@ -94,17 +179,119 @@ class BriskDeliveryTick extends StatelessWidget {
 class _DeliveryGlyphPainter extends CustomPainter {
   const _DeliveryGlyphPainter({
     required this.status,
+    required this.previousStatus,
+    required this.progress,
     required this.color,
+    required this.fromColor,
   });
 
   final DeliveryStatus status;
+  final DeliveryStatus? previousStatus;
+  final double progress;
   final Color color;
+  final Color fromColor;
+
+  Path _extractSubpath(Path source, double fraction) {
+    final f = fraction.clamp(0.0, 1.0);
+    if (f <= 0.001) return Path();
+    if (f >= 0.999) return source;
+    final out = Path();
+    for (final metric in source.computeMetrics()) {
+      out.addPath(metric.extractPath(0.0, metric.length * f), Offset.zero);
+    }
+    return out;
+  }
+
+  void _paintClock(Canvas canvas, Size size, double strokeWidth, Color col) {
+    if (col.a <= 0.004) return;
+    final h = size.height;
+    final w = size.width;
+    final center = Offset(w * 0.56, h * 0.5);
+    final radius = h * 0.34;
+    final stroke = Paint()
+      ..color = col
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth * 0.9
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawCircle(center, radius, stroke);
+    final handPaint = Paint()
+      ..color = col
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth * 0.85
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(
+      center,
+      Offset(center.dx, center.dy - radius * 0.56),
+      handPaint,
+    );
+    canvas.drawLine(
+      center,
+      Offset(center.dx + radius * 0.44, center.dy + radius * 0.2),
+      handPaint,
+    );
+  }
+
+  void _paintFailed(Canvas canvas, Size size, double strokeWidth, Color col) {
+    if (col.a <= 0.004) return;
+    final h = size.height;
+    final w = size.width;
+    final cx = w * 0.54;
+    final top = h * 0.15;
+    final bottom = h * 0.83;
+    final half = h * 0.37;
+    final triangle = Path()
+      ..moveTo(cx, top)
+      ..lineTo(cx + half, bottom)
+      ..lineTo(cx - half, bottom)
+      ..close();
+    final stroke = Paint()
+      ..color = col
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth * 0.9
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(
+      triangle,
+      Paint()
+        ..color = col.withValues(alpha: col.a * 0.16)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(triangle, stroke);
+    canvas.drawLine(
+      Offset(cx, h * 0.38),
+      Offset(cx, h * 0.60),
+      stroke..strokeWidth = strokeWidth * 0.95,
+    );
+    canvas.drawCircle(
+      Offset(cx, h * 0.72),
+      strokeWidth * 0.58,
+      Paint()..color = col,
+    );
+  }
+
+  Path _singleCheck(double w, double h) => Path()
+    ..moveTo(w * 0.26, h * 0.53)
+    ..lineTo(w * 0.45, h * 0.72)
+    ..lineTo(w * 0.80, h * 0.30);
+
+  Path _doubleFirstCheck(double w, double h) => Path()
+    ..moveTo(w * 0.10, h * 0.53)
+    ..lineTo(w * 0.29, h * 0.72)
+    ..lineTo(w * 0.62, h * 0.31);
+
+  Path _doubleSecondCheck(double w, double h) => Path()
+    ..moveTo(w * 0.38, h * 0.56)
+    ..lineTo(w * 0.52, h * 0.72)
+    ..lineTo(w * 0.88, h * 0.30);
 
   @override
   void paint(Canvas canvas, Size size) {
     final h = size.height;
     final w = size.width;
-    final strokeWidth = (h * 0.115).clamp(1.2, 2.2);
+    final strokeWidth = (h * 0.115).clamp(1.2, 2.0);
+    final t = progress.clamp(0.0, 1.0);
+    final prev = previousStatus;
 
     final stroke = Paint()
       ..color = color
@@ -113,80 +300,138 @@ class _DeliveryGlyphPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 
+    // Animated transitions with stroke-draw morphing.
+    if (prev != null && t < 1.0) {
+      final blended = Color.lerp(fromColor, color, t) ?? color;
+      stroke.color = blended;
+
+      if (prev == DeliveryStatus.sending && status == DeliveryStatus.sent) {
+        final clockAlpha = (1.0 - (t / 0.38)).clamp(0.0, 1.0);
+        _paintClock(
+          canvas,
+          size,
+          strokeWidth,
+          fromColor.withValues(alpha: fromColor.a * clockAlpha),
+        );
+        final drawT = ((t - 0.14) / 0.86).clamp(0.0, 1.0);
+        if (drawT > 0.001) {
+          canvas.drawPath(_extractSubpath(_singleCheck(w, h), drawT), stroke);
+        }
+        return;
+      }
+
+      if (prev == DeliveryStatus.sending &&
+          (status == DeliveryStatus.delivered ||
+              status == DeliveryStatus.read)) {
+        final clockAlpha = (1.0 - (t / 0.32)).clamp(0.0, 1.0);
+        _paintClock(
+          canvas,
+          size,
+          strokeWidth,
+          fromColor.withValues(alpha: fromColor.a * clockAlpha),
+        );
+        final firstT = ((t - 0.10) / 0.65).clamp(0.0, 1.0);
+        final secondT = ((t - 0.34) / 0.66).clamp(0.0, 1.0);
+        if (firstT > 0.001) {
+          canvas.drawPath(
+            _extractSubpath(_doubleFirstCheck(w, h), firstT),
+            stroke,
+          );
+        }
+        if (secondT > 0.001) {
+          canvas.drawPath(
+            _extractSubpath(_doubleSecondCheck(w, h), secondT),
+            stroke,
+          );
+        }
+        return;
+      }
+
+      if (prev == DeliveryStatus.sent &&
+          (status == DeliveryStatus.delivered ||
+              status == DeliveryStatus.read)) {
+        final shiftedFirst = Path()
+          ..moveTo(lerpDouble(w * 0.26, w * 0.10, t)!, h * 0.53)
+          ..lineTo(lerpDouble(w * 0.45, w * 0.29, t)!, h * 0.72)
+          ..lineTo(
+            lerpDouble(w * 0.80, w * 0.62, t)!,
+            lerpDouble(h * 0.30, h * 0.31, t)!,
+          );
+        canvas.drawPath(shiftedFirst, stroke);
+        final secondT = ((t - 0.12) / 0.88).clamp(0.0, 1.0);
+        if (secondT > 0.001) {
+          canvas.drawPath(
+            _extractSubpath(_doubleSecondCheck(w, h), secondT),
+            stroke,
+          );
+        }
+        return;
+      }
+
+      if (prev == DeliveryStatus.delivered && status == DeliveryStatus.read) {
+        canvas.drawPath(_doubleFirstCheck(w, h), stroke);
+        canvas.drawPath(_doubleSecondCheck(w, h), stroke);
+        return;
+      }
+
+      if (status == DeliveryStatus.failed) {
+        final scale = lerpDouble(0.86, 1.0, t)!;
+        canvas.save();
+        canvas.translate(w * 0.5, h * 0.5);
+        canvas.scale(scale);
+        canvas.translate(-w * 0.5, -h * 0.5);
+        _paintFailed(
+          canvas,
+          size,
+          strokeWidth,
+          color.withValues(alpha: color.a * t),
+        );
+        canvas.restore();
+        return;
+      }
+
+      // Generic fallback fade-in for any other transition (e.g., failed -> sending).
+      stroke.color = color.withValues(alpha: color.a * t);
+      switch (status) {
+        case DeliveryStatus.sending:
+          _paintClock(canvas, size, strokeWidth, stroke.color);
+        case DeliveryStatus.sent:
+          canvas.drawPath(_extractSubpath(_singleCheck(w, h), t), stroke);
+        case DeliveryStatus.delivered:
+        case DeliveryStatus.read:
+          canvas.drawPath(_extractSubpath(_doubleFirstCheck(w, h), t), stroke);
+          canvas.drawPath(_extractSubpath(_doubleSecondCheck(w, h), t), stroke);
+        case DeliveryStatus.failed:
+          _paintFailed(canvas, size, strokeWidth, stroke.color);
+      }
+      return;
+    }
+
     switch (status) {
       case DeliveryStatus.sending:
-        final center = Offset(w * 0.56, h * 0.5);
-        final radius = h * 0.34;
-        canvas.drawCircle(center, radius, stroke..strokeWidth = strokeWidth * 0.9);
-        final handPaint = Paint()
-          ..color = color
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = strokeWidth * 0.85
-          ..strokeCap = StrokeCap.round;
-        canvas.drawLine(center, Offset(center.dx, center.dy - radius * 0.56), handPaint);
-        canvas.drawLine(
-          center,
-          Offset(center.dx + radius * 0.44, center.dy + radius * 0.2),
-          handPaint,
-        );
-
+        _paintClock(canvas, size, strokeWidth, color);
       case DeliveryStatus.sent:
-        final path = Path()
-          ..moveTo(w * 0.26, h * 0.53)
-          ..lineTo(w * 0.45, h * 0.72)
-          ..lineTo(w * 0.80, h * 0.30);
-        canvas.drawPath(path, stroke);
-
+        canvas.drawPath(_singleCheck(w, h), stroke);
       case DeliveryStatus.delivered:
       case DeliveryStatus.read:
-        final first = Path()
-          ..moveTo(w * 0.10, h * 0.53)
-          ..lineTo(w * 0.29, h * 0.72)
-          ..lineTo(w * 0.62, h * 0.31);
-        final second = Path()
-          ..moveTo(w * 0.38, h * 0.56)
-          ..lineTo(w * 0.52, h * 0.72)
-          ..lineTo(w * 0.88, h * 0.30);
-        canvas.drawPath(first, stroke);
-        canvas.drawPath(second, stroke);
-
+        canvas.drawPath(_doubleFirstCheck(w, h), stroke);
+        canvas.drawPath(_doubleSecondCheck(w, h), stroke);
       case DeliveryStatus.failed:
-        final cx = w * 0.54;
-        final top = h * 0.15;
-        final bottom = h * 0.83;
-        final half = h * 0.37;
-        final triangle = Path()
-          ..moveTo(cx, top)
-          ..lineTo(cx + half, bottom)
-          ..lineTo(cx - half, bottom)
-          ..close();
-        final fill = Paint()
-          ..color = color.withValues(alpha: 0.16)
-          ..style = PaintingStyle.fill;
-        canvas.drawPath(triangle, fill);
-        canvas.drawPath(triangle, stroke..strokeWidth = strokeWidth * 0.9);
-        canvas.drawLine(
-          Offset(cx, h * 0.38),
-          Offset(cx, h * 0.60),
-          stroke..strokeWidth = strokeWidth * 0.95,
-        );
-        canvas.drawCircle(
-          Offset(cx, h * 0.72),
-          strokeWidth * 0.58,
-          Paint()..color = color,
-        );
+        _paintFailed(canvas, size, strokeWidth, color);
     }
   }
 
   @override
   bool shouldRepaint(_DeliveryGlyphPainter oldDelegate) =>
-      oldDelegate.status != status || oldDelegate.color != color;
+      oldDelegate.status != status ||
+      oldDelegate.previousStatus != previousStatus ||
+      oldDelegate.progress != progress ||
+      oldDelegate.color != color ||
+      oldDelegate.fromColor != fromColor;
 }
 
-/// Clean curved corner tail for the final bubble in a message group.
-///
-/// Only the exposed outer curve is stroked when [borderColor] is provided so
-/// the seam touching the bubble remains invisible on both dark and light themes.
+/// Clean curved corner tail kept for legacy call sites (Phase 2C bubbles use
+/// physical `BriskRadius.outgoingBubble` / `incomingBubble` tapered corners).
 class BriskBubbleTail extends StatelessWidget {
   const BriskBubbleTail({
     super.key,
@@ -236,7 +481,6 @@ class _BubbleTailPainter extends CustomPainter {
       canvas.scale(-1, 1);
     }
 
-    // Incoming orientation: attaches on the right edge (x = w) and sweeps left.
     final body = Path()
       ..moveTo(w, 0)
       ..lineTo(w, h)
@@ -294,7 +538,7 @@ class _BubbleTailPainter extends CustomPainter {
       oldDelegate.borderColor != borderColor;
 }
 
-/// Crisp animated unread-count pill badge with `99+` formatting.
+/// Crisp unread-count pill badge (zero bounce, calm muted tone, `999+` cap).
 class BriskUnreadBadge extends StatelessWidget {
   const BriskUnreadBadge({
     super.key,
@@ -313,56 +557,89 @@ class BriskUnreadBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = muted
-        ? (isDark ? const Color(0xFF475666) : const Color(0xFFB3C0CC))
-        : (color ?? Theme.of(context).colorScheme.primary);
-    final fg = textColor ?? Colors.white;
-    final label = count > 99 ? '99+' : '$count';
+    final c = context.briskColors;
+    final bg = muted ? c.surface2 : (color ?? c.brandPrimary);
+    final fg = textColor ?? (muted ? c.textMuted : c.brandOnPrimary);
+    final label = count > 999 ? '999+' : '$count';
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final effectiveAnimate = animate && !reducedMotion;
+
+    final badge = count <= 0
+        ? const SizedBox.shrink(key: ValueKey('empty'))
+        : Container(
+            key: ValueKey(label),
+            constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BriskRadius.full,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: BriskType.micro(
+                color: fg,
+                weight: FontWeight.w600,
+                tabular: true,
+              ).copyWith(height: 1.0),
+            ),
+          );
+
+    if (!effectiveAnimate) return badge;
 
     return AnimatedSwitcher(
-      duration: animate ? const Duration(milliseconds: 220) : Duration.zero,
-      switchInCurve: Curves.easeOutBack,
+      duration: const Duration(milliseconds: 160),
+      switchInCurve: Curves.easeOutCubic,
       switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, animation) => ScaleTransition(
-        scale: Tween<double>(begin: 0.62, end: 1.0).animate(animation),
-        child: FadeTransition(opacity: animation, child: child),
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: child,
       ),
-      child: count <= 0
-          ? const SizedBox.shrink(key: ValueKey('empty'))
-          : Container(
-              key: ValueKey(label),
-              constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                label,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  height: 1.0,
-                  color: fg,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
+      child: badge,
     );
   }
 }
 
-/// Smooth three-dot wave typing indicator that stops ticking when inactive.
-class BriskTypingDots extends StatefulWidget {
+/// Calm static three-dot typing glyph (zero perpetual animation loops).
+class BriskTypingDots extends StatelessWidget {
   const BriskTypingDots({
     super.key,
-    this.color = const Color(0xFF8AA0B4),
+    this.color,
     this.active = true,
-    this.dotSize = 4.5,
-    this.spacing = 3.2,
+    this.dotSize = 4.0,
+    this.spacing = 3.0,
+  });
+
+  final Color? color;
+  final bool active;
+  final double dotSize;
+  final double spacing;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolvedColor = color ?? context.briskColors.glacierAccent;
+    final width = dotSize * 3 + spacing * 2 + 2;
+    final height = dotSize * 2.2;
+
+    return CustomPaint(
+      size: Size(width, height),
+      painter: _TypingDotsPainter(
+        color: resolvedColor,
+        active: active,
+        dotSize: dotSize,
+        spacing: spacing,
+      ),
+    );
+  }
+}
+
+class _TypingDotsPainter extends CustomPainter {
+  const _TypingDotsPainter({
+    required this.color,
+    required this.active,
+    required this.dotSize,
+    required this.spacing,
   });
 
   final Color color;
@@ -371,93 +648,17 @@ class BriskTypingDots extends StatefulWidget {
   final double spacing;
 
   @override
-  State<BriskTypingDots> createState() => _BriskTypingDotsState();
-}
-
-class _BriskTypingDotsState extends State<BriskTypingDots>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.active) {
-      _controller.repeat();
-    }
-  }
-
-  @override
-  void didUpdateWidget(BriskTypingDots oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.active && !_controller.isAnimating) {
-      _controller.repeat();
-    } else if (!widget.active && _controller.isAnimating) {
-      _controller.stop();
-      _controller.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final width = widget.dotSize * 3 + widget.spacing * 2 + 2;
-    final height = widget.dotSize * 2.4;
-
-    return RepaintBoundary(
-      child: CustomPaint(
-        size: Size(width, height),
-        painter: _TypingDotsPainter(
-          animation: _controller,
-          color: widget.color,
-          active: widget.active,
-          dotSize: widget.dotSize,
-          spacing: widget.spacing,
-        ),
-      ),
-    );
-  }
-}
-
-class _TypingDotsPainter extends CustomPainter {
-  _TypingDotsPainter({
-    required this.animation,
-    required this.color,
-    required this.active,
-    required this.dotSize,
-    required this.spacing,
-  }) : super(repaint: animation);
-
-  final Animation<double> animation;
-  final Color color;
-  final bool active;
-  final double dotSize;
-  final double spacing;
-
-  @override
   void paint(Canvas canvas, Size size) {
-    final baseY = size.height * 0.66;
+    final cy = size.height * 0.56;
     final startX = 1 + dotSize * 0.5;
     final step = dotSize + spacing;
-    final t = animation.value;
+    const alphas = [1.0, 0.72, 0.44];
 
     for (var i = 0; i < 3; i++) {
-      final phase = (t - i * 0.16) % 1.0;
-      final wave = active ? math.max(0.0, math.sin(phase * math.pi * 2)) : 0.0;
-      final radius = (dotSize * 0.5) * (0.86 + 0.18 * wave);
-      final dy = -dotSize * 0.62 * wave;
-      final alpha = active ? (0.42 + 0.58 * wave) : 0.42;
-
+      final alpha = active ? alphas[i] : 0.40;
       canvas.drawCircle(
-        Offset(startX + i * step, baseY + dy),
-        radius,
+        Offset(startX + i * step, cy),
+        dotSize * 0.5,
         Paint()..color = color.withValues(alpha: color.a * alpha),
       );
     }
@@ -476,17 +677,18 @@ class BriskLockGlyph extends StatelessWidget {
   const BriskLockGlyph({
     super.key,
     this.size = 13,
-    this.color = const Color(0xFF2EA67D),
+    this.color,
   });
 
   final double size;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    final resolvedColor = color ?? context.briskColors.glacierAccent;
     return CustomPaint(
       size: Size.square(size),
-      painter: _LockGlyphPainter(color: color),
+      painter: _LockGlyphPainter(color: resolvedColor),
     );
   }
 }
@@ -501,7 +703,7 @@ class _LockGlyphPainter extends CustomPainter {
     final s = size.shortestSide;
     final cx = size.width * 0.5;
     final shackleWidth = s * 0.44;
-    final shackleStroke = (s * 0.135).clamp(1.1, 2.6);
+    final shackleStroke = (s * 0.135).clamp(1.1, 2.4);
 
     final shackle = Path()
       ..moveTo(cx - shackleWidth * 0.5, s * 0.46)
@@ -531,7 +733,11 @@ class _LockGlyphPainter extends CustomPainter {
       ..addOval(Rect.fromCircle(center: Offset(cx, s * 0.63), radius: s * 0.085))
       ..addRRect(
         RRect.fromRectAndRadius(
-          Rect.fromCenter(center: Offset(cx, s * 0.72), width: s * 0.085, height: s * 0.14),
+          Rect.fromCenter(
+            center: Offset(cx, s * 0.72),
+            width: s * 0.085,
+            height: s * 0.14,
+          ),
           Radius.circular(s * 0.04),
         ),
       );
@@ -546,7 +752,8 @@ class _LockGlyphPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_LockGlyphPainter oldDelegate) => oldDelegate.color != color;
+  bool shouldRepaint(_LockGlyphPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 /// Crisp angled pushpin vector glyph for pinned chats and messages.
@@ -554,17 +761,18 @@ class BriskPinGlyph extends StatelessWidget {
   const BriskPinGlyph({
     super.key,
     this.size = 13,
-    this.color = const Color(0xFF8AA0B4),
+    this.color,
   });
 
   final double size;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    final resolvedColor = color ?? context.briskColors.textMuted;
     return CustomPaint(
       size: Size.square(size),
-      painter: _PinGlyphPainter(color: color),
+      painter: _PinGlyphPainter(color: resolvedColor),
     );
   }
 }
@@ -583,18 +791,20 @@ class _PinGlyphPainter extends CustomPainter {
 
     canvas.save();
     canvas.translate(size.width * 0.5, size.height * 0.5);
-    canvas.rotate(math.pi / 4.8); // ~37.5° tilt
+    canvas.rotate(math.pi / 4.8);
 
-    // Top cap bar.
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(0, -s * 0.31), width: s * 0.42, height: s * 0.14),
+        Rect.fromCenter(
+          center: Offset(0, -s * 0.31),
+          width: s * 0.42,
+          height: s * 0.14,
+        ),
         Radius.circular(s * 0.06),
       ),
       paint,
     );
 
-    // Tapered body connecting cap to collar.
     final body = Path()
       ..moveTo(-s * 0.14, -s * 0.25)
       ..lineTo(s * 0.14, -s * 0.25)
@@ -603,16 +813,18 @@ class _PinGlyphPainter extends CustomPainter {
       ..close();
     canvas.drawPath(body, paint);
 
-    // Wider collar rim.
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(0, s * 0.09), width: s * 0.56, height: s * 0.13),
+        Rect.fromCenter(
+          center: Offset(0, s * 0.09),
+          width: s * 0.56,
+          height: s * 0.13,
+        ),
         Radius.circular(s * 0.065),
       ),
       paint,
     );
 
-    // Tapered needle pointing down.
     final needle = Path()
       ..moveTo(-s * 0.065, s * 0.14)
       ..lineTo(s * 0.065, s * 0.14)
@@ -624,7 +836,8 @@ class _PinGlyphPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_PinGlyphPainter oldDelegate) => oldDelegate.color != color;
+  bool shouldRepaint(_PinGlyphPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 /// Clean rounded-bar audio waveform with smooth sub-bar playback clipping.
@@ -633,8 +846,8 @@ class BriskWaveform extends StatelessWidget {
     super.key,
     required this.bars,
     this.progress = 0.0,
-    this.activeColor = const Color(0xFF2EA6FF),
-    this.inactiveColor = const Color(0x558AA0B4),
+    this.activeColor,
+    this.inactiveColor,
     this.height = 24,
     this.barWidth = 2.5,
     this.gap = 2.0,
@@ -642,14 +855,19 @@ class BriskWaveform extends StatelessWidget {
 
   final List<double> bars;
   final double progress;
-  final Color activeColor;
-  final Color inactiveColor;
+  final Color? activeColor;
+  final Color? inactiveColor;
   final double height;
   final double barWidth;
   final double gap;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final resolvedActive = activeColor ?? c.brandPrimary;
+    final resolvedInactive =
+        inactiveColor ?? c.textMuted.withValues(alpha: 0.38);
+
     return SizedBox(
       height: height,
       child: CustomPaint(
@@ -657,8 +875,8 @@ class BriskWaveform extends StatelessWidget {
         painter: _WaveformPainter(
           bars: bars,
           progress: progress.clamp(0.0, 1.0),
-          activeColor: activeColor,
-          inactiveColor: inactiveColor,
+          activeColor: resolvedActive,
+          inactiveColor: resolvedInactive,
           barWidth: barWidth,
           gap: gap,
         ),
@@ -691,7 +909,8 @@ class _WaveformPainter extends CustomPainter {
 
     final count = bars.length;
     final totalStep = count > 1 ? size.width / count : size.width;
-    final effectiveWidth = math.min(barWidth, math.max(1.2, totalStep - gap * 0.6));
+    final effectiveWidth =
+        math.min(barWidth, math.max(1.2, totalStep - gap * 0.6));
     final radius = Radius.circular(effectiveWidth * 0.5);
     final midY = size.height * 0.5;
     final maxH = size.height;
@@ -700,7 +919,11 @@ class _WaveformPainter extends CustomPainter {
       final amp = bars[i].clamp(0.10, 1.0);
       final barH = math.max(effectiveWidth, maxH * amp);
       final cx = totalStep * i + totalStep * 0.5;
-      final rect = Rect.fromCenter(center: Offset(cx, midY), width: effectiveWidth, height: barH);
+      final rect = Rect.fromCenter(
+        center: Offset(cx, midY),
+        width: effectiveWidth,
+        height: barH,
+      );
       canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), paint);
     }
   }
@@ -745,286 +968,6 @@ class _WaveformPainter extends CustomPainter {
       !_sameBars(oldDelegate.bars, bars);
 }
 
-/// Reusable circular avatar with optional image bytes or async loader, soft
-/// vertical sheen fallback with crisp initials or icon child, and an optional
-/// bottom-right status indicator dot.
-///
-/// Provide [imageKey] whenever using [imageLoader] so rebuilds that allocate a
-/// new closure instance keep the already-loaded image without flickering.
-class BriskAvatar extends StatefulWidget {
-  const BriskAvatar({
-    super.key,
-    this.initials = '',
-    this.color = const Color(0xFF2EA6FF),
-    this.size = 40,
-    this.child,
-    this.showStatusDot = false,
-    this.statusDotColor = const Color(0xFF2ECC71),
-    this.statusRingColor,
-    this.fontSize,
-    this.borderColor,
-    this.imageBytes,
-    this.imageLoader,
-    this.imageKey,
-  });
-
-  final String initials;
-  final Color color;
-  final double size;
-  final Widget? child;
-  final bool showStatusDot;
-  final Color statusDotColor;
-  final Color? statusRingColor;
-  final double? fontSize;
-  final Color? borderColor;
-  final Uint8List? imageBytes;
-  final Future<Uint8List?> Function()? imageLoader;
-  final String? imageKey;
-
-  @override
-  State<BriskAvatar> createState() => _BriskAvatarState();
-}
-
-class _BriskAvatarState extends State<BriskAvatar> {
-  static const int _maxMemoryImageCache = 256;
-  static final LinkedHashMap<String, MemoryImage> _keyedImageCache =
-      LinkedHashMap<String, MemoryImage>();
-
-  static MemoryImage _obtainMemoryImage(String? key, Uint8List bytes) {
-    if (key != null && key.isNotEmpty) {
-      final existing = _keyedImageCache.remove(key);
-      if (existing != null && identical(existing.bytes, bytes)) {
-        _keyedImageCache[key] = existing;
-        return existing;
-      }
-      final created = MemoryImage(bytes);
-      if (_keyedImageCache.length >= _maxMemoryImageCache) {
-        _keyedImageCache.remove(_keyedImageCache.keys.first);
-      }
-      _keyedImageCache[key] = created;
-      return created;
-    }
-    return MemoryImage(bytes);
-  }
-
-  Uint8List? _loadedBytes;
-  bool _isLoading = false;
-  int _loadGeneration = 0;
-  Uint8List? _cachedProviderBytes;
-  String? _cachedProviderKey;
-  int? _cachedProviderCachePx;
-  ImageProvider? _cachedProvider;
-
-  bool get _hasDirectBytes =>
-      widget.imageBytes != null && widget.imageBytes!.isNotEmpty;
-
-  ImageProvider _resolveImageProvider(Uint8List bytes, int cachePx) {
-    if (identical(_cachedProviderBytes, bytes) &&
-        _cachedProviderKey == widget.imageKey &&
-        _cachedProviderCachePx == cachePx &&
-        _cachedProvider != null) {
-      return _cachedProvider!;
-    }
-    final memImage = _obtainMemoryImage(widget.imageKey, bytes);
-    final provider = ResizeImage.resizeIfNeeded(cachePx, cachePx, memImage);
-    _cachedProviderBytes = bytes;
-    _cachedProviderKey = widget.imageKey;
-    _cachedProviderCachePx = cachePx;
-    _cachedProvider = provider;
-    return provider;
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    if (!_hasDirectBytes && widget.imageLoader != null) {
-      _startLoad();
-    }
-  }
-
-  @override
-  void didUpdateWidget(BriskAvatar oldWidget) {
-    super.didUpdateWidget(oldWidget);
-
-    if (_hasDirectBytes) {
-      if (_isLoading || _loadedBytes != null) {
-        _loadGeneration++;
-        _isLoading = false;
-        _loadedBytes = null;
-      }
-      return;
-    }
-
-    if (widget.imageLoader == null) {
-      if (_isLoading || _loadedBytes != null) {
-        _loadGeneration++;
-        _isLoading = false;
-        _loadedBytes = null;
-      }
-      return;
-    }
-
-    if (widget.imageKey != null) {
-      final keyChanged = oldWidget.imageKey != widget.imageKey;
-      final hadDirectBytes =
-          oldWidget.imageBytes != null && oldWidget.imageBytes!.isNotEmpty;
-      final loaderNewlyAttached = oldWidget.imageLoader == null;
-      if (keyChanged || (hadDirectBytes && _loadedBytes == null && !_isLoading) || loaderNewlyAttached) {
-        _loadedBytes = null;
-        _startLoad();
-      }
-      return;
-    }
-
-    final becameAvailable = oldWidget.imageLoader == null ||
-        (oldWidget.imageBytes != null && oldWidget.imageBytes!.isNotEmpty);
-    final identityChanged = oldWidget.initials != widget.initials ||
-        oldWidget.color != widget.color;
-
-    if (becameAvailable || identityChanged) {
-      _loadedBytes = null;
-      _startLoad();
-    }
-  }
-
-  void _startLoad() {
-    final loader = widget.imageLoader;
-    if (loader == null) return;
-
-    final generation = ++_loadGeneration;
-    _isLoading = true;
-
-    loader().then((bytes) {
-      if (!mounted || generation != _loadGeneration) return;
-      final valid = bytes != null && bytes.isNotEmpty ? bytes : null;
-      _isLoading = false;
-      if (identical(valid, _loadedBytes)) return;
-      setState(() {
-        _loadedBytes = valid;
-      });
-    }).catchError((_) {
-      if (!mounted || generation != _loadGeneration) return;
-      _isLoading = false;
-      if (_loadedBytes == null) return;
-      setState(() {
-        _loadedBytes = null;
-      });
-    });
-  }
-
-  @override
-  void dispose() {
-    _loadGeneration++;
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final size = widget.size;
-    final topColor = Color.lerp(widget.color, Colors.white, 0.20)!;
-    final bottomColor = Color.lerp(widget.color, Colors.black, 0.14)!;
-    final resolvedFontSize = widget.fontSize ?? (size * 0.36).clamp(11.0, 28.0);
-    final dotSize = (size * 0.27).clamp(8.0, 14.0);
-    final ringWidth = (size * 0.045).clamp(1.5, 2.5);
-    final ringColor = widget.statusRingColor ?? Theme.of(context).colorScheme.surface;
-    final border = Border.all(
-      color: widget.borderColor ?? Colors.white.withValues(alpha: 0.14),
-      width: 0.75,
-    );
-
-    Widget buildFallback() => Center(
-          child: widget.child ??
-              Text(
-                widget.initials,
-                maxLines: 1,
-                overflow: TextOverflow.clip,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: resolvedFontSize,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.3,
-                  height: 1.0,
-                ),
-              ),
-        );
-
-    final effectiveBytes = _hasDirectBytes ? widget.imageBytes : _loadedBytes;
-    final hasImage = effectiveBytes != null && effectiveBytes.isNotEmpty;
-
-    Widget content;
-    if (hasImage) {
-      final dpr = MediaQuery.devicePixelRatioOf(context);
-      final cachePx = (size * dpr).round().clamp(32, 256);
-      content = ClipOval(
-        child: Image(
-          image: _resolveImageProvider(effectiveBytes, cachePx),
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          filterQuality: FilterQuality.medium,
-          errorBuilder: (_, _, _) => buildFallback(),
-        ),
-      );
-    } else {
-      content = buildFallback();
-    }
-
-    final circle = Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [topColor, bottomColor],
-        ),
-      ),
-      foregroundDecoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: border,
-      ),
-      alignment: Alignment.center,
-      child: content,
-    );
-
-    if (!widget.showStatusDot) return circle;
-
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          circle,
-          Positioned(
-            right: -0.5,
-            bottom: -0.5,
-            child: Container(
-              width: dotSize + ringWidth * 2,
-              height: dotSize + ringWidth * 2,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: ringColor,
-              ),
-              alignment: Alignment.center,
-              child: Container(
-                width: dotSize,
-                height: dotSize,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: widget.statusDotColor,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// Connectivity state rendered by [BriskConnectivityIcon].
 enum BriskConnStatus {
   connected,
@@ -1036,18 +979,17 @@ enum BriskConnStatus {
   offline,
 }
 
-/// Custom-painted animated connectivity status indicator.
+/// Crisp static geometric connectivity glyph (zero glow, zero idle loops).
 ///
-/// Uses a single [AnimationController] that respects [animate] and stops
-/// cleanly when [status] is [BriskConnStatus.offline] so idle/offline states
-/// consume zero animation CPU.
-class BriskConnectivityIcon extends StatefulWidget {
+/// Preserves the [animate] constructor parameter for backward compatibility
+/// while honoring `DESIGN.md`'s zero-perpetual-motion and zero-glow contract.
+class BriskConnectivityIcon extends StatelessWidget {
   const BriskConnectivityIcon({
     super.key,
     required this.status,
     this.size = 20,
     this.color,
-    this.animate = true,
+    this.animate = false,
   });
 
   final BriskConnStatus status;
@@ -1056,130 +998,47 @@ class BriskConnectivityIcon extends StatefulWidget {
   final bool animate;
 
   @override
-  State<BriskConnectivityIcon> createState() => _BriskConnectivityIconState();
-}
-
-class _BriskConnectivityIconState extends State<BriskConnectivityIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: _durationFor(widget.status),
-  );
-
-  static Duration _durationFor(BriskConnStatus status) => switch (status) {
-        BriskConnStatus.connecting => const Duration(milliseconds: 1350),
-        BriskConnStatus.reconnecting => const Duration(milliseconds: 1250),
-        BriskConnStatus.connected => const Duration(milliseconds: 2600),
-        BriskConnStatus.slow => const Duration(milliseconds: 1800),
-        BriskConnStatus.retrying => const Duration(milliseconds: 1450),
-        BriskConnStatus.error => const Duration(milliseconds: 1950),
-        BriskConnStatus.offline => const Duration(milliseconds: 1000),
-      };
-
-  bool get _shouldAnimate =>
-      widget.animate && widget.status != BriskConnStatus.offline;
-
-  @override
-  void initState() {
-    super.initState();
-    _syncAnimation();
-  }
-
-  @override
-  void didUpdateWidget(BriskConnectivityIcon oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.status != widget.status) {
-      _controller.duration = _durationFor(widget.status);
-    }
-    if (oldWidget.status != widget.status || oldWidget.animate != widget.animate) {
-      _syncAnimation();
-    }
-  }
-
-  void _syncAnimation() {
-    if (_shouldAnimate) {
-      if (!_controller.isAnimating) _controller.repeat();
-    } else {
-      if (_controller.isAnimating) _controller.stop();
-      _controller.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final resolvedColor = widget.color ??
-        switch (widget.status) {
-          BriskConnStatus.connected => const Color(0xFF2ECC71),
-          BriskConnStatus.connecting => const Color(0xFF2EA6FF),
-          BriskConnStatus.reconnecting => const Color(0xFF38BDF8),
-          BriskConnStatus.slow => const Color(0xFFE59738),
-          BriskConnStatus.retrying => const Color(0xFFF5A524),
-          BriskConnStatus.error => const Color(0xFFE86C74),
-          BriskConnStatus.offline => const Color(0xFFD98288),
+    final c = context.briskColors;
+    final resolvedColor = color ??
+        switch (status) {
+          BriskConnStatus.connected => c.statusOnline,
+          BriskConnStatus.connecting => c.brandText,
+          BriskConnStatus.reconnecting => c.glacierAccent,
+          BriskConnStatus.slow => c.statusWarning,
+          BriskConnStatus.retrying => c.statusWarning,
+          BriskConnStatus.error => c.statusDangerText,
+          BriskConnStatus.offline => c.textMuted,
         };
 
-    return RepaintBoundary(
-      child: CustomPaint(
-        size: Size.square(widget.size),
-        painter: _ConnectivityIconPainter(
-          animation: _controller,
-          status: widget.status,
-          color: resolvedColor,
-          animate: widget.animate,
-        ),
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _ConnectivityIconPainter(
+        status: status,
+        color: resolvedColor,
       ),
     );
   }
 }
 
 class _ConnectivityIconPainter extends CustomPainter {
-  _ConnectivityIconPainter({
-    required this.animation,
+  const _ConnectivityIconPainter({
     required this.status,
     required this.color,
-    required this.animate,
-  }) : super(repaint: animation);
+  });
 
-  final Animation<double> animation;
   final BriskConnStatus status;
   final Color color;
-  final bool animate;
 
   @override
   void paint(Canvas canvas, Size size) {
     final s = size.shortestSide;
     final center = Offset(size.width * 0.5, size.height * 0.5);
-    final t = animate ? animation.value : 0.0;
-    final strokeWidth = (s * 0.088).clamp(1.25, 2.2);
+    final strokeWidth = (s * 0.088).clamp(1.25, 2.0);
 
     switch (status) {
       case BriskConnStatus.connected:
         final nodeCenter = Offset(center.dx, size.height * 0.69);
-        final breath = animate ? 0.5 + 0.5 * math.sin(t * math.pi * 2) : 0.6;
-        final waveBreath =
-            animate ? 0.5 + 0.5 * math.sin((t - 0.16) * math.pi * 2) : 0.78;
-
-        // Soft emerald radial glow centered tightly behind the base dot.
-        final glowRadius = s * (0.18 + breath * 0.06);
-        canvas.drawCircle(
-          nodeCenter,
-          glowRadius,
-          Paint()
-            ..shader = RadialGradient(
-              colors: [
-                color.withValues(alpha: color.a * (0.30 + breath * 0.16)),
-                color.withValues(alpha: 0.0),
-              ],
-            ).createShader(Rect.fromCircle(center: nodeCenter, radius: glowRadius)),
-        );
-
-        // Two clean symmetrical signal arcs matching header stroke weight.
         final innerRect = Rect.fromCircle(center: nodeCenter, radius: s * 0.255);
         canvas.drawArc(
           innerRect,
@@ -1187,7 +1046,7 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.56,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * (0.82 + breath * 0.18))
+            ..color = color
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth
             ..strokeCap = StrokeCap.round,
@@ -1200,42 +1059,21 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.60,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * (0.48 + waveBreath * 0.42))
+            ..color = color.withValues(alpha: color.a * 0.72)
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth * 0.96
             ..strokeCap = StrokeCap.round,
         );
 
-        // Crisp core emerald node.
         canvas.drawCircle(
           nodeCenter,
-          s * (0.078 + breath * 0.009),
+          s * 0.082,
           Paint()..color = color,
         );
 
       case BriskConnStatus.connecting:
       case BriskConnStatus.reconnecting:
-        // Single calm expanding ripple ring so 18px icons stay airy.
-        final ripplePhase = animate ? t : 0.35;
-        final eased = Curves.easeOutCubic.transform(ripplePhase);
-        final rippleRadius = s * (0.14 + 0.30 * eased);
-        final fadeIn = ripplePhase < 0.16 ? (ripplePhase / 0.16) : 1.0;
-        final rippleAlpha = (1.0 - eased) * fadeIn * 0.55;
-        canvas.drawCircle(
-          center,
-          rippleRadius,
-          Paint()
-            ..color = color.withValues(alpha: color.a * rippleAlpha)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = strokeWidth * 0.85,
-        );
-
-        // Balanced rotating orbital arc.
         final arcRect = Rect.fromCircle(center: center, radius: s * 0.34);
-        canvas.save();
-        canvas.translate(center.dx, center.dy);
-        canvas.rotate(t * math.pi * 2);
-        canvas.translate(-center.dx, -center.dy);
         canvas.drawArc(
           arcRect,
           -math.pi * 0.40,
@@ -1253,28 +1091,20 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.40,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * 0.40)
+            ..color = color.withValues(alpha: color.a * 0.45)
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth * 0.92
             ..strokeCap = StrokeCap.round,
         );
-        canvas.restore();
-
-        // Calm centered node.
-        final corePulse = animate ? 0.5 + 0.5 * math.sin(t * math.pi * 2) : 0.65;
         canvas.drawCircle(
           center,
-          s * (0.072 + corePulse * 0.015),
+          s * 0.080,
           Paint()..color = color,
         );
 
       case BriskConnStatus.slow:
       case BriskConnStatus.retrying:
-        final pulse = animate ? 0.5 + 0.5 * math.sin(t * math.pi * 2) : 0.6;
-        final lagPulse =
-            animate ? 0.5 + 0.5 * math.sin((t - 0.28) * math.pi * 2) : 0.35;
         final nodeCenter = Offset(center.dx, size.height * 0.69);
-
         final innerRect = Rect.fromCircle(center: nodeCenter, radius: s * 0.255);
         canvas.drawArc(
           innerRect,
@@ -1282,12 +1112,11 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.56,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * (0.58 + pulse * 0.40))
+            ..color = color
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth
             ..strokeCap = StrokeCap.round,
         );
-
         final outerRect = Rect.fromCircle(center: nodeCenter, radius: s * 0.435);
         canvas.drawArc(
           outerRect,
@@ -1295,30 +1124,26 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.60,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * (0.20 + lagPulse * 0.46))
+            ..color = color.withValues(alpha: color.a * 0.42)
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth * 0.96
             ..strokeCap = StrokeCap.round,
         );
-
         canvas.drawCircle(
           nodeCenter,
-          s * (0.078 + pulse * 0.010),
+          s * 0.082,
           Paint()..color = color,
         );
 
       case BriskConnStatus.error:
-        final pulse = animate ? 0.5 + 0.5 * math.sin(t * math.pi * 2) : 0.5;
         final arcRect = Rect.fromCircle(center: center, radius: s * 0.36);
-
-        // Minimal broken signal ring with soft subtle breathing alpha.
         canvas.drawArc(
           arcRect,
           math.pi * 0.66,
           math.pi * 0.84,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * (0.84 + pulse * 0.16))
+            ..color = color
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth
             ..strokeCap = StrokeCap.round,
@@ -1329,13 +1154,11 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.66,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * (0.54 + pulse * 0.24))
+            ..color = color.withValues(alpha: color.a * 0.68)
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth * 0.96
             ..strokeCap = StrokeCap.round,
         );
-
-        // Crisp minimal exclamation mark centered inside the ring.
         canvas.drawLine(
           Offset(center.dx, center.dy - s * 0.145),
           Offset(center.dx, center.dy + s * 0.035),
@@ -1354,12 +1177,11 @@ class _ConnectivityIconPainter extends CustomPainter {
       case BriskConnStatus.offline:
         final nodeCenter = Offset(center.dx, size.height * 0.69);
         final slashPaint = Paint()
-          ..color = color.withValues(alpha: color.a * 0.90)
+          ..color = color
           ..style = PaintingStyle.stroke
           ..strokeWidth = strokeWidth
           ..strokeCap = StrokeCap.round;
 
-        // Muted signal arcs matching the connected silhouette, cleanly crossed.
         final innerRect = Rect.fromCircle(center: nodeCenter, radius: s * 0.255);
         canvas.drawArc(
           innerRect,
@@ -1367,7 +1189,7 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.56,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * 0.42)
+            ..color = color.withValues(alpha: color.a * 0.45)
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth * 0.96
             ..strokeCap = StrokeCap.round,
@@ -1380,7 +1202,7 @@ class _ConnectivityIconPainter extends CustomPainter {
           math.pi * 0.60,
           false,
           Paint()
-            ..color = color.withValues(alpha: color.a * 0.30)
+            ..color = color.withValues(alpha: color.a * 0.32)
             ..style = PaintingStyle.stroke
             ..strokeWidth = strokeWidth * 0.96
             ..strokeCap = StrokeCap.round,
@@ -1389,10 +1211,9 @@ class _ConnectivityIconPainter extends CustomPainter {
         canvas.drawCircle(
           nodeCenter,
           s * 0.072,
-          Paint()..color = color.withValues(alpha: color.a * 0.52),
+          Paint()..color = color.withValues(alpha: color.a * 0.55),
         );
 
-        // Clean diagonal slash spanning harmoniously through the glyph box.
         canvas.drawLine(
           Offset(size.width * 0.22, size.height * 0.24),
           Offset(size.width * 0.78, size.height * 0.76),
@@ -1403,21 +1224,19 @@ class _ConnectivityIconPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ConnectivityIconPainter oldDelegate) =>
-      oldDelegate.status != status ||
-      oldDelegate.color != color ||
-      oldDelegate.animate != animate;
+      oldDelegate.status != status || oldDelegate.color != color;
 }
 
-/// Refined custom vector voice-call handset glyph with subtle animated
-/// ringing wave arcs when [ringing] is true.
-class BriskVoiceCallGlyph extends StatefulWidget {
+/// Crisp custom vector voice-call handset glyph with static ringing signal arcs
+/// when [ringing] is true (zero perpetual animation loops).
+class BriskVoiceCallGlyph extends StatelessWidget {
   const BriskVoiceCallGlyph({
     super.key,
     this.size = 20,
     this.color,
     this.waveColor,
     this.ringing = false,
-    this.animate = true,
+    this.animate = false,
   });
 
   final double size;
@@ -1427,96 +1246,42 @@ class BriskVoiceCallGlyph extends StatefulWidget {
   final bool animate;
 
   @override
-  State<BriskVoiceCallGlyph> createState() => _BriskVoiceCallGlyphState();
-}
-
-class _BriskVoiceCallGlyphState extends State<BriskVoiceCallGlyph>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1450),
-  );
-
-  bool get _shouldAnimate => widget.ringing && widget.animate;
-
-  @override
-  void initState() {
-    super.initState();
-    if (_shouldAnimate) {
-      _controller.repeat();
-    }
-  }
-
-  @override
-  void didUpdateWidget(BriskVoiceCallGlyph oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_shouldAnimate) {
-      if (!_controller.isAnimating) _controller.repeat();
-    } else {
-      if (_controller.isAnimating) _controller.stop();
-      _controller.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final fallback = Theme.of(context).iconTheme.color ?? const Color(0xFF8AA0B4);
-    final resolvedColor = widget.color ?? fallback;
-    final resolvedWave = widget.waveColor ?? resolvedColor;
+    final fallback =
+        Theme.of(context).iconTheme.color ?? context.briskColors.textSecondary;
+    final resolvedColor = color ?? fallback;
+    final resolvedWave = waveColor ?? resolvedColor;
 
-    return RepaintBoundary(
-      child: CustomPaint(
-        size: Size.square(widget.size),
-        painter: _VoiceCallGlyphPainter(
-          animation: _controller,
-          color: resolvedColor,
-          waveColor: resolvedWave,
-          ringing: widget.ringing,
-          animate: widget.animate,
-        ),
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _VoiceCallGlyphPainter(
+        color: resolvedColor,
+        waveColor: resolvedWave,
+        ringing: ringing,
       ),
     );
   }
 }
 
 class _VoiceCallGlyphPainter extends CustomPainter {
-  _VoiceCallGlyphPainter({
-    required this.animation,
+  const _VoiceCallGlyphPainter({
     required this.color,
     required this.waveColor,
     required this.ringing,
-    required this.animate,
-  }) : super(repaint: animation);
+  });
 
-  final Animation<double> animation;
   final Color color;
   final Color waveColor;
   final bool ringing;
-  final bool animate;
 
   @override
   void paint(Canvas canvas, Size size) {
     final s = size.shortestSide;
-    final t = animate ? animation.value : 0.0;
     final shift = ringing ? Offset(-s * 0.07, s * 0.06) : Offset.zero;
 
-    // Gentle damped ring tilt on the handset during ringing burst.
-    final angle = (ringing && animate && t < 0.56)
-        ? math.sin((t / 0.56) * math.pi * 6) * 0.095 * (1.0 - t / 0.56)
-        : 0.0;
-
     canvas.save();
-    canvas.translate(size.width * 0.5 + shift.dx, size.height * 0.5 + shift.dy);
-    canvas.rotate(angle);
-    canvas.translate(-size.width * 0.5, -size.height * 0.5);
+    canvas.translate(shift.dx, shift.dy);
 
-    // Smooth classic rounded handset silhouette normalized to 24x24 box.
     final sc = s / 24.0;
     final handset = Path()
       ..moveTo(6.9 * sc, 3.6 * sc)
@@ -1548,14 +1313,10 @@ class _VoiceCallGlyphPainter extends CustomPainter {
 
     if (ringing) {
       final origin = Offset(s * 0.44, s * 0.56);
-      final strokeWidth = (s * 0.088).clamp(1.2, 2.2);
+      final strokeWidth = (s * 0.088).clamp(1.2, 2.0);
       for (var i = 0; i < 2; i++) {
-        final phase = animate ? (t + i * 0.24) % 1.0 : (i == 0 ? 0.35 : 0.7);
-        final alpha = animate
-            ? math.max(0.0, math.sin(phase * math.pi)) * (i == 0 ? 0.92 : 0.64)
-            : (i == 0 ? 0.85 : 0.50);
-        final radius = s * (i == 0 ? 0.30 : 0.44) +
-            (animate ? s * 0.045 * phase : 0.0);
+        final alpha = i == 0 ? 0.88 : 0.54;
+        final radius = s * (i == 0 ? 0.30 : 0.44);
         canvas.drawArc(
           Rect.fromCircle(center: origin, radius: radius),
           -math.pi * 0.46,
@@ -1575,108 +1336,64 @@ class _VoiceCallGlyphPainter extends CustomPainter {
   bool shouldRepaint(_VoiceCallGlyphPainter oldDelegate) =>
       oldDelegate.color != color ||
       oldDelegate.waveColor != waveColor ||
-      oldDelegate.ringing != ringing ||
-      oldDelegate.animate != animate;
+      oldDelegate.ringing != ringing;
 }
 
-/// Crisp rounded video-camera glyph with an optional breathing live indicator.
-class BriskVideoCallGlyph extends StatefulWidget {
+/// Crisp rounded video-camera glyph with a solid live indicator dot (zero glow,
+/// zero perpetual animation loops).
+class BriskVideoCallGlyph extends StatelessWidget {
   const BriskVideoCallGlyph({
     super.key,
     this.size = 20,
     this.color,
     this.live = false,
-    this.liveColor = const Color(0xFF2ECC71),
-    this.animate = true,
+    this.liveColor,
+    this.animate = false,
   });
 
   final double size;
   final Color? color;
   final bool live;
-  final Color liveColor;
+  final Color? liveColor;
   final bool animate;
 
   @override
-  State<BriskVideoCallGlyph> createState() => _BriskVideoCallGlyphState();
-}
-
-class _BriskVideoCallGlyphState extends State<BriskVideoCallGlyph>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1700),
-  );
-
-  bool get _shouldAnimate => widget.live && widget.animate;
-
-  @override
-  void initState() {
-    super.initState();
-    if (_shouldAnimate) _controller.repeat();
-  }
-
-  @override
-  void didUpdateWidget(BriskVideoCallGlyph oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_shouldAnimate) {
-      if (!_controller.isAnimating) _controller.repeat();
-    } else {
-      if (_controller.isAnimating) _controller.stop();
-      _controller.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final fallback = Theme.of(context).iconTheme.color ?? const Color(0xFF8AA0B4);
-    final resolvedColor = widget.color ?? fallback;
+    final c = context.briskColors;
+    final fallback = Theme.of(context).iconTheme.color ?? c.textSecondary;
+    final resolvedColor = color ?? fallback;
+    final resolvedLiveColor = liveColor ?? c.statusOnline;
 
-    return RepaintBoundary(
-      child: CustomPaint(
-        size: Size.square(widget.size),
-        painter: _VideoCallGlyphPainter(
-          animation: _controller,
-          color: resolvedColor,
-          live: widget.live,
-          liveColor: widget.liveColor,
-          animate: widget.animate,
-        ),
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _VideoCallGlyphPainter(
+        color: resolvedColor,
+        live: live,
+        liveColor: resolvedLiveColor,
       ),
     );
   }
 }
 
 class _VideoCallGlyphPainter extends CustomPainter {
-  _VideoCallGlyphPainter({
-    required this.animation,
+  const _VideoCallGlyphPainter({
     required this.color,
     required this.live,
     required this.liveColor,
-    required this.animate,
-  }) : super(repaint: animation);
+  });
 
-  final Animation<double> animation;
   final Color color;
   final bool live;
   final Color liveColor;
-  final bool animate;
 
   @override
   void paint(Canvas canvas, Size size) {
     final s = size.shortestSide;
     final sc = s / 24.0;
-    final t = animate ? animation.value : 0.0;
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.fill;
 
-    // Slight downward shift when live dot sits cleanly at the top-right corner.
     final yOffset = live ? 1.2 * sc : 0.0;
 
     final bodyRect = RRect.fromRectAndRadius(
@@ -1685,7 +1402,6 @@ class _VideoCallGlyphPainter extends CustomPainter {
     );
     canvas.drawRRect(bodyRect, paint);
 
-    // Rounded lens hood wing on the right side.
     final wing = Path()
       ..moveTo(16.6 * sc, 10.1 * sc + yOffset)
       ..lineTo(20.4 * sc, 7.6 * sc + yOffset)
@@ -1706,7 +1422,6 @@ class _VideoCallGlyphPainter extends CustomPainter {
       ..close();
     canvas.drawPath(wing, paint);
 
-    // Subtle crisp glass lens glint inside camera body.
     canvas.drawCircle(
       Offset(7.1 * sc, 10.2 * sc + yOffset),
       1.35 * sc,
@@ -1714,17 +1429,9 @@ class _VideoCallGlyphPainter extends CustomPainter {
     );
 
     if (live) {
-      final dotCenter = Offset(19.0 * sc, 4.6 * sc);
-      final pulse = animate ? 0.5 + 0.5 * math.sin(t * math.pi * 2) : 0.55;
       canvas.drawCircle(
-        dotCenter,
-        (3.4 + pulse * 1.45) * sc,
-        Paint()
-          ..color = liveColor.withValues(alpha: liveColor.a * (0.20 + (1 - pulse) * 0.24)),
-      );
-      canvas.drawCircle(
-        dotCenter,
-        2.35 * sc,
+        Offset(19.0 * sc, 4.6 * sc),
+        2.4 * sc,
         Paint()..color = liveColor,
       );
     }
@@ -1734,20 +1441,19 @@ class _VideoCallGlyphPainter extends CustomPainter {
   bool shouldRepaint(_VideoCallGlyphPainter oldDelegate) =>
       oldDelegate.color != color ||
       oldDelegate.live != live ||
-      oldDelegate.liveColor != liveColor ||
-      oldDelegate.animate != animate;
+      oldDelegate.liveColor != liveColor;
 }
 
-/// Balanced multi-member stage glyph that animates into crisp equalizer bars
-/// when [active] is true.
-class BriskGroupCallGlyph extends StatefulWidget {
+/// Balanced multi-member stage glyph switching cleanly to static equalizer bars
+/// when [active] is true (zero perpetual animation loops).
+class BriskGroupCallGlyph extends StatelessWidget {
   const BriskGroupCallGlyph({
     super.key,
     this.size = 20,
     this.color,
     this.barColor,
     this.active = false,
-    this.animate = true,
+    this.animate = false,
   });
 
   final double size;
@@ -1757,82 +1463,38 @@ class BriskGroupCallGlyph extends StatefulWidget {
   final bool animate;
 
   @override
-  State<BriskGroupCallGlyph> createState() => _BriskGroupCallGlyphState();
-}
-
-class _BriskGroupCallGlyphState extends State<BriskGroupCallGlyph>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1480),
-  );
-
-  bool get _shouldAnimate => widget.active && widget.animate;
-
-  @override
-  void initState() {
-    super.initState();
-    if (_shouldAnimate) _controller.repeat();
-  }
-
-  @override
-  void didUpdateWidget(BriskGroupCallGlyph oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_shouldAnimate) {
-      if (!_controller.isAnimating) _controller.repeat();
-    } else {
-      if (_controller.isAnimating) _controller.stop();
-      _controller.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final fallback = Theme.of(context).iconTheme.color ?? const Color(0xFF8AA0B4);
-    final resolvedColor = widget.color ?? fallback;
-    final resolvedBarColor = widget.barColor ?? resolvedColor;
+    final fallback =
+        Theme.of(context).iconTheme.color ?? context.briskColors.textSecondary;
+    final resolvedColor = color ?? fallback;
+    final resolvedBarColor = barColor ?? resolvedColor;
 
-    return RepaintBoundary(
-      child: CustomPaint(
-        size: Size.square(widget.size),
-        painter: _GroupCallGlyphPainter(
-          animation: _controller,
-          color: resolvedColor,
-          barColor: resolvedBarColor,
-          active: widget.active,
-          animate: widget.animate,
-        ),
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _GroupCallGlyphPainter(
+        color: resolvedColor,
+        barColor: resolvedBarColor,
+        active: active,
       ),
     );
   }
 }
 
 class _GroupCallGlyphPainter extends CustomPainter {
-  _GroupCallGlyphPainter({
-    required this.animation,
+  const _GroupCallGlyphPainter({
     required this.color,
     required this.barColor,
     required this.active,
-    required this.animate,
-  }) : super(repaint: animation);
+  });
 
-  final Animation<double> animation;
   final Color color;
   final Color barColor;
   final bool active;
-  final bool animate;
 
   @override
   void paint(Canvas canvas, Size size) {
     final s = size.shortestSide;
     final sc = s / 24.0;
-    final t = animate ? animation.value : 0.0;
 
     if (!active) {
       final primary = Paint()
@@ -1842,7 +1504,6 @@ class _GroupCallGlyphPainter extends CustomPainter {
         ..color = color.withValues(alpha: color.a * 0.72)
         ..style = PaintingStyle.fill;
 
-      // Left flanking member.
       canvas.drawCircle(Offset(5.4 * sc, 9.5 * sc), 2.1 * sc, flank);
       final leftBody = Path()
         ..moveTo(1.8 * sc, 17.6 * sc)
@@ -1854,7 +1515,6 @@ class _GroupCallGlyphPainter extends CustomPainter {
         ..close();
       canvas.drawPath(leftBody, flank);
 
-      // Right flanking member.
       canvas.drawCircle(Offset(18.6 * sc, 9.5 * sc), 2.1 * sc, flank);
       final rightBody = Path()
         ..moveTo(22.2 * sc, 17.6 * sc)
@@ -1866,7 +1526,6 @@ class _GroupCallGlyphPainter extends CustomPainter {
         ..close();
       canvas.drawPath(rightBody, flank);
 
-      // Foreground center member.
       canvas.drawCircle(Offset(12.0 * sc, 7.6 * sc), 2.85 * sc, primary);
       final centerBody = Path()
         ..moveTo(7.4 * sc, 18.8 * sc)
@@ -1880,11 +1539,8 @@ class _GroupCallGlyphPainter extends CustomPainter {
       return;
     }
 
-    // Active stage: 5 balanced animated equalizer bars over a calm horizon arc.
     const barCount = 5;
     const baseHeights = [0.34, 0.62, 0.88, 0.56, 0.30];
-    const phaseOffsets = [0.0, 0.22, 0.41, 0.63, 0.82];
-    const speeds = [1.0, 2.0, 1.0, 2.0, 1.0];
 
     final barWidth = 2.2 * sc;
     final step = 3.95 * sc;
@@ -1894,11 +1550,7 @@ class _GroupCallGlyphPainter extends CustomPainter {
     final minBarH = 3.2 * sc;
 
     for (var i = 0; i < barCount; i++) {
-      final osc = animate
-          ? 0.5 + 0.5 * math.sin((t * speeds[i] + phaseOffsets[i]) * math.pi * 2)
-          : 0.55;
-      final weight = baseHeights[i] * (0.48 + 0.52 * osc);
-      final h = minBarH + (maxBarH - minBarH) * weight;
+      final h = minBarH + (maxBarH - minBarH) * baseHeights[i];
       final isOuter = i == 0 || i == barCount - 1;
       final rect = Rect.fromCenter(
         center: Offset(startX + i * step, centerY),
@@ -1913,7 +1565,6 @@ class _GroupCallGlyphPainter extends CustomPainter {
       );
     }
 
-    // Quiet rounded stage base arc connecting the multi-member wave.
     final baseArc = Path()
       ..moveTo(5.6 * sc, 19.6 * sc)
       ..quadraticBezierTo(12.0 * sc, 21.6 * sc, 18.4 * sc, 19.6 * sc);
@@ -1922,7 +1573,7 @@ class _GroupCallGlyphPainter extends CustomPainter {
       Paint()
         ..color = color.withValues(alpha: color.a * 0.55)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = (1.6 * sc).clamp(1.1, 2.2)
+        ..strokeWidth = (1.6 * sc).clamp(1.1, 2.0)
         ..strokeCap = StrokeCap.round,
     );
   }
@@ -1931,14 +1582,10 @@ class _GroupCallGlyphPainter extends CustomPainter {
   bool shouldRepaint(_GroupCallGlyphPainter oldDelegate) =>
       oldDelegate.color != color ||
       oldDelegate.barColor != barColor ||
-      oldDelegate.active != active ||
-      oldDelegate.animate != animate;
+      oldDelegate.active != active;
 }
 
-/// Crisp balanced compose-message outline glyph: rounded square with an open
-/// upper-right corner and a diagonal writing pen aligned to a 24x24 grid.
-///
-/// Matches desktop chat header proportions cleanly across `18–22px` sizes.
+/// Crisp balanced compose-message outline glyph aligned to a 24x24 grid.
 class BriskComposeGlyph extends StatelessWidget {
   const BriskComposeGlyph({
     super.key,
@@ -1951,7 +1598,8 @@ class BriskComposeGlyph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fallback = Theme.of(context).iconTheme.color ?? const Color(0xFF8AA0B4);
+    final fallback =
+        Theme.of(context).iconTheme.color ?? context.briskColors.textSecondary;
     return CustomPaint(
       size: Size.square(size),
       painter: _ComposeGlyphPainter(color: color ?? fallback),
@@ -1968,7 +1616,7 @@ class _ComposeGlyphPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final s = size.shortestSide;
     final sc = s / 24.0;
-    final strokeWidth = (s * 0.088).clamp(1.25, 2.2);
+    final strokeWidth = (s * 0.088).clamp(1.25, 2.0);
 
     final stroke = Paint()
       ..color = color
@@ -1977,7 +1625,6 @@ class _ComposeGlyphPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 
-    // Rounded square frame with clean open top-right corner for the pen.
     final frame = Path()
       ..moveTo(11.6 * sc, 4.2 * sc)
       ..lineTo(7.4 * sc, 4.2 * sc)
@@ -1989,7 +1636,6 @@ class _ComposeGlyphPainter extends CustomPainter {
       ..lineTo(19.8 * sc, 12.4 * sc);
     canvas.drawPath(frame, stroke);
 
-    // Diagonal writing pen with balanced rounded cap and tapered nib.
     final pen = Path()
       ..moveTo(17.7 * sc, 3.6 * sc)
       ..cubicTo(18.4 * sc, 2.9 * sc, 19.5 * sc, 2.9 * sc, 20.2 * sc, 3.6 * sc)
