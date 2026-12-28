@@ -27,6 +27,7 @@ import 'widgets/media_send_dialog.dart';
 import 'widgets/motion.dart';
 import 'widgets/peer_profile_view.dart';
 import 'widgets/saved_messages_panel.dart';
+import 'widgets/update_banner.dart';
 import 'widgets/user_not_found_dialog.dart';
 import 'widgets/user_profile_modal.dart';
 
@@ -737,6 +738,11 @@ class _ShellScreenState extends State<ShellScreen> {
                           children: [
                             if (showMacTitlebar)
                               _MacTitlebarStrip(title: s.appName),
+                            BriskUpdateBanner(
+                              service: c.updateService,
+                              isPersian: isRtl,
+                              margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                            ),
                             Expanded(
                               child: Stack(
                           children: [

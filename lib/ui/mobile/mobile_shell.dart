@@ -16,6 +16,7 @@ import '../widgets/brisk_icons.dart';
 import '../widgets/motion.dart';
 import '../widgets/peer_profile_view.dart';
 import '../widgets/saved_messages_panel.dart';
+import '../widgets/update_banner.dart';
 import '../widgets/user_not_found_dialog.dart';
 import '../widgets/user_profile_modal.dart';
 import 'mobile_bottom_tab_bar.dart';
@@ -828,6 +829,18 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                         ),
                       ),
                     ),
+
+                    // Floating auto-update banner (zero blur, clears status bar).
+                    if (!_hasPushedRoute && showTabBar)
+                      Positioned(
+                        top: media.padding.top + 8,
+                        left: 10,
+                        right: 10,
+                        child: BriskUpdateBanner(
+                          service: c.updateService,
+                          isPersian: isRtl,
+                        ),
+                      ),
 
                     // Global incoming / active call overlay.
                     if (widget.callController != null)

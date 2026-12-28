@@ -17,7 +17,9 @@ permissions:
 jobs:
   macos-installer:
     name: Build macOS Installer (arm64 DMG)
-    runs-on: macos-latest
+    # Pinned to macos-15 (arm64) to avoid macos-latest queue starvation/timeouts.
+    runs-on: macos-15
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -134,6 +136,7 @@ jobs:
   android-installer:
     name: Build Android Installer (arm64 APK)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -289,6 +292,7 @@ jobs:
   windows-installer:
     name: Build Windows Installer (x64 EXE & ZIP)
     runs-on: windows-latest
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:

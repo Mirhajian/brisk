@@ -63,4 +63,6 @@ Future<void> main() async {
   );
   runApp(BriskApp(controller: controller, callController: callController));
   await controller.initialize();
+  // Silently check GitHub Releases for updates in the background (non-blocking).
+  unawaited(controller.updateService.initialize());
 }

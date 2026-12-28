@@ -24,10 +24,12 @@ import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
 import androidx.biometric.BiometricManager
@@ -35,6 +37,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.flutter.FlutterInjector
@@ -217,6 +220,11 @@ class MainActivity : FlutterFragmentActivity() {
                 val filename = call.argument<String>("filename") ?: "brisk_download"
                 val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
                 saveBytesToDownloads(bytes, filename, mimeType, result)
+            }
+
+            "installUpdateApk" -> {
+                val path = call.argument<String>("path")
+                installUpdateApk(path, result)
             }
 
             else -> result.notImplemented()
@@ -742,6 +750,61 @@ class MainActivity : FlutterFragmentActivity() {
             }
         } catch (e: Exception) {
             result.error("SAVE_FAILED", e.message, null)
+        }
+    }
+
+    // endregion
+
+    // region App Updates
+
+    private fun installUpdateApk(rawPath: String?, result: MethodChannel.Result) {
+        if (rawPath.isNullOrBlank()) {
+            result.error("INVALID_ARGS", "APK path must not be null or empty", null)
+            return
+        }
+        val apkFile = File(rawPath)
+        if (!apkFile.exists() || !apkFile.isFile) {
+            result.error("FILE_NOT_FOUND", "Update APK does not exist", null)
+            return
+        }
+        if (!apkFile.name.endsWith(".apk", ignoreCase = true)) {
+            result.error("INVALID_ARGS", "Update file must be an APK", null)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(settingsIntent)
+                result.success(false)
+            } catch (e: Exception) {
+                result.error("PERMISSION_REQUIRED", e.message ?: "Permission to install unknown apps is required", null)
+            }
+            return
+        }
+
+        try {
+            val authority = "$packageName.fileprovider"
+            val apkUri = FileProvider.getUriForFile(this, authority, apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            result.success(true)
+        } catch (e: IllegalArgumentException) {
+            result.error("INSTALL_FAILED", e.message ?: "Unable to share update APK", null)
+        } catch (e: ActivityNotFoundException) {
+            result.error("INSTALL_FAILED", "No package installer available on this device", null)
+        } catch (e: SecurityException) {
+            result.error("INSTALL_FAILED", e.message ?: "Security error launching package installer", null)
+        } catch (e: Exception) {
+            result.error("INSTALL_FAILED", e.message ?: "Failed to launch package installer", null)
         }
     }
 

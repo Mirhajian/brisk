@@ -651,6 +651,7 @@ class _InlineSettingsWorkspaceState extends State<InlineSettingsWorkspace> {
       SettingsCategory.about => AboutSettingsSection(
           controller: c,
           onShowToast: _showToast,
+          updateService: c.updateService,
         ),
       _ => AccountSettingsSection(
           controller: c,

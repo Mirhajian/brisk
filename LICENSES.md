@@ -64,6 +64,7 @@
 | `file_selector` | `1.1.0` | `BSD-3-Clause` | `pub.dev` |
 | `shared_preferences` | `2.5.6` | `BSD-3-Clause` | `pub.dev` |
 | `flutter_webrtc` | `1.8.0` | `MIT` | `pub.dev` |
+| `crypto` | `3.0.8` (`^3.0.8`) | `BSD-3-Clause` | `pub.dev` (Google Dart package) |
 | `flutter_lints` *(dev)* | `6.0.0` | `BSD-3-Clause` | `pub.dev` |
 | `flutter_test` *(dev)* | SDK | `BSD-3-Clause` | Flutter SDK |
 

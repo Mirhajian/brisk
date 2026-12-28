@@ -19,6 +19,7 @@ import '../platform/secure_storage.dart';
 import '../platform/sound_service.dart';
 import '../services/account_prefs_store.dart';
 import '../services/app_lock_service.dart';
+import '../services/app_update_service.dart';
 import '../services/background_account_watcher.dart';
 import '../services/call_history_store.dart';
 import '../services/legacy_saved_messages_cleanup.dart';
@@ -42,6 +43,7 @@ class AppController extends ChangeNotifier {
     AccountPrefsStore? accountPrefsStore,
     ServerCapabilitiesService? serverCapabilitiesService,
     ServerCapabilities? initialServerCapabilities,
+    AppUpdateService? updateService,
     this.defaultHomeserverUrl = '',
     Future<String> Function()? storePathResolver,
   })  : soundService = soundService ?? SoundService(),
@@ -54,6 +56,7 @@ class AppController extends ChangeNotifier {
             serverCapabilitiesService ?? ServerCapabilitiesService(),
         serverCapabilities =
             initialServerCapabilities ?? ServerCapabilities.unknown,
+        updateService = updateService ?? AppUpdateService(),
         _storePathResolver = storePathResolver {
     _backgroundWatcher = BackgroundAccountWatcher(onAlert: _handleBackgroundAlert);
     this.presenceStore.addListener(_onPresenceStoreChanged);
@@ -76,6 +79,7 @@ class AppController extends ChangeNotifier {
   final AccountPrefsStore accountPrefsStore;
   final ServerCapabilitiesService serverCapabilitiesService;
   ServerCapabilities serverCapabilities;
+  final AppUpdateService updateService;
   final String defaultHomeserverUrl;
   final Future<String> Function()? _storePathResolver;
 
@@ -1351,7 +1355,9 @@ class AppController extends ChangeNotifier {
           ? username.trim()
           : '@${username.trim()}:${Uri.tryParse(homeserverUrl.trim())?.host ?? 'example.com'}';
       final storePath = await _resolveStorePath(userHint: fullHint);
+      if (_disposed) return;
       final passphrase = await _resolvePassphrase();
+      if (_disposed) return;
       final info = await matrixService.loginPassword(
         homeserverUrl: homeserverUrl.trim(),
         username: username.trim(),
@@ -1359,6 +1365,7 @@ class AppController extends ChangeNotifier {
         storePath: storePath,
         storePassphrase: passphrase,
       );
+      if (_disposed) return;
       _recordStoreOwner(storePath, info.userId);
       _saveCurrentAccountCache();
       ++_accountGen;
@@ -1374,8 +1381,10 @@ class AppController extends ChangeNotifier {
       unawaited(presenceStore.switchAccount(info.userId));
       authPhase = AuthPhase.loggedIn;
       notifyListeners();
+      if (_disposed) return;
       await _afterLogin();
     } catch (e) {
+      if (_disposed) return;
       authError = _friendlyError(e, action: 'sign in');
       authPhase = AuthPhase.loggedOut;
       notifyListeners();
@@ -4140,6 +4149,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _notifyTypingOnly() {
+    if (_disposed) return;
     // Emit on the base ChangeNotifier for existing listeners without waking
     // `themeNotifier` or `roomsNotifier` or `timelineNotifier`.
     _suppressScopedDispatch = true;
@@ -4150,20 +4160,24 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool _disposed = false;
   bool _suppressScopedDispatch = false;
 
   void emitRoomsChanged() {
+    if (_disposed) return;
     _roomsVersion++;
     notifyListeners();
   }
 
   void emitTimelineChanged() {
+    if (_disposed) return;
     _timelineDirtyOnNotify = true;
     notifyListeners();
   }
 
   @override
   void notifyListeners() {
+    if (_disposed) return;
     super.notifyListeners();
     if (_suppressScopedDispatch) return;
 
@@ -4211,6 +4225,8 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     presenceStore.removeListener(_onPresenceStoreChanged);
     _typingTimer?.cancel();
     _typingRoomId = null;
@@ -4228,13 +4244,26 @@ class AppController extends ChangeNotifier {
     typingNotifier.dispose();
     dragOverlayState.dispose();
     chatSearchFocusNode.dispose();
+    updateService.dispose();
     unawaited(matrixService.dispose());
     super.dispose();
   }
 }
 
 class ScopedChangeNotifier extends ChangeNotifier {
-  void emit() => notifyListeners();
+  bool _disposed = false;
+
+  void emit() {
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    super.dispose();
+  }
 }
 
 class _AccountCacheSnapshot {

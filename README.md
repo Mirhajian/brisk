@@ -42,6 +42,7 @@
 - **Audited Rust `matrix-sdk` core**: SQLite state and crypto stores encrypted with OS Keychain/Keystore-backed passphrases (`flutter_secure_storage`).
 - **Key backup &amp; recovery**: cross-signing status, server-side key backup with key rotation (generating a fresh recovery key and invalidating old keys), recovery key restore (including space-separated Base58 keys), and encrypted Megolm room-key export/import.
 - **Session management**: inspect, rename, and revoke active devices from Privacy &amp; Security, with safety checks before signing out.
+- **SHA-256 verified auto-updates**: automatically detects new GitHub Releases, downloads matching platform installers in the background with SHA-256 verification, shows formatted release notes, and notifies you to restart to install (or opens the Android package installer).
 - **Zero telemetry**: no analytics, ads, or third-party tracking. TURN credentials are fetched dynamically from your homeserver at runtime.
 
 ### Messaging, Cloud Saved Messages & Emoji
