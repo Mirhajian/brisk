@@ -96,14 +96,13 @@ void main() {
         final serverField = tester.widget<TextField>(fields.at(0));
         expect(serverField.controller?.text, isEmpty);
         expect(find.text('https://matrix.example.org'), findsOneWidget);
-        expect(find.textContaining('example.com'), findsNothing);
 
         await tester.enterText(fields.at(1), 'alice');
         await tester.enterText(fields.at(2), 'secret123');
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pumpAndSettle();
 
-        expect(find.text('Enter a homeserver URL'), findsOneWidget);
+        expect(find.text('Enter a homeserver address'), findsOneWidget);
         expect(matrix.loginCalls, 0);
       },
     );

@@ -30,6 +30,15 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  enum class MiniButtonId {
+    kNone = 0,
+    kMute,
+    kCamera,
+    kHangUp,
+    kReturn,
+    kPin,
+  };
+
   void RegisterMethodChannels();
   void HandleNativeMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -45,6 +54,30 @@ class FlutterWindow : public Win32Window {
                                const std::string& account_user_id);
   bool ComputeWindowFocused() const noexcept;
   void ReportWindowFocus(bool focused) noexcept;
+  void SetKeepScreenAwake(bool enabled) noexcept;
+
+  // Native Win32 borderless floating call HUD window.
+  bool EnsureMiniWindowClass() noexcept;
+  bool EnsureMiniWindow() noexcept;
+  void ShowMiniWindow(const flutter::EncodableMap* args);
+  void UpdateMiniWindow(const flutter::EncodableMap* args);
+  void HideMiniWindow() noexcept;
+  void SetMiniAlwaysOnTop(bool enabled) noexcept;
+  void DestroyMiniWindow() noexcept;
+  void ApplyMiniWindowState(const flutter::EncodableMap* args);
+  void ApplyMiniZOrder() noexcept;
+  void PositionMiniWindowBottomRight() noexcept;
+  void SnapMiniWindowToMonitor() noexcept;
+  double MiniScaleFactor(HWND hwnd) const noexcept;
+  void LayoutMiniButtons(int width, int height, double scale) noexcept;
+  MiniButtonId HitTestMiniButton(int x, int y) const noexcept;
+  void HandleMiniButtonClick(MiniButtonId button) noexcept;
+  void EmitMiniPanelAction(const char* action) noexcept;
+  void PaintMiniWindow(HWND hwnd) noexcept;
+  static LRESULT CALLBACK MiniWndProc(HWND hwnd, UINT message, WPARAM wparam,
+                                      LPARAM lparam) noexcept;
+  LRESULT HandleMiniMessage(HWND hwnd, UINT message, WPARAM wparam,
+                            LPARAM lparam) noexcept;
 
   // The project to run.
   flutter::DartProject project_;
@@ -67,6 +100,29 @@ class FlutterWindow : public Win32Window {
   // Deduplication state for focus change notifications.
   bool has_reported_focus_ = false;
   bool last_reported_focus_ = false;
+
+  // Display wakelock state.
+  bool keep_screen_awake_ = false;
+
+  // Floating mini call HUD state.
+  HWND mini_hwnd_ = nullptr;
+  bool mini_class_registered_ = false;
+  bool mini_has_positioned_ = false;
+  std::wstring mini_title_ = L"Active Call";
+  std::wstring mini_subtitle_ = L"Connecting\u2026";
+  bool mini_mic_muted_ = false;
+  bool mini_camera_on_ = false;
+  bool mini_always_on_top_ = true;
+  bool mini_dragging_ = false;
+  bool mini_tracking_mouse_ = false;
+  POINT mini_drag_offset_{0, 0};
+  MiniButtonId mini_hover_button_ = MiniButtonId::kNone;
+  MiniButtonId mini_pressed_button_ = MiniButtonId::kNone;
+  RECT mini_btn_pin_{};
+  RECT mini_btn_return_{};
+  RECT mini_btn_mute_{};
+  RECT mini_btn_camera_{};
+  RECT mini_btn_hangup_{};
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

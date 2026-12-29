@@ -57,17 +57,17 @@ Future<AppController> _makeTwoAccountCtrl(_SwitchFakeMatrix matrix) async {
   addTearDown(() => dir.delete(recursive: true).catchError((_) => dir));
   final storage = InMemorySecureStorage();
   const alice = SessionInfo(
-    userId: '@alice:example.com',
+    userId: '@alice:example.org',
     deviceId: 'ALICE_DEV',
     homeserverUrl: 'https://example.com',
-    serverName: 'example.com',
+    serverName: 'example.org',
     accessToken: 'alice-tok',
   );
   const bob = SessionInfo(
-    userId: '@bob:example.com',
+    userId: '@bob:example.org',
     deviceId: 'BOB_DEV',
     homeserverUrl: 'https://example.com',
-    serverName: 'example.com',
+    serverName: 'example.org',
     accessToken: 'bob-tok',
   );
   await storage.saveSession(alice);
@@ -103,37 +103,37 @@ void main() {
     final ctrl = await _makeTwoAccountCtrl(matrix);
     addTearDown(ctrl.dispose);
 
-    ctrl.markBotThreadSeen('!admin:example.com', 99999);
-    ctrl.updateDraft('!dm:example.com', 'half typed draft');
+    ctrl.markBotThreadSeen('!admin:example.org', 99999);
+    ctrl.updateDraft('!dm:example.org', 'half typed draft');
     matrix.typingCalls.clear();
     matrix.restoreCalls.clear();
 
-    await ctrl.switchAccount('@bob:example.com');
+    await ctrl.switchAccount('@bob:example.org');
 
     // typing: false MUST fire BEFORE restoring Bob's session.
     expect(
-      matrix.typingCalls.any((c) => c.roomId == '!dm:example.com' && c.typing == false),
+      matrix.typingCalls.any((c) => c.roomId == '!dm:example.org' && c.typing == false),
       isTrue,
     );
-    expect(ctrl.lastSeenBotTsForRoom('!admin:example.com'), 0);
-    expect(ctrl.session?.userId, '@bob:example.com');
+    expect(ctrl.lastSeenBotTsForRoom('!admin:example.org'), 0);
+    expect(ctrl.session?.userId, '@bob:example.org');
     expect(ctrl.authPhase, AuthPhase.loggedIn);
   });
 
   test('BUG-020: transient restoreSession failure rolls back cleanly to previous account',
       () async {
-    final matrix = _SwitchFakeMatrix()..throwOnRestoreForUser = '@bob:example.com';
+    final matrix = _SwitchFakeMatrix()..throwOnRestoreForUser = '@bob:example.org';
     final ctrl = await _makeTwoAccountCtrl(matrix);
     addTearDown(ctrl.dispose);
 
-    expect(ctrl.session?.userId, '@alice:example.com');
+    expect(ctrl.session?.userId, '@alice:example.org');
     expect(ctrl.authPhase, AuthPhase.loggedIn);
 
-    await ctrl.switchAccount('@bob:example.com');
+    await ctrl.switchAccount('@bob:example.org');
 
     // Must NOT drop user to loggedOut login screen on transient switch failure!
     expect(ctrl.authPhase, AuthPhase.loggedIn);
-    expect(ctrl.session?.userId, '@alice:example.com');
+    expect(ctrl.session?.userId, '@alice:example.org');
     expect(ctrl.isSwitchingAccount, isFalse);
     expect(ctrl.sendError, isNotNull);
   });
@@ -146,16 +146,16 @@ void main() {
     final gate = Completer<void>();
     matrix.restoreGate = gate;
 
-    final firstSwitch = ctrl.switchAccount('@bob:example.com');
+    final firstSwitch = ctrl.switchAccount('@bob:example.org');
     await Future<void>.delayed(const Duration(milliseconds: 5));
 
     // User immediately switches back to Alice before Bob finishes restoring.
     matrix.restoreGate = null;
-    final secondSwitch = ctrl.switchAccount('@alice:example.com');
+    final secondSwitch = ctrl.switchAccount('@alice:example.org');
     gate.complete();
     await Future.wait([firstSwitch, secondSwitch]);
 
-    expect(ctrl.session?.userId, '@alice:example.com');
+    expect(ctrl.session?.userId, '@alice:example.org');
     expect(ctrl.authPhase, AuthPhase.loggedIn);
     expect(ctrl.isSwitchingAccount, isFalse);
   });

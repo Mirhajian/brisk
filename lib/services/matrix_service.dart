@@ -41,6 +41,19 @@ abstract class MatrixService {
     required String storePassphrase,
   });
 
+  /// Changes the currently signed-in account's Matrix password via UIAA.
+  ///
+  /// When [logoutDevices] is `false`, other sessions remain signed in.
+  /// When `true`, other devices are signed out while the current device stays
+  /// active with its local E2EE store and key backup intact.
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+    required bool logoutDevices,
+  }) async {
+    throw UnsupportedError('Password change is not supported by this backend');
+  }
+
   Future<void> startSync();
   Future<void> stopSync();
 

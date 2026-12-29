@@ -16,6 +16,9 @@ class CallSignalingUtils {
     return '$prefix-$ts-$rand';
   }
 
+  static const int defaultInviteLifetimeMs = 60000;
+  static const int defaultInviteClockSkewAllowanceMs = 15000;
+
   static CallSignalEvent? parseRawPayload(String payload) {
     try {
       final decoded = jsonDecode(payload) as Map<String, dynamic>;
@@ -26,15 +29,43 @@ class CallSignalingUtils {
       if (roomId == null || senderId == null || eventType == null || content is! Map<String, dynamic>) {
         return null;
       }
+      final rawEventId = decoded['event_id'];
+      final eventId =
+          rawEventId is String && rawEventId.trim().isNotEmpty ? rawEventId.trim() : null;
+      final rawOriginTs = decoded['origin_server_ts'];
+      final originServerTs = rawOriginTs is num ? rawOriginTs.toInt() : null;
       return CallSignalEvent(
         roomId: roomId,
         senderId: senderId,
         eventType: eventType,
         content: content,
+        eventId: eventId,
+        originServerTs: originServerTs,
       );
     } catch (_) {
       return null;
     }
+  }
+
+  /// Returns `true` when an `m.call.invite` carrying `origin_server_ts` is
+  /// older than its `lifetime` (default 60s) plus [clockSkewAllowanceMs] (default 15s).
+  ///
+  /// When `originServerTs` is absent (legacy payloads), returns `false` so
+  /// backward-compatible callers are not dropped.
+  static bool isInviteStale(
+    CallSignalEvent event, {
+    int? nowMs,
+    int defaultLifetimeMs = defaultInviteLifetimeMs,
+    int clockSkewAllowanceMs = defaultInviteClockSkewAllowanceMs,
+  }) {
+    final ts = event.originServerTs;
+    if (ts == null || ts <= 0) return false;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final rawLifetime = event.lifetimeMs;
+    final lifetime =
+        (rawLifetime != null && rawLifetime > 0) ? rawLifetime : defaultLifetimeMs;
+    final ageMs = now - ts;
+    return ageMs > lifetime + clockSkewAllowanceMs;
   }
 
   static String buildInviteJson({
@@ -147,11 +178,38 @@ class CallSignalingUtils {
   static String buildRejectJson({
     required String callId,
     required String partyId,
+    String? reason,
   }) =>
       jsonEncode({
         'call_id': callId,
         'party_id': partyId,
         'version': '1',
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      });
+
+  /// Matrix VoIP v1 `m.call.negotiate` payload for mid-call renegotiation
+  /// (including ICE restart offers and dual-video track changes).
+  static String buildNegotiateJson({
+    required String callId,
+    required String partyId,
+    required String descriptionType,
+    required String sdp,
+    int lifetimeMs = defaultInviteLifetimeMs,
+    bool briskDualVideo = true,
+    String? screenStreamId,
+    Map<String, dynamic>? streamMetadata,
+  }) =>
+      jsonEncode({
+        'call_id': callId,
+        'party_id': partyId,
+        'version': '1',
+        if (descriptionType == 'offer') 'lifetime': lifetimeMs,
+        if (briskDualVideo) 'brisk_dual_video': true,
+        if (screenStreamId != null && screenStreamId.isNotEmpty)
+          'screen_stream_id': screenStreamId,
+        'description': {'type': descriptionType, 'sdp': sdp},
+        if (streamMetadata != null && streamMetadata.isNotEmpty)
+          'sdp_stream_metadata': streamMetadata,
       });
 
   /// Returns `true` if incoming call glare wins over our outgoing call

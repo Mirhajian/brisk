@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 ChatMessage _msg({
   required String id,
   required String body,
-  String senderId = '@conduit:example.com',
+  String senderId = '@conduit:example.org',
   String senderName = 'Conduit',
   int timestampMs = 1700000000000,
   bool isOwn = false,
@@ -13,7 +13,7 @@ ChatMessage _msg({
 }) {
   return ChatMessage(
     id: id,
-    roomId: '!admin:example.com',
+    roomId: '!admin:example.org',
     senderId: senderId,
     senderName: senderName,
     body: body,
@@ -28,27 +28,27 @@ void main() {
     test('identifies notice, @conduit prefix, and serverName matches', () {
       expect(
         AdminResponseParser.isBotMessage(
-          _msg(id: '1', body: 'ok', senderId: '@custom:example.com', isNotice: true),
+          _msg(id: '1', body: 'ok', senderId: '@custom:example.org', isNotice: true),
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isBotMessage(
-          _msg(id: '2', body: 'ok', senderId: '@conduit:example.com', isNotice: false),
+          _msg(id: '2', body: 'ok', senderId: '@conduit:example.org', isNotice: false),
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isBotMessage(
-          _msg(id: '3', body: 'ok', senderId: '@conduit:example.com', isNotice: false),
-          serverName: 'example.com',
+          _msg(id: '3', body: 'ok', senderId: '@conduit:example.org', isNotice: false),
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isBotMessage(
           _msg(id: '4', body: 'ok', senderId: '@conduit:other.example', isNotice: false),
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isFalse,
       );
@@ -57,11 +57,11 @@ void main() {
           _msg(
             id: '5',
             body: 'server uptime',
-            senderId: '@admin:example.com',
+            senderId: '@admin:example.org',
             isOwn: true,
             isNotice: false,
           ),
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isFalse,
       );
@@ -70,11 +70,11 @@ void main() {
           _msg(
             id: '6',
             body: 'hello',
-            senderId: '@alice:example.com',
+            senderId: '@alice:example.org',
             isOwn: false,
             isNotice: false,
           ),
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isFalse,
       );
@@ -83,36 +83,36 @@ void main() {
     test('classifies bot commands and bot thread vs human admin chat', () {
       final prefixedCommand = _msg(
         id: 'c1',
-        body: '  @conduit:example.com: server memory-usage  ',
-        senderId: '@admin:example.com',
+        body: '  @conduit:example.org: server memory-usage  ',
+        senderId: '@admin:example.org',
         isOwn: true,
         isNotice: false,
       );
       final genericMentionCommand = _msg(
         id: 'c2',
         body: '@conduit: server uptime',
-        senderId: '@admin:example.com',
+        senderId: '@admin:example.org',
         isOwn: true,
         isNotice: false,
       );
       final bangAdminCommand = _msg(
         id: 'c3',
         body: '!admin rooms list-rooms',
-        senderId: '@alice:example.com',
+        senderId: '@alice:example.org',
         isOwn: false,
         isNotice: false,
       );
       final botReply = _msg(
         id: 'c4',
         body: 'Rooms:\n!3stzj5mTrSYD2herThP4J76qkWDanjRGjQuyT2HoKF0\tMembers: 0',
-        senderId: '@conduit:example.com',
+        senderId: '@conduit:example.org',
         isOwn: false,
         isNotice: true,
       );
       final humanAdminChat = _msg(
         id: 'c5',
         body: 'Checking memory spike after the restart',
-        senderId: '@alice:example.com',
+        senderId: '@alice:example.org',
         isOwn: false,
         isNotice: false,
       );
@@ -120,7 +120,7 @@ void main() {
       expect(
         AdminResponseParser.isBotCommandMessage(
           prefixedCommand,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isTrue,
       );
@@ -131,21 +131,21 @@ void main() {
       expect(
         AdminResponseParser.isBotCommandMessage(
           bangAdminCommand,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isBotCommandMessage(
           botReply,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isFalse,
       );
       expect(
         AdminResponseParser.isBotCommandMessage(
           humanAdminChat,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isFalse,
       );
@@ -153,28 +153,28 @@ void main() {
       expect(
         AdminResponseParser.isBotThreadMessage(
           prefixedCommand,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isBotThreadMessage(
           bangAdminCommand,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isBotThreadMessage(
           botReply,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isBotThreadMessage(
           humanAdminChat,
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isFalse,
       );
@@ -361,16 +361,16 @@ Approximate memory usage of write-buffer-manager: 2 MB
     test('parses bulleted users with optional status and notes', () {
       final body = '''
 Found 3 users:
-- @alice:example.com — Alice (active)
-* @bob:example.com - deactivated
-@charlie:example.com | status: suspended | spam review
+- @alice:example.org — Alice (active)
+* @bob:example.org - deactivated
+@charlie:example.org | status: suspended | spam review
 ''';
       final reply = AdminResponseParser.parseMessage(_msg(id: 'usr1', body: body));
       expect(reply.kind, AdminReplyKind.users);
       expect(reply.users, hasLength(3));
-      expect(reply.users[0].userId, '@alice:example.com');
+      expect(reply.users[0].userId, '@alice:example.org');
       expect(reply.users[0].localpart, 'alice');
-      expect(reply.users[0].server, 'example.com');
+      expect(reply.users[0].server, 'example.org');
       expect(reply.users[0].status, 'active');
       expect(reply.users[0].note, 'Alice');
       expect(reply.users[1].status, 'deactivated');
@@ -383,29 +383,29 @@ Found 3 users:
     test('parses pipe, tab, and comma formatted room entries', () {
       final body = '''
 Known rooms (3):
-!abc:example.com | Members: 14 | Name: General | Alias: #general:example.com | Version: 10
-!def:example.com\tMembers: 3\tName: Ops\tv11
-!ghi:example.com, 22 members, Lounge, #lounge:example.com
+!abc:example.org | Members: 14 | Name: General | Alias: #general:example.org | Version: 10
+!def:example.org\tMembers: 3\tName: Ops\tv11
+!ghi:example.org, 22 members, Lounge, #lounge:example.org
 ''';
       final reply = AdminResponseParser.parseMessage(_msg(id: 'rm1', body: body));
       expect(reply.kind, AdminReplyKind.rooms);
       expect(reply.rooms, hasLength(3));
 
-      expect(reply.rooms[0].roomId, '!abc:example.com');
+      expect(reply.rooms[0].roomId, '!abc:example.org');
       expect(reply.rooms[0].memberCount, 14);
       expect(reply.rooms[0].name, 'General');
-      expect(reply.rooms[0].alias, '#general:example.com');
+      expect(reply.rooms[0].alias, '#general:example.org');
       expect(reply.rooms[0].version, '10');
 
-      expect(reply.rooms[1].roomId, '!def:example.com');
+      expect(reply.rooms[1].roomId, '!def:example.org');
       expect(reply.rooms[1].memberCount, 3);
       expect(reply.rooms[1].name, 'Ops');
       expect(reply.rooms[1].version, '11');
 
-      expect(reply.rooms[2].roomId, '!ghi:example.com');
+      expect(reply.rooms[2].roomId, '!ghi:example.org');
       expect(reply.rooms[2].memberCount, 22);
       expect(reply.rooms[2].name, 'Lounge');
-      expect(reply.rooms[2].alias, '#lounge:example.com');
+      expect(reply.rooms[2].alias, '#lounge:example.org');
     });
 
     test('parses real Conduit 0.10.18 v12 domainless tab-separated room IDs', () {
@@ -549,7 +549,7 @@ Users:
 
     test('parses generic key-value blocks and falls back to raw', () {
       final kvBody = '''
-server_name: example.com
+server_name: example.org
 allow_registration: false
 max_request_size: 20000000
 ''';
@@ -557,14 +557,14 @@ max_request_size: 20000000
       expect(r1.kind, AdminReplyKind.keyValue);
       expect(r1.keyValues, hasLength(3));
       expect(r1.keyValues[0].key, 'server_name');
-      expect(r1.keyValues[0].value, 'example.com');
+      expect(r1.keyValues[0].value, 'example.org');
 
       final r2 = AdminResponseParser.parseMessage(_msg(id: 'raw1', body: 'Pong!'));
       expect(r2.kind, AdminReplyKind.raw);
       expect(r2.rawText, 'Pong!');
 
       final errReply = AdminResponseParser.parseMessage(
-        _msg(id: 'err1', body: 'Error: room !missing:example.com not found'),
+        _msg(id: 'err1', body: 'Error: room !missing:example.org not found'),
       );
       expect(errReply.kind, AdminReplyKind.raw);
     });
@@ -589,15 +589,15 @@ max_request_size: 20000000
       final roomTable = '''
 | Room ID | Name | Alias | Members | Version |
 | --- | --- | --- | --- | --- |
-| !one:example.com | Lobby | #lobby:example.com | 12 | 10 |
+| !one:example.org | Lobby | #lobby:example.org | 12 | 10 |
 ''';
       final r2 = AdminResponseParser.parseMessage(_msg(id: 't3', body: roomTable));
       expect(r2.kind, AdminReplyKind.rooms);
       expect(r2.table, isNotNull);
       expect(r2.rooms, hasLength(1));
-      expect(r2.rooms.first.roomId, '!one:example.com');
+      expect(r2.rooms.first.roomId, '!one:example.org');
       expect(r2.rooms.first.name, 'Lobby');
-      expect(r2.rooms.first.alias, '#lobby:example.com');
+      expect(r2.rooms.first.alias, '#lobby:example.org');
       expect(r2.rooms.first.memberCount, 12);
       expect(r2.rooms.first.version, '10');
     });
@@ -609,7 +609,7 @@ max_request_size: 20000000
         // User message should be ignored.
         _msg(
           id: 'own-1',
-          senderId: '@admin:example.com',
+          senderId: '@admin:example.org',
           body: 'server memory-usage',
           timestampMs: 500,
           isOwn: true,
@@ -638,12 +638,12 @@ max_request_size: 20000000
         ),
         _msg(
           id: 'usr-1',
-          body: '- @alice:example.com\n- @bob:example.com',
+          body: '- @alice:example.org\n- @bob:example.org',
           timestampMs: 2500,
         ),
         _msg(
           id: 'rm-1',
-          body: '!a:example.com | Members: 5 | Name: General',
+          body: '!a:example.org | Members: 5 | Name: General',
           timestampMs: 3000,
         ),
         _msg(
@@ -671,7 +671,7 @@ max_request_size: 20000000
 
       final snapshot = AdminResponseParser.buildSnapshot(
         messages,
-        serverName: 'example.com',
+        serverName: 'example.org',
       );
 
       expect(snapshot.totalBotReplies, 24);
@@ -687,7 +687,7 @@ max_request_size: 20000000
       expect(snapshot.memoryHistory[1].totalMb, closeTo(210.0, 0.001));
       expect(snapshot.users, hasLength(2));
       expect(snapshot.rooms, hasLength(1));
-      expect(snapshot.rooms.first.roomId, '!a:example.com');
+      expect(snapshot.rooms.first.roomId, '!a:example.org');
       expect(snapshot.servers, hasLength(1));
       expect(snapshot.servers.first.serverName, 'matrix.org');
       expect(snapshot.servers.first.roomCount, 1);
@@ -697,13 +697,13 @@ max_request_size: 20000000
     test('CLI usage and error replies never pollute snapshot.users with @conduit bot', () {
       final userListMsg = _msg(
         id: 'u-real',
-        body: 'Found 2 users:\n- @kurosh:example.com\n- @zagros:example.com',
+        body: 'Found 2 users:\n- @kurosh:example.org\n- @zagros:example.org',
         timestampMs: 1000,
       );
       final usageErrorMsg = _msg(
         id: 'e-usage',
         body:
-            "error: unrecognized subcommand 'server'\n\nUsage: @conduit:example.com: <COMMAND>\n\nFor more information, try '--help'.",
+            "error: unrecognized subcommand 'server'\n\nUsage: @conduit:example.org: <COMMAND>\n\nFor more information, try '--help'.",
         timestampMs: 2000,
       );
       final parsedErr = AdminResponseParser.parseMessage(usageErrorMsg);
@@ -712,48 +712,48 @@ max_request_size: 20000000
 
       final snap = AdminResponseParser.buildSnapshot(
         [userListMsg, usageErrorMsg],
-        serverName: 'example.com',
+        serverName: 'example.org',
       );
       expect(snap.users.map((u) => u.userId).toList(), [
-        '@kurosh:example.com',
-        '@zagros:example.com',
+        '@kurosh:example.org',
+        '@zagros:example.org',
       ]);
     });
 
     test('isImportantBotAlert routes registrations, updates, warnings, and errors to Admins Chat', () {
       expect(
         AdminResponseParser.isImportantBotAlert(
-          _msg(id: 'a1', body: 'New user registered: @maya:example.com'),
-          serverName: 'example.com',
+          _msg(id: 'a1', body: 'New user registered: @maya:example.org'),
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isImportantBotAlert(
           _msg(id: 'a2', body: 'Warning: Conduit security update available (0.10.19)'),
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminResponseParser.isImportantBotAlert(
           _msg(id: 'a3', body: 'Critical: database error writing event'),
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isTrue,
       );
       // Routine output and CLI typos remain muted in Bot Thread.
       expect(
         AdminResponseParser.isImportantBotAlert(
-          _msg(id: 'a4', body: "error: unrecognized subcommand 'server'\nUsage: @conduit:example.com: <COMMAND>"),
-          serverName: 'example.com',
+          _msg(id: 'a4', body: "error: unrecognized subcommand 'server'\nUsage: @conduit:example.org: <COMMAND>"),
+          serverName: 'example.org',
         ),
         isFalse,
       );
       expect(
         AdminResponseParser.isImportantBotAlert(
           _msg(id: 'a5', body: 'Rooms:\n!3stzj5mTrSYD2herThP4J76qkWDanjRGjQuyT2HoKF0\tMembers: 0'),
-          serverName: 'example.com',
+          serverName: 'example.org',
         ),
         isFalse,
       );

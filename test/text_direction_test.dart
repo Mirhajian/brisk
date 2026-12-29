@@ -19,11 +19,11 @@ void main() {
 
     test('ignores leading URLs, code blocks, and Matrix IDs', () {
       expect(
-        BidiDetector.detect('@conduit:example.com سلام خوبی'),
+        BidiDetector.detect('@conduit:example.org سلام خوبی'),
         TextDirection.rtl,
       );
       expect(
-        BidiDetector.detect('https://example.com پیام تست'),
+        BidiDetector.detect('https://example.org پیام تست'),
         TextDirection.rtl,
       );
     });

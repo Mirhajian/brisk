@@ -24,6 +24,78 @@ class RustMatrixService implements MatrixService {
   int _syncGen = 0;
   bool _useSdkTimeline = true;
 
+  static const Set<String> _knownSyncErrorCodes = {
+    'offline',
+    'timeout',
+    'dns',
+    'tls',
+    'auth',
+    'server',
+    'connection',
+  };
+
+  static final RegExp _urlPattern = RegExp(r'https?://[^\s)\]"' "'" r',]+');
+
+  /// Sanitizes any sync error string into a clean error code (`offline`,
+  /// `timeout`, `dns`, `tls`, `auth`, `server`, `connection`), stripping URLs,
+  /// hostnames, tokens, and internal stack traces.
+  static String sanitizeSyncErrorCode(String? raw) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return 'connection';
+    final lower = trimmed.toLowerCase();
+    if (_knownSyncErrorCodes.contains(lower)) return lower;
+    final stripped = lower.replaceAll(_urlPattern, ' ');
+    if (stripped.contains('m_unknown_token') ||
+        stripped.contains('unauthorized') ||
+        stripped.contains('invalid token') ||
+        stripped.contains('access token') ||
+        stripped.contains('401') ||
+        stripped.contains('403') ||
+        stripped.contains('forbidden')) {
+      return 'auth';
+    }
+    if (stripped.contains('tls') ||
+        stripped.contains('ssl') ||
+        stripped.contains('certificate') ||
+        stripped.contains('cert') ||
+        stripped.contains('handshake') ||
+        stripped.contains('rustls')) {
+      return 'tls';
+    }
+    if (stripped.contains('timed out') ||
+        stripped.contains('timeout') ||
+        stripped.contains('deadline')) {
+      return 'timeout';
+    }
+    if (stripped.contains('dns') ||
+        stripped.contains('failed to lookup') ||
+        stripped.contains('resolve') ||
+        stripped.contains('nodename') ||
+        stripped.contains('no such host')) {
+      return 'dns';
+    }
+    if (stripped.contains('500') ||
+        stripped.contains('502') ||
+        stripped.contains('503') ||
+        stripped.contains('504') ||
+        stripped.contains('bad gateway') ||
+        stripped.contains('service unavailable') ||
+        stripped.contains('internal server error')) {
+      return 'server';
+    }
+    if (stripped.contains('network is unreachable') ||
+        stripped.contains('host is unreachable') ||
+        stripped.contains('not connected') ||
+        stripped.contains('connection abort') ||
+        stripped.contains('connection reset') ||
+        stripped.contains('broken pipe') ||
+        stripped.contains('no route to host') ||
+        stripped.contains('offline')) {
+      return 'offline';
+    }
+    return 'connection';
+  }
+
   @override
   bool get useSdkTimeline => _useSdkTimeline;
 
@@ -157,6 +229,18 @@ class RustMatrixService implements MatrixService {
   }
 
   @override
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+    required bool logoutDevices,
+  }) =>
+      rust_api.changePassword(
+        currentPassword: currentPassword,
+        newPassword: newPassword,
+        logoutDevices: logoutDevices,
+      );
+
+  @override
   Future<void> startSync() async {
     final gen = ++_syncGen;
     await _rustSyncSub?.cancel();
@@ -165,7 +249,7 @@ class RustMatrixService implements MatrixService {
     _rustSyncSub = rust_api.startSync().listen(
       (event) async {
         if (gen != _syncGen) return;
-        if (event == 'connecting') {
+        if (event == 'connecting' || event == 'reconnecting') {
           _lastSyncError = null;
           _syncStateCtrl.add(SyncConnectionState.connecting);
         } else if (event == 'syncing' || event == 'syncing:rooms') {
@@ -251,13 +335,13 @@ class RustMatrixService implements MatrixService {
             }
           } catch (_) {}
         } else if (event.startsWith('error:')) {
-          _lastSyncError = event.substring(6).trim();
+          _lastSyncError = sanitizeSyncErrorCode(event.substring(6));
           _syncStateCtrl.add(SyncConnectionState.error);
         }
       },
       onError: (Object err) {
         if (gen != _syncGen) return;
-        _lastSyncError = err.toString();
+        _lastSyncError = sanitizeSyncErrorCode(err.toString());
         _syncStateCtrl.add(SyncConnectionState.error);
       },
     );

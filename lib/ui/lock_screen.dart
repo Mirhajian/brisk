@@ -23,6 +23,7 @@ class BriskLockScreen extends StatefulWidget {
     required this.onLogout,
     this.language = AppLanguage.en,
     this.autoPromptTouchId = true,
+    this.isAppActive = true,
     this.onUnlocked,
     this.animationsEnabled = true,
     this.forceMobilePinPad,
@@ -33,6 +34,11 @@ class BriskLockScreen extends StatefulWidget {
   final VoidCallback onLogout;
   final AppLanguage language;
   final bool autoPromptTouchId;
+
+  /// Whether the app window is currently active/focused and resumed.
+  /// Automatic biometric prompts NEVER fire while `false` (preventing macOS
+  /// Touch ID or Android BiometricPrompt from popping up over other apps).
+  final bool isAppActive;
   final VoidCallback? onUnlocked;
   final bool animationsEnabled;
   final Future<int> Function()? pendingUnsentCount;
@@ -45,7 +51,7 @@ class BriskLockScreen extends StatefulWidget {
 }
 
 class _BriskLockScreenState extends State<BriskLockScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const MethodChannel _windowChannel =
       MethodChannel('io.github.mirhajian.brisk/mini_panel');
 
@@ -111,9 +117,30 @@ class _BriskLockScreenState extends State<BriskLockScreen>
   String get _biometricReason =>
       _isRtl ? 'برای باز کردن قفل Brisk احراز هویت کنید' : 'Unlock Brisk';
 
+  bool get _isLifecycleResumed {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed;
+  }
+
+  bool get _canAutoPromptNow =>
+      widget.autoPromptTouchId &&
+      widget.isAppActive &&
+      _isLifecycleResumed &&
+      _canUseTouchId &&
+      widget.service.isLocked &&
+      !_promptingTouchId &&
+      !widget.service.isBiometricPromptInFlight &&
+      !widget.service.hasAutoPromptedForCurrentLock;
+
+  void _maybeAutoPromptTouchId() {
+    if (!mounted || !_canAutoPromptNow) return;
+    unawaited(_triggerTouchId(isAutoPrompt: true));
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _shakeCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 420),
@@ -122,13 +149,28 @@ class _BriskLockScreenState extends State<BriskLockScreen>
       _startClock();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (widget.autoPromptTouchId &&
-          _canUseTouchId &&
-          widget.service.isLocked) {
-        _triggerTouchId();
-      }
+      _maybeAutoPromptTouchId();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant BriskLockScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((!oldWidget.isAppActive && widget.isAppActive) ||
+        (!oldWidget.autoPromptTouchId && widget.autoPromptTouchId)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _maybeAutoPromptTouchId();
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _maybeAutoPromptTouchId();
+      });
+    }
   }
 
   void _startClock() {
@@ -153,6 +195,7 @@ class _BriskLockScreenState extends State<BriskLockScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _clockAlignTimer?.cancel();
     _clockPeriodicTimer?.cancel();
     _pinClearTimer?.cancel();
@@ -282,14 +325,18 @@ class _BriskLockScreenState extends State<BriskLockScreen>
     }
   }
 
-  Future<void> _triggerTouchId() async {
+  Future<void> _triggerTouchId({bool isAutoPrompt = false}) async {
     if (_promptingTouchId || !_canUseTouchId) return;
+    if (isAutoPrompt && !_canAutoPromptNow) return;
     setState(() {
       _promptingTouchId = true;
       _hasError = false;
     });
 
-    final ok = await widget.service.unlockWithTouchId(reason: _biometricReason);
+    final ok = await widget.service.unlockWithTouchId(
+      reason: _biometricReason,
+      isAutoPrompt: isAutoPrompt,
+    );
     if (!mounted) return;
 
     setState(() => _promptingTouchId = false);
@@ -297,7 +344,7 @@ class _BriskLockScreenState extends State<BriskLockScreen>
       _passcodeCtrl.clear();
       _pinDigits = '';
       widget.onUnlocked?.call();
-    } else if (!_isMobilePinPad) {
+    } else if (!_isMobilePinPad && widget.isAppActive && _isLifecycleResumed) {
       _focusNode.requestFocus();
     }
   }

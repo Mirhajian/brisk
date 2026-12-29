@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
@@ -9,99 +10,67 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/theme.dart';
 import '../state/app_controller.dart';
 import 'design/design_system.dart';
+import 'widgets/brisk_logo_motion.dart';
+import 'widgets/motion.dart';
 
 /// SharedPreferences key marking that the user has seen or dismissed the
 /// multi-stage onboarding guide.
 const String kOnboardingSeenPrefKey = 'brisk_onboarding_seen_v1';
 
-/// Shared architectural palette constants matched to the obsidian glass renders.
-const Color kBriskObsidianCanvas = Color(0xFF0A101C);
-const Color kBriskObsidianSurface = Color(0xFF0F1726);
-const Color kBriskObsidianBorder = Color(0x1CFFFFFF);
-const Color kBriskLightCanvas = Color(0xFFF5F7FA);
-const Color kBriskLightSurface = Color(0xFFFFFFFF);
-const Color kBriskLightBorder = Color(0xFFE2E7EE);
+enum _OnboardingChapterKind { brand, privacy, calls }
 
-class _OnboardingSlide {
-  const _OnboardingSlide({
-    required this.indexLabel,
-    required this.assetPath,
+class _OnboardingChapter {
+  const _OnboardingChapter({
     required this.kind,
-    required this.metaEn,
-    required this.metaFa,
     required this.titleEn,
     required this.titleFa,
     required this.bodyEn,
     required this.bodyFa,
   });
 
-  final String indexLabel;
-  final String assetPath;
-  final _SlideVisualKind kind;
-  final String metaEn;
-  final String metaFa;
+  final _OnboardingChapterKind kind;
   final String titleEn;
   final String titleFa;
   final String bodyEn;
   final String bodyFa;
 
-  String meta(bool isRtl) => isRtl ? metaFa : metaEn;
   String title(bool isRtl) => isRtl ? titleFa : titleEn;
   String body(bool isRtl) => isRtl ? bodyFa : bodyEn;
 }
 
-enum _SlideVisualKind { brand, messaging, privacy, calls }
-
-const List<_OnboardingSlide> _kOnboardingSlides = [
-  _OnboardingSlide(
-    indexLabel: '01',
-    assetPath: 'assets/logo/brisk_logo.png',
-    kind: _SlideVisualKind.brand,
-    metaEn: 'OVERVIEW',
-    metaFa: 'معرفی',
+const List<_OnboardingChapter> _kOnboardingChapters = <_OnboardingChapter>[
+  _OnboardingChapter(
+    kind: _OnboardingChapterKind.brand,
     titleEn: 'Brisk',
     titleFa: 'بریسک',
-    bodyEn: 'Fast, private conversations without the noise.',
-    bodyFa: 'گفتگوهای سریع و خصوصی، بی‌دردسر و آرام.',
+    bodyEn: 'A fast, quiet Matrix messenger built for everyday conversations.',
+    bodyFa: 'پیام‌رسان سریع و آرام ماتریکس برای گفتگوهای روزمره.',
   ),
-  _OnboardingSlide(
-    indexLabel: '02',
-    assetPath: 'assets/onboarding/intro_messaging.jpg',
-    kind: _SlideVisualKind.messaging,
-    metaEn: 'MESSAGING',
-    metaFa: 'پیام‌رسانی',
-    titleEn: 'Messaging that stays responsive',
-    titleFa: 'گفتگوهای سریع و روان',
-    bodyEn: 'Direct chats, groups, albums, and Saved Messages synced smoothly across devices.',
-    bodyFa: 'گفتگوهای مستقیم، گروه‌ها، آلبوم‌ها و پیام‌های ذخیره‌شده، همگام روی همه دستگاه‌ها.',
-  ),
-  _OnboardingSlide(
-    indexLabel: '03',
-    assetPath: 'assets/onboarding/intro_privacy.jpg',
-    kind: _SlideVisualKind.privacy,
-    metaEn: 'PRIVACY',
-    metaFa: 'حریم خصوصی',
+  _OnboardingChapter(
+    kind: _OnboardingChapterKind.privacy,
     titleEn: 'Private by default',
-    titleFa: 'حریم خصوصی پیش‌فرض',
-    bodyEn: 'End-to-end encrypted messages with recovery key backup and local device lock.',
-    bodyFa: 'رمزگذاری سرتاسری پیام‌ها با پشتیبان کلید بازیابی و قفل محلی دستگاه.',
+    titleFa: 'خصوصی به صورت پیش‌فرض',
+    bodyEn:
+        'Encrypted chats stay end-to-end encrypted, with recovery key backup under your control.',
+    bodyFa:
+        'گفتگوهای رمزگذاری‌شده به صورت سرتاسری ایمن می‌مانند و کلید بازیابی در اختیار شماست.',
   ),
-  _OnboardingSlide(
-    indexLabel: '04',
-    assetPath: 'assets/onboarding/intro_calls.jpg',
-    kind: _SlideVisualKind.calls,
-    metaEn: 'CALLS',
-    metaFa: 'تماس‌ها',
-    titleEn: 'Clear calls & screen sharing',
-    titleFa: 'تماس شفاف و اشتراک صفحه',
-    bodyEn: 'Voice and video calls with live webcam, presenter view, and flexible layouts.',
-    bodyFa: 'تماس‌های صوتی و تصویری با وب‌کم زنده، نمای ارائه‌دهنده و چیدمان‌های منعطف.',
+  _OnboardingChapter(
+    kind: _OnboardingChapterKind.calls,
+    titleEn: 'Calls on every device',
+    titleFa: 'تماس روی همه دستگاه‌ها',
+    bodyEn:
+        'Clear voice and video calls alongside synced chats on desktop and mobile, without clutter.',
+    bodyFa:
+        'تماس صوتی و تصویری شفاف در کنار گفتگوهای همگام روی دسکتاپ و موبایل، ساده و بی‌شلوغی.',
   ),
 ];
 
-/// Calm, editorial multi-stage onboarding guide with distinct mobile (edge-to-edge
-/// swipeable PageView) and desktop (split-panel showcase with keyboard shortcuts)
-/// presentations.
+/// Refined, theme-native 3-chapter onboarding flow for Brisk.
+///
+/// Works seamlessly in Light (default) and Dark modes, Desktop and Mobile,
+/// English LTR and Persian RTL, with one unambiguous forward action and full
+/// reduce-motion compliance (`MediaQuery.disableAnimationsOf` + app setting).
 class OnboardingFlow extends StatefulWidget {
   const OnboardingFlow({
     super.key,
@@ -118,12 +87,19 @@ class OnboardingFlow extends StatefulWidget {
   State<OnboardingFlow> createState() => _OnboardingFlowState();
 }
 
-class _OnboardingFlowState extends State<OnboardingFlow> {
+class _OnboardingFlowState extends State<OnboardingFlow>
+    with SingleTickerProviderStateMixin {
+  static const MethodChannel _windowChannel =
+      MethodChannel('io.github.mirhajian.brisk/mini_panel');
+
   late final PageController _pageController;
+  late final AnimationController _stageController;
   final FocusNode _focusNode = FocusNode();
   int _page = 0;
+  int _lastDirection = 1;
+  bool _motionEnabled = true;
 
-  int get _lastIndex => _kOnboardingSlides.length - 1;
+  int get _lastIndex => _kOnboardingChapters.length - 1;
   bool get _isLast => _page == _lastIndex;
 
   bool _isMobilePlatform(BuildContext context) {
@@ -132,40 +108,75 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         (platform == TargetPlatform.android || platform == TargetPlatform.iOS);
   }
 
-  Duration get _motionDuration => widget.controller.animationsEnabled
-      ? const Duration(milliseconds: 360)
-      : Duration.zero;
+  bool _isMacOS(BuildContext context) =>
+      Theme.of(context).platform == TargetPlatform.macOS ||
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS);
 
-  Duration get _fastDuration => widget.controller.animationsEnabled
-      ? const Duration(milliseconds: 220)
-      : Duration.zero;
+  Duration _stageDurationFor(int page) =>
+      page == 0 ? const Duration(milliseconds: 680) : const Duration(milliseconds: 440);
 
   @override
   void initState() {
     super.initState();
     _page = widget.initialPage.clamp(0, _lastIndex);
     _pageController = PageController(initialPage: _page);
+    _stageController = AnimationController(
+      vsync: this,
+      duration: _stageDurationFor(_page),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextMotion = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.controller.animationsEnabled,
+    );
+    final changed = nextMotion != _motionEnabled;
+    _motionEnabled = nextMotion;
+    if (!_motionEnabled) {
+      _stageController.stop();
+      _stageController.value = 1.0;
+    } else if (!_stageController.isAnimating &&
+        (_stageController.value == 0.0 || changed)) {
+      _stageController.duration = _stageDurationFor(_page);
+      _stageController.forward(from: 0.0);
+    }
   }
 
   @override
   void dispose() {
+    _stageController.dispose();
     _pageController.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
+  void _replayStageFor(int page) {
+    _stageController.duration = _stageDurationFor(page);
+    if (!_motionEnabled) {
+      _stageController.stop();
+      _stageController.value = 1.0;
+      return;
+    }
+    _stageController.forward(from: 0.0);
+  }
+
   void _goToPage(int target) {
     final clamped = target.clamp(0, _lastIndex);
     if (clamped == _page) return;
+    _lastDirection = clamped > _page ? 1 : -1;
     setState(() => _page = clamped);
+    _replayStageFor(clamped);
     if (_pageController.hasClients) {
-      if (_motionDuration == Duration.zero) {
+      if (!_motionEnabled) {
         _pageController.jumpToPage(clamped);
       } else {
         _pageController.animateToPage(
           clamped,
-          duration: _motionDuration,
-          curve: Curves.easeOutCubic,
+          duration: const Duration(milliseconds: 300),
+          curve: BriskCurves.emphasized,
         );
       }
     }
@@ -183,16 +194,6 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     if (_page > 0) _goToPage(_page - 1);
   }
 
-  String _formatCounter(int index, {required bool isRtl}) {
-    final current = (index + 1).toString().padLeft(2, '0');
-    final total = _kOnboardingSlides.length.toString().padLeft(2, '0');
-    return BriskDigits.localize('$current / $total', isPersian: isRtl);
-  }
-
-  bool _isMacOS(BuildContext context) =>
-      Theme.of(context).platform == TargetPlatform.macOS ||
-      (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS);
-
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
@@ -200,6 +201,16 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     final isRtl = s.isRtl;
     final colors = context.briskColors;
     final isDark = colors.isDark;
+    final motionEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: c.animationsEnabled,
+    );
+    if (motionEnabled != _motionEnabled) {
+      _motionEnabled = motionEnabled;
+      if (!motionEnabled) {
+        _stageController.value = 1.0;
+      }
+    }
 
     return Directionality(
       textDirection: s.direction,
@@ -207,11 +218,26 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         backgroundColor: colors.canvas,
         body: LayoutBuilder(
           builder: (context, constraints) {
-            final useMobileLayout = _isMobilePlatform(context) || constraints.maxWidth < 680;
+            final useMobileLayout =
+                _isMobilePlatform(context) || constraints.maxWidth < 720;
             if (useMobileLayout) {
-              return _buildMobile(context, colors, isDark, isRtl, constraints);
+              return _buildMobile(
+                context,
+                colors,
+                isDark,
+                isRtl,
+                motionEnabled,
+                constraints,
+              );
             }
-            return _buildDesktop(context, colors, isDark, isRtl, constraints);
+            return _buildDesktop(
+              context,
+              colors,
+              isDark,
+              isRtl,
+              motionEnabled,
+              constraints,
+            );
           },
         ),
       ),
@@ -220,59 +246,55 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
 
   Widget _buildMobile(
     BuildContext context,
-    BriskColors c,
+    BriskColors colors,
     bool isDark,
     bool isRtl,
+    bool motionEnabled,
     BoxConstraints constraints,
   ) {
-    final mutedText = c.textSecondary;
-    final headingColor = c.textPrimary;
-    final borderColor = c.borderSubtle;
+    final compactHeight = constraints.maxHeight < 650;
+    final fastDuration =
+        motionEnabled ? const Duration(milliseconds: 200) : Duration.zero;
     final primaryLabel = _isLast
-        ? (isRtl ? 'شروع گفتگو' : 'Start Messaging')
+        ? (isRtl ? 'شروع' : 'Get started')
         : (isRtl ? 'ادامه' : 'Continue');
+    final backLabel = isRtl ? 'بازگشت' : 'Back';
     final skipLabel = isRtl ? 'رد کردن' : 'Skip';
-    final compactHeight = constraints.maxHeight < 640;
 
     return SafeArea(
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 14, 4),
+            padding: const EdgeInsets.fromLTRB(16, 10, 14, 4),
             child: Row(
               children: [
-                Text(
-                  _formatCounter(_page, isRtl: isRtl),
-                  textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
-                  style: BriskType.caption(
-                    isPersian: isRtl,
-                    color: mutedText,
-                    tabular: true,
-                  ),
-                ),
-                const Spacer(),
                 BriskUtilityControls(
                   controller: widget.controller,
                   isDark: isDark,
                   compact: true,
                 ),
-                const SizedBox(width: 4),
+                const Spacer(),
                 AnimatedOpacity(
-                  duration: _fastDuration,
+                  duration: fastDuration,
                   opacity: _isLast ? 0.0 : 1.0,
                   child: IgnorePointer(
                     ignoring: _isLast,
                     child: TextButton(
+                      key: const ValueKey('onboarding-skip-btn'),
                       onPressed: widget.onComplete,
                       style: TextButton.styleFrom(
-                        foregroundColor: mutedText,
-                        minimumSize: const Size(0, 34),
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        foregroundColor: colors.textSecondary,
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       child: Text(
                         skipLabel,
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                        style: BriskType.labelStrong(
+                          isPersian: isRtl,
+                          color: colors.textSecondary,
+                          weight: FontWeight.w500,
+                        ),
                       ),
                     ),
                   ),
@@ -283,152 +305,156 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
           Expanded(
             child: PageView.builder(
               controller: _pageController,
-              itemCount: _kOnboardingSlides.length,
+              itemCount: _kOnboardingChapters.length,
               onPageChanged: (index) {
-                if (_page != index) setState(() => _page = index);
+                if (_page != index) {
+                  _lastDirection = index > _page ? 1 : -1;
+                  setState(() => _page = index);
+                  _replayStageFor(index);
+                }
               },
               itemBuilder: (context, index) {
-                final slide = _kOnboardingSlides[index];
-                return AnimatedBuilder(
-                  animation: _pageController,
-                  builder: (context, child) {
-                    double offset = 0;
-                    if (_pageController.hasClients && _pageController.position.haveDimensions) {
-                      offset = (_pageController.page ?? _page.toDouble()) - index;
-                    } else {
-                      offset = (_page - index).toDouble();
-                    }
-                    final clamped = offset.clamp(-1.0, 1.0);
-                    final absDelta = clamped.abs();
-                    final scale = 1.0 - (absDelta * 0.07);
-                    final artTranslateX = (isRtl ? -1.0 : 1.0) * clamped * 34.0;
-                    final textOpacity = (1.0 - absDelta * 1.15).clamp(0.0, 1.0);
-                    final textTranslateY = absDelta * 14.0;
-
-                    return Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        24,
-                        compactHeight ? 8 : 16,
-                        24,
-                        compactHeight ? 12 : 20,
+                final chapter = _kOnboardingChapters[index];
+                final isActive = index == _page;
+                return Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    24,
+                    compactHeight ? 10 : 20,
+                    24,
+                    compactHeight ? 10 : 18,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: compactHeight ? 240 : 300,
+                              maxHeight: compactHeight ? 240 : 300,
+                            ),
+                            child: AnimatedBuilder(
+                              animation: _stageController,
+                              builder: (context, _) => _ChapterArtworkCanvas(
+                                kind: chapter.kind,
+                                progress: !motionEnabled || !isActive
+                                    ? 1.0
+                                    : _stageController.value,
+                                colors: colors,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            child: Center(
-                              child: Transform.translate(
-                                offset: Offset(artTranslateX, 0),
-                                child: Transform.scale(
-                                  scale: scale,
-                                  child: _MobileArtworkFrame(
-                                    slide: slide,
-                                    isDark: isDark,
-                                    borderColor: borderColor,
-                                    accent: c.brandPrimary,
+                      SizedBox(height: compactHeight ? 16 : 24),
+                      AnimatedBuilder(
+                        animation: _stageController,
+                        builder: (context, _) {
+                          final raw =
+                              !motionEnabled || !isActive ? 1.0 : _stageController.value;
+                          final titleT = _intervalProgress(raw, 0.12, 0.56);
+                          final bodyT = _intervalProgress(raw, 0.24, 0.72);
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _StaggeredCopyBlock(
+                                progress: titleT,
+                                motionEnabled: motionEnabled,
+                                child: Text(
+                                  chapter.title(isRtl),
+                                  style: TextStyle(
+                                    fontFamily: BriskType.fontFamily,
+                                    fontSize: compactHeight ? 24 : 28,
+                                    fontWeight: FontWeight.w700,
+                                    height: isRtl ? 1.38 : 1.18,
+                                    letterSpacing: isRtl ? 0.0 : -0.5,
+                                    color: colors.textPrimary,
                                   ),
                                 ),
                               ),
-                            ),
-                          ),
-                          SizedBox(height: compactHeight ? 18 : 28),
-                          Opacity(
-                            opacity: textOpacity,
-                            child: Transform.translate(
-                              offset: Offset(0, textTranslateY),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    slide.meta(isRtl),
-                                    style: BriskType.micro(
-                                      isPersian: isRtl,
-                                      color: c.brandText,
-                                      weight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    slide.title(isRtl),
-                                    style: TextStyle(
-                                      fontSize: compactHeight ? 24 : 28,
-                                      fontWeight: FontWeight.w700,
-                                      height: isRtl ? 1.32 : 1.14,
-                                      letterSpacing: isRtl ? 0 : -0.65,
-                                      color: headingColor,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    slide.body(isRtl),
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      height: isRtl ? 1.7 : 1.52,
-                                      color: mutedText,
-                                    ),
-                                  ),
-                                ],
+                              const SizedBox(height: 10),
+                              _StaggeredCopyBlock(
+                                progress: bodyT,
+                                motionEnabled: motionEnabled,
+                                child: Text(
+                                  chapter.body(isRtl),
+                                  style: BriskType.body(
+                                    isPersian: isRtl,
+                                    color: colors.textSecondary,
+                                  ).copyWith(fontSize: 15),
+                                ),
                               ),
-                            ),
-                          ),
-                        ],
+                            ],
+                          );
+                        },
                       ),
-                    );
-                  },
+                    ],
+                  ),
                 );
               },
             ),
           ),
           Padding(
-            padding: EdgeInsets.fromLTRB(24, 6, 24, compactHeight ? 16 : 24),
+            padding: EdgeInsets.fromLTRB(24, 8, 24, compactHeight ? 16 : 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 _StepDotIndicator(
-                  count: _kOnboardingSlides.length,
+                  count: _kOnboardingChapters.length,
                   currentIndex: _page,
-                  accent: c.brandPrimary,
-                  isDark: isDark,
-                  duration: _fastDuration,
+                  accent: colors.brandPrimary,
+                  inactiveColor: colors.borderStrong,
+                  duration: fastDuration,
                   onTap: _goToPage,
                 ),
-                SizedBox(height: compactHeight ? 18 : 24),
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: FilledButton(
-                    onPressed: _nextOrFinish,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: c.brandPrimary,
-                      foregroundColor: c.brandOnPrimary,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BriskRadius.md,
+                SizedBox(height: compactHeight ? 16 : 20),
+                Row(
+                  children: [
+                    if (_page > 0) ...[
+                      TextButton(
+                        key: const ValueKey('onboarding-back-btn'),
+                        onPressed: _previous,
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.textSecondary,
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                        ),
+                        child: Text(
+                          backLabel,
+                          style: BriskType.labelStrong(
+                            isPersian: isRtl,
+                            color: colors.textSecondary,
+                          ),
+                        ),
                       ),
-                    ),
-                    child: AnimatedSwitcher(
-                      duration: _fastDuration,
-                      child: Row(
-                        key: ValueKey('mob-cta-$_isLast-$isRtl'),
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      child: SizedBox(
+                        height: 48,
+                        child: FilledButton(
+                          key: const ValueKey('onboarding-primary-cta'),
+                          onPressed: _nextOrFinish,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: colors.brandPrimary,
+                            foregroundColor: colors.brandOnPrimary,
+                            elevation: 0,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: BriskRadius.md,
+                            ),
+                          ),
+                          child: Text(
                             primaryLabel,
                             style: BriskType.labelStrong(
                               isPersian: isRtl,
-                              color: c.brandOnPrimary,
-                            ),
+                              color: colors.brandOnPrimary,
+                            ).copyWith(fontSize: 14),
                           ),
-                          const SizedBox(width: 8),
-                          Icon(
-                            isRtl ? LucideIcons.arrowLeft : LucideIcons.arrowRight,
-                            size: 18,
-                          ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
@@ -440,29 +466,32 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
 
   Widget _buildDesktop(
     BuildContext context,
-    BriskColors c,
+    BriskColors colors,
     bool isDark,
     bool isRtl,
+    bool motionEnabled,
     BoxConstraints constraints,
   ) {
-    final slide = _kOnboardingSlides[_page];
-    final rightSurface = c.surface1;
-    final outerBorder = c.borderSubtle;
-    final mutedText = c.textSecondary;
-    final headingColor = c.textPrimary;
+    final chapter = _kOnboardingChapters[_page];
     final isMacOS = _isMacOS(context);
-    final skipLabel = isRtl ? 'رد کردن' : 'Skip';
+    final switchDuration =
+        motionEnabled ? const Duration(milliseconds: 280) : Duration.zero;
+    final fastDuration =
+        motionEnabled ? const Duration(milliseconds: 180) : Duration.zero;
     final primaryLabel = _isLast
-        ? (isRtl ? 'ادامه به ورود' : 'Continue to Sign In')
+        ? (isRtl ? 'شروع' : 'Get started')
         : (isRtl ? 'ادامه' : 'Continue');
-    final topPad = isMacOS ? 40.0 : 24.0;
+    final backLabel = isRtl ? 'بازگشت' : 'Back';
+    final skipLabel = isRtl ? 'رد کردن' : 'Skip';
     final panelHeight =
-        math.min(540.0, math.max(400.0, constraints.maxHeight - topPad - 24.0));
+        math.min(520.0, math.max(390.0, constraints.maxHeight - (isMacOS ? 84.0 : 56.0)));
 
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.arrowRight): isRtl ? _previous : _nextOrFinish,
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): isRtl ? _nextOrFinish : _previous,
+        const SingleActivator(LogicalKeyboardKey.arrowRight):
+            isRtl ? _previous : _nextOrFinish,
+        const SingleActivator(LogicalKeyboardKey.arrowLeft):
+            isRtl ? _nextOrFinish : _previous,
         const SingleActivator(LogicalKeyboardKey.enter): _nextOrFinish,
         const SingleActivator(LogicalKeyboardKey.numpadEnter): _nextOrFinish,
         const SingleActivator(LogicalKeyboardKey.escape): widget.onComplete,
@@ -470,435 +499,419 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       child: Focus(
         focusNode: _focusNode,
         autofocus: true,
-        child: Center(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(24, topPad, 24, 24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 880),
-              child: Container(
-                height: panelHeight,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  color: rightSurface,
-                  borderRadius: BriskRadius.lg,
-                  border: Border.all(color: outerBorder),
+        child: Column(
+          children: [
+            if (isMacOS)
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onPanStart: (_) {
+                  if (!kIsWeb && Platform.isMacOS) {
+                    _windowChannel
+                        .invokeMethod<void>('startDrag')
+                        .catchError((_) {});
+                  }
+                },
+                child: const SizedBox(
+                  key: ValueKey('onboarding-macos-titlebar-safe-area'),
+                  height: 36,
+                  width: double.infinity,
                 ),
-                child: Row(
-                  children: [
-                    // Left gallery pane (~48%) — deep obsidian showcasing 3D renders seamlessly.
-                    Expanded(
-                      flex: 48,
-                      child: Container(
-                        color: kBriskObsidianCanvas,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            // Subtle architectural hairline divider facing the content pane.
-                            PositionedDirectional(
-                              end: 0,
-                              top: 0,
-                              bottom: 0,
-                              width: 1,
-                              child: ColoredBox(
-                                color: isDark
-                                    ? kBriskObsidianBorder
-                                    : const Color(0x14000000),
+              ),
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 860),
+                    child: Container(
+                      height: panelHeight,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: colors.surface1,
+                        borderRadius: BriskRadius.lg,
+                        border: Border.all(color: colors.borderSubtle),
+                      ),
+                      child: Row(
+                        children: [
+                          // Architectural illustration stage (~48%) — native to active Light/Dark theme
+                          Expanded(
+                            flex: 48,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: colors.surface2,
+                                border: BorderDirectional(
+                                  end: BorderSide(color: colors.borderSubtle),
+                                ),
                               ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.all(28),
+                              padding: const EdgeInsets.all(32),
                               child: AnimatedSwitcher(
-                                duration: _motionDuration,
-                                switchInCurve: Curves.easeOutCubic,
+                                duration: switchDuration,
+                                switchInCurve: BriskCurves.emphasized,
                                 switchOutCurve: Curves.easeInCubic,
                                 transitionBuilder: (child, anim) {
-                                  final scale = Tween<double>(begin: 0.95, end: 1.0).animate(anim);
+                                  if (!motionEnabled) return child;
+                                  final scale = Tween<double>(
+                                    begin: 0.96,
+                                    end: 1.0,
+                                  ).animate(anim);
                                   return FadeTransition(
                                     opacity: anim,
-                                    child: ScaleTransition(scale: scale, child: child),
+                                    child: ScaleTransition(
+                                      scale: scale,
+                                      child: child,
+                                    ),
                                   );
                                 },
                                 child: Center(
-                                  key: ValueKey(slide.indexLabel),
-                                  child: _SlideArtwork(
-                                    slide: slide,
-                                    accent: c.brandPrimary,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            PositionedDirectional(
-                              top: 24,
-                              start: 26,
-                              child: Text(
-                                _formatCounter(_page, isRtl: isRtl),
-                                textDirection:
-                                    isRtl ? TextDirection.rtl : TextDirection.ltr,
-                                style: BriskType.caption(
-                                  isPersian: isRtl,
-                                  color: const Color(0xFF7B899E),
-                                  tabular: true,
-                                ),
-                              ),
-                            ),
-                            PositionedDirectional(
-                              bottom: 24,
-                              start: 26,
-                              end: 26,
-                              child: Row(
-                                children: [
-                                  Container(
-                                    width: 18,
-                                    height: 1,
-                                    color: const Color(0x33FFFFFF),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Text(
-                                    '${isRtl ? "بریسک" : "BRISK"}  ·  ${BriskDigits.localize(slide.indexLabel, isPersian: isRtl)}',
-                                    style: BriskType.micro(
-                                      isPersian: isRtl,
-                                      color: const Color(0xFF7B899E),
-                                      tabular: true,
+                                  key: ValueKey('desk-art-${chapter.kind.name}'),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 300,
+                                      maxHeight: 300,
                                     ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    // Right editorial content pane (~52%).
-                    Expanded(
-                      flex: 52,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(38, 28, 38, 34),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // Top utility row.
-                            Row(
-                              children: [
-                                Text(
-                                  slide.meta(isRtl),
-                                  style: BriskType.micro(
-                                    isPersian: isRtl,
-                                    color: c.brandText,
-                                    weight: FontWeight.w600,
-                                  ),
-                                ),
-                                const Spacer(),
-                                BriskUtilityControls(
-                                  controller: widget.controller,
-                                  isDark: isDark,
-                                  compact: true,
-                                ),
-                                const SizedBox(width: 6),
-                                AnimatedOpacity(
-                                  duration: _fastDuration,
-                                  opacity: _isLast ? 0.0 : 1.0,
-                                  child: IgnorePointer(
-                                    ignoring: _isLast,
-                                    child: TextButton(
-                                      onPressed: widget.onComplete,
-                                      style: TextButton.styleFrom(
-                                        foregroundColor: mutedText,
-                                        minimumSize: const Size(0, 32),
-                                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                      ),
-                                      child: Text(
-                                        skipLabel,
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w500,
-                                        ),
+                                    child: AnimatedBuilder(
+                                      animation: _stageController,
+                                      builder: (context, _) =>
+                                          _ChapterArtworkCanvas(
+                                        kind: chapter.kind,
+                                        progress: motionEnabled
+                                            ? _stageController.value
+                                            : 1.0,
+                                        colors: colors,
                                       ),
                                     ),
                                   ),
                                 ),
-                              ],
-                            ),
-                            const SizedBox(height: 18),
-                            // Thin 2px step progress bar.
-                            _StepProgressBar(
-                              step: _page + 1,
-                              total: _kOnboardingSlides.length,
-                              accent: c.brandPrimary,
-                              trackColor: c.surface2,
-                              duration: _motionDuration,
-                            ),
-                            const Spacer(),
-                            // Editorial title + concise body.
-                            AnimatedSwitcher(
-                              duration: _motionDuration,
-                              switchInCurve: Curves.easeOutCubic,
-                              switchOutCurve: Curves.easeInCubic,
-                              layoutBuilder: (currentChild, previousChildren) => Stack(
-                                alignment: AlignmentDirectional.centerStart,
-                                children: [
-                                  ...previousChildren,
-                                  if (currentChild != null) currentChild,
-                                ],
                               ),
-                              transitionBuilder: (child, anim) {
-                                final offsetX = isRtl ? -0.05 : 0.05;
-                                final slideAnim = Tween<Offset>(
-                                  begin: Offset(offsetX, 0),
-                                  end: Offset.zero,
-                                ).animate(anim);
-                                return FadeTransition(
-                                  opacity: anim,
-                                  child: SlideTransition(position: slideAnim, child: child),
-                                );
-                              },
+                            ),
+                          ),
+                          // Editorial story & single forward CTA pane (~52%)
+                          Expanded(
+                            flex: 52,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(38, 24, 34, 30),
                               child: Column(
-                                key: ValueKey('desk-text-${slide.indexLabel}-$isRtl'),
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  Text(
-                                    slide.title(isRtl),
-                                    style: TextStyle(
-                                      fontSize: slide.kind == _SlideVisualKind.brand ? 36 : 30,
-                                      fontWeight: FontWeight.w700,
-                                      height: isRtl ? 1.32 : 1.12,
-                                      letterSpacing: isRtl ? 0 : -0.8,
-                                      color: headingColor,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  Text(
-                                    slide.body(isRtl),
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      height: isRtl ? 1.75 : 1.56,
-                                      color: mutedText,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const Spacer(),
-                            // Step dots subtly anchored above action bar.
-                            Row(
-                              children: [
-                                _StepDotIndicator(
-                                  count: _kOnboardingSlides.length,
-                                  currentIndex: _page,
-                                  accent: c.brandPrimary,
-                                  isDark: isDark,
-                                  duration: _fastDuration,
-                                  onTap: _goToPage,
-                                ),
-                                const Spacer(),
-                                Text(
-                                  '←  →',
-                                  textDirection: TextDirection.ltr,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    letterSpacing: 1.2,
-                                    color: mutedText.withValues(alpha: 0.65),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 20),
-                            // Bottom action bar: ← / → hairline buttons + primary CTA.
-                            Row(
-                              children: [
-                                _HairlineNavButton(
-                                  icon: isRtl
-                                      ? LucideIcons.arrowRight
-                                      : LucideIcons.arrowLeft,
-                                  tooltip: isRtl ? 'قبلی' : 'Previous',
-                                  enabled: _page > 0,
-                                  isDark: isDark,
-                                  borderColor: outerBorder,
-                                  onPressed: _previous,
-                                ),
-                                const SizedBox(width: 8),
-                                _HairlineNavButton(
-                                  icon: isRtl
-                                      ? LucideIcons.arrowLeft
-                                      : LucideIcons.arrowRight,
-                                  tooltip: isRtl ? 'بعدی' : 'Next',
-                                  enabled: !_isLast,
-                                  isDark: isDark,
-                                  borderColor: outerBorder,
-                                  onPressed: () => _goToPage(_page + 1),
-                                ),
-                                const Spacer(),
-                                FilledButton(
-                                  onPressed: _nextOrFinish,
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: c.brandPrimary,
-                                    foregroundColor: c.brandOnPrimary,
-                                    elevation: 0,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 22,
-                                      vertical: 14,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BriskRadius.md,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                  Row(
                                     children: [
-                                      Text(
-                                        primaryLabel,
-                                        style: BriskType.labelStrong(
-                                          isPersian: isRtl,
-                                          color: c.brandOnPrimary,
-                                        ),
+                                      BriskUtilityControls(
+                                        controller: widget.controller,
+                                        isDark: isDark,
+                                        compact: true,
                                       ),
-                                      const SizedBox(width: 8),
-                                      Icon(
-                                        isRtl
-                                            ? LucideIcons.arrowLeft
-                                            : LucideIcons.arrowRight,
-                                        size: 16,
+                                      const Spacer(),
+                                      AnimatedOpacity(
+                                        duration: fastDuration,
+                                        opacity: _isLast ? 0.0 : 1.0,
+                                        child: IgnorePointer(
+                                          ignoring: _isLast,
+                                          child: TextButton(
+                                            key: const ValueKey(
+                                              'onboarding-skip-btn',
+                                            ),
+                                            onPressed: widget.onComplete,
+                                            style: TextButton.styleFrom(
+                                              foregroundColor:
+                                                  colors.textSecondary,
+                                              minimumSize: const Size(0, 32),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                              ),
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize
+                                                      .shrinkWrap,
+                                            ),
+                                            child: Text(
+                                              skipLabel,
+                                              style: BriskType.caption(
+                                                isPersian: isRtl,
+                                                color: colors.textSecondary,
+                                                weight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
                                       ),
                                     ],
                                   ),
-                                ),
-                              ],
+                                  const Spacer(),
+                                  AnimatedSwitcher(
+                                    duration: switchDuration,
+                                    switchInCurve: BriskCurves.emphasized,
+                                    switchOutCurve: Curves.easeInCubic,
+                                    layoutBuilder:
+                                        (currentChild, previousChildren) =>
+                                            Stack(
+                                      alignment: AlignmentDirectional.centerStart,
+                                      children: [
+                                        ...previousChildren,
+                                        ?currentChild,
+                                      ],
+                                    ),
+                                    transitionBuilder: (child, anim) {
+                                      if (!motionEnabled) return child;
+                                      final dir = (isRtl ? -1.0 : 1.0) *
+                                          _lastDirection;
+                                      final slide = Tween<Offset>(
+                                        begin: Offset(dir * 0.04, 0),
+                                        end: Offset.zero,
+                                      ).animate(anim);
+                                      return FadeTransition(
+                                        opacity: anim,
+                                        child: SlideTransition(
+                                          position: slide,
+                                          child: child,
+                                        ),
+                                      );
+                                    },
+                                    child: AnimatedBuilder(
+                                      key: ValueKey(
+                                        'desk-copy-${chapter.kind.name}-$isRtl',
+                                      ),
+                                      animation: _stageController,
+                                      builder: (context, _) {
+                                        final raw = motionEnabled
+                                            ? _stageController.value
+                                            : 1.0;
+                                        final titleT =
+                                            _intervalProgress(raw, 0.08, 0.50);
+                                        final bodyT =
+                                            _intervalProgress(raw, 0.18, 0.66);
+                                        return Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _StaggeredCopyBlock(
+                                              progress: titleT,
+                                              motionEnabled: motionEnabled,
+                                              child: Text(
+                                                chapter.title(isRtl),
+                                                style: TextStyle(
+                                                  fontFamily:
+                                                      BriskType.fontFamily,
+                                                  fontSize: chapter.kind ==
+                                                          _OnboardingChapterKind
+                                                              .brand
+                                                      ? 34
+                                                      : 28,
+                                                  fontWeight: FontWeight.w700,
+                                                  height: isRtl ? 1.38 : 1.15,
+                                                  letterSpacing:
+                                                      isRtl ? 0.0 : -0.6,
+                                                  color: colors.textPrimary,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 12),
+                                            _StaggeredCopyBlock(
+                                              progress: bodyT,
+                                              motionEnabled: motionEnabled,
+                                              child: Text(
+                                                chapter.body(isRtl),
+                                                style: BriskType.body(
+                                                  isPersian: isRtl,
+                                                  color: colors.textSecondary,
+                                                ).copyWith(fontSize: 15),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  // Bottom bar: progress pills + optional quiet Back + ONE clear CTA
+                                  Row(
+                                    children: [
+                                      _StepDotIndicator(
+                                        count: _kOnboardingChapters.length,
+                                        currentIndex: _page,
+                                        accent: colors.brandPrimary,
+                                        inactiveColor: colors.borderStrong,
+                                        duration: fastDuration,
+                                        onTap: _goToPage,
+                                      ),
+                                      const Spacer(),
+                                      if (_page > 0) ...[
+                                        TextButton(
+                                          key: const ValueKey(
+                                            'onboarding-back-btn',
+                                          ),
+                                          onPressed: _previous,
+                                          style: TextButton.styleFrom(
+                                            foregroundColor:
+                                                colors.textSecondary,
+                                            minimumSize: const Size(0, 42),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            backLabel,
+                                            style: BriskType.labelStrong(
+                                              isPersian: isRtl,
+                                              color: colors.textSecondary,
+                                              weight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                      ],
+                                      FilledButton(
+                                        key: const ValueKey(
+                                          'onboarding-primary-cta',
+                                        ),
+                                        onPressed: _nextOrFinish,
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: colors.brandPrimary,
+                                          foregroundColor:
+                                              colors.brandOnPrimary,
+                                          elevation: 0,
+                                          minimumSize: const Size(124, 42),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 22,
+                                            vertical: 12,
+                                          ),
+                                          shape: const RoundedRectangleBorder(
+                                            borderRadius: BriskRadius.md,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          primaryLabel,
+                                          style: BriskType.labelStrong(
+                                            isPersian: isRtl,
+                                            color: colors.brandOnPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-/// Mobile artwork wrapper: dissolves directly onto obsidian in dark mode, and
-/// sits cleanly inside a crisp rounded gallery card in light mode.
-class _MobileArtworkFrame extends StatelessWidget {
-  const _MobileArtworkFrame({
-    required this.slide,
-    required this.isDark,
-    required this.borderColor,
-    required this.accent,
+double _intervalProgress(double value, double start, double end) {
+  if (value <= start) return 0.0;
+  if (value >= end) return 1.0;
+  return BriskCurves.emphasized.transform((value - start) / (end - start));
+}
+
+class _StaggeredCopyBlock extends StatelessWidget {
+  const _StaggeredCopyBlock({
+    required this.progress,
+    required this.motionEnabled,
+    required this.child,
   });
 
-  final _OnboardingSlide slide;
-  final bool isDark;
-  final Color borderColor;
-  final Color accent;
+  final double progress;
+  final bool motionEnabled;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final art = AspectRatio(
+    if (!motionEnabled || progress >= 1.0) return child;
+    final p = progress.clamp(0.0, 1.0);
+    return Opacity(
+      opacity: p,
+      child: Transform.translate(
+        offset: Offset(0, 10.0 * (1.0 - p)),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Theme-adaptive architectural canvas for each of the 3 onboarding chapters.
+/// Zero stock JPGs, zero blur, zero glow.
+class _ChapterArtworkCanvas extends StatelessWidget {
+  const _ChapterArtworkCanvas({
+    required this.kind,
+    required this.progress,
+    required this.colors,
+  });
+
+  final _OnboardingChapterKind kind;
+  final double progress;
+  final BriskColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = progress.clamp(0.0, 1.0);
+    return AspectRatio(
       aspectRatio: 1.0,
-      child: _SlideArtwork(slide: slide, accent: accent),
-    );
-
-    if (isDark) {
-      return ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 340, maxHeight: 340),
-        child: art,
-      );
-    }
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 332, maxHeight: 332),
-      child: Container(
-        decoration: BoxDecoration(
-          color: kBriskObsidianCanvas,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: borderColor),
-        ),
-        clipBehavior: Clip.antiAlias,
-        padding: const EdgeInsets.all(14),
-        child: art,
-      ),
-    );
-  }
-}
-
-/// Renders each slide's visual asset on `#0A101C` with a soft radial edge mask
-/// so square JPEG edges dissolve seamlessly into the obsidian frame.
-class _SlideArtwork extends StatelessWidget {
-  const _SlideArtwork({required this.slide, required this.accent});
-
-  final _OnboardingSlide slide;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    if (slide.kind == _SlideVisualKind.brand) {
-      return _BrandEmblemFrame(assetPath: slide.assetPath, accent: accent);
-    }
-
-    return Center(
-      child: AspectRatio(
-        aspectRatio: 1.0,
-        child: ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (rect) => const RadialGradient(
-            radius: 0.52,
-            colors: [
-              Color(0xFFFFFFFF),
-              Color(0xFFFFFFFF),
-              Color(0x99FFFFFF),
-              Color(0x00FFFFFF),
-            ],
-            stops: [0.0, 0.62, 0.86, 1.0],
-          ).createShader(rect),
-          child: Image.asset(
-            slide.assetPath,
-            gaplessPlayback: true,
-            fit: BoxFit.contain,
-            filterQuality: FilterQuality.high,
-            errorBuilder: (_, _, _) => CustomPaint(
-              painter: _ObsidianFallbackPainter(kind: slide.kind, accent: accent),
-              child: const SizedBox.expand(),
-            ),
+      child: switch (kind) {
+        _OnboardingChapterKind.brand => _BrandChapterVisual(
+            progress: p,
+            colors: colors,
           ),
-        ),
-      ),
+        _OnboardingChapterKind.privacy => CustomPaint(
+            painter: _PrivacyBlueprintPainter(
+              progress: BriskCurves.emphasized.transform(p),
+              colors: colors,
+            ),
+            child: const SizedBox.expand(),
+          ),
+        _OnboardingChapterKind.calls => CustomPaint(
+            painter: _DevicesCallsBlueprintPainter(
+              progress: BriskCurves.emphasized.transform(p),
+              colors: colors,
+            ),
+            child: const SizedBox.expand(),
+          ),
+      },
     );
   }
 }
 
-/// Minimal architectural pedestal for the Brisk logo on obsidian.
-class _BrandEmblemFrame extends StatelessWidget {
-  const _BrandEmblemFrame({required this.assetPath, required this.accent});
+class _BrandChapterVisual extends StatelessWidget {
+  const _BrandChapterVisual({
+    required this.progress,
+    required this.colors,
+  });
 
-  final String assetPath;
-  final Color accent;
+  final double progress;
+  final BriskColors colors;
 
   @override
   Widget build(BuildContext context) {
+    final drawT = Curves.easeInOutCubic.transform(progress);
+    final frameT = BriskCurves.emphasized.transform((progress * 1.4).clamp(0.0, 1.0));
     return CustomPaint(
-      painter: _ConcentricHairlinePainter(),
+      painter: _ArchitecturalRingsPainter(
+        progress: frameT,
+        colors: colors,
+      ),
       child: Center(
         child: Container(
-          width: 146,
-          height: 146,
+          width: 144,
+          height: 144,
           decoration: BoxDecoration(
-            color: const Color(0xFF0E1626),
+            color: colors.surface1,
             borderRadius: BorderRadius.circular(32),
-            border: Border.all(color: const Color(0x24FFFFFF)),
+            border: Border.all(color: colors.borderSubtle, width: 1.2),
           ),
-          padding: const EdgeInsets.all(28),
-          child: Image.asset(
-            assetPath,
-            gaplessPlayback: true,
-            fit: BoxFit.contain,
-            filterQuality: FilterQuality.high,
-            errorBuilder: (_, _, _) => CustomPaint(
-              painter: _BriskMonogramFallbackPainter(color: accent),
-            ),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(24),
+          child: BriskLogoReveal(
+            progress: drawT,
+            size: 92,
           ),
         ),
       ),
@@ -906,391 +919,390 @@ class _BrandEmblemFrame extends StatelessWidget {
   }
 }
 
-class _ConcentricHairlinePainter extends CustomPainter {
+class _ArchitecturalRingsPainter extends CustomPainter {
+  const _ArchitecturalRingsPainter({
+    required this.progress,
+    required this.colors,
+  });
+
+  final double progress;
+  final BriskColors colors;
+
   @override
   void paint(Canvas canvas, Size size) {
     final center = size.center(Offset.zero);
-    final maxR = math.min(size.width, size.height) * 0.44;
-    final ringPaint = Paint()
+    final maxR = math.min(size.width, size.height) * 0.46;
+    final linePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0;
 
-    for (final spec in [
-      (ratio: 0.58, alpha: 0.10),
-      (ratio: 0.78, alpha: 0.065),
-      (ratio: 0.98, alpha: 0.04),
+    for (final spec in const [
+      (ratio: 0.62, alpha: 0.65),
+      (ratio: 0.80, alpha: 0.42),
+      (ratio: 0.98, alpha: 0.24),
     ]) {
-      ringPaint.color = Color.fromRGBO(220, 232, 248, spec.alpha);
-      canvas.drawCircle(center, maxR * spec.ratio, ringPaint);
+      final r = maxR * spec.ratio * (0.94 + 0.06 * progress);
+      linePaint.color = colors.borderStrong.withValues(alpha: spec.alpha * progress);
+      canvas.drawCircle(center, r, linePaint);
     }
 
-    // Quiet architectural crosshair ticks on outer perimeter.
+    // Crisp architectural axis hairlines
     final tickPaint = Paint()
-      ..color = const Color(0x18DCE8F8)
+      ..color = colors.borderStrong.withValues(alpha: 0.45 * progress)
       ..strokeWidth = 1.0;
-    const tickLen = 10.0;
     final r = maxR * 0.98;
-    canvas.drawLine(Offset(center.dx, center.dy - r - tickLen / 2), Offset(center.dx, center.dy - r + tickLen / 2), tickPaint);
-    canvas.drawLine(Offset(center.dx, center.dy + r - tickLen / 2), Offset(center.dx, center.dy + r + tickLen / 2), tickPaint);
-    canvas.drawLine(Offset(center.dx - r - tickLen / 2, center.dy), Offset(center.dx - r + tickLen / 2, center.dy), tickPaint);
-    canvas.drawLine(Offset(center.dx + r - tickLen / 2, center.dy), Offset(center.dx + r + tickLen / 2, center.dy), tickPaint);
+    const tick = 8.0;
+    canvas.drawLine(
+      Offset(center.dx, center.dy - r - tick),
+      Offset(center.dx, center.dy - r + tick),
+      tickPaint,
+    );
+    canvas.drawLine(
+      Offset(center.dx, center.dy + r - tick),
+      Offset(center.dx, center.dy + r + tick),
+      tickPaint,
+    );
+    canvas.drawLine(
+      Offset(center.dx - r - tick, center.dy),
+      Offset(center.dx - r + tick, center.dy),
+      tickPaint,
+    );
+    canvas.drawLine(
+      Offset(center.dx + r - tick, center.dy),
+      Offset(center.dx + r + tick, center.dy),
+      tickPaint,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _ArchitecturalRingsPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.colors != colors;
 }
 
-class _BriskMonogramFallbackPainter extends CustomPainter {
-  const _BriskMonogramFallbackPainter({required this.color});
-  final Color color;
+/// Architectural vector scene for Chapter 2 ("Private by default"):
+/// encrypted chat bubble pair + geometric verification shield & lock lines.
+class _PrivacyBlueprintPainter extends CustomPainter {
+  const _PrivacyBlueprintPainter({
+    required this.progress,
+    required this.colors,
+  });
+
+  final double progress;
+  final BriskColors colors;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.10
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    final p1 = Path()
-      ..moveTo(size.width * 0.24, size.height * 0.26)
-      ..lineTo(size.width * 0.52, size.height * 0.50)
-      ..lineTo(size.width * 0.24, size.height * 0.74);
-    final p2 = Path()
-      ..moveTo(size.width * 0.52, size.height * 0.26)
-      ..lineTo(size.width * 0.80, size.height * 0.50)
-      ..lineTo(size.width * 0.52, size.height * 0.74);
-    canvas.drawPath(p1, paint);
-    canvas.drawPath(p2, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _BriskMonogramFallbackPainter oldDelegate) =>
-      oldDelegate.color != color;
-}
-
-/// Precision monochrome optical-glass fallback artwork matching the obsidian
-/// titanium renders if any onboarding image asset is unavailable.
-class _ObsidianFallbackPainter extends CustomPainter {
-  const _ObsidianFallbackPainter({required this.kind, required this.accent});
-
-  final _SlideVisualKind kind;
-  final Color accent;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    switch (kind) {
-      case _SlideVisualKind.calls:
-        _paintOpticalAperture(canvas, size);
-        break;
-      case _SlideVisualKind.messaging:
-        _paintGlassTiles(canvas, size);
-        break;
-      case _SlideVisualKind.privacy:
-        _paintPrismLock(canvas, size);
-        break;
-      case _SlideVisualKind.brand:
-        break;
-    }
-  }
-
-  void _paintOpticalAperture(Canvas canvas, Size size) {
+    final s = math.min(size.width, size.height);
     final cx = size.width * 0.5;
     final cy = size.height * 0.5;
-    final center = Offset(cx, cy);
-    final s = math.min(size.width, size.height);
+    final t = progress.clamp(0.0, 1.0);
 
-    // Back translucent optical glass frame.
-    final backRect = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: Offset(cx - s * 0.08, cy - s * 0.05),
-        width: s * 0.56,
-        height: s * 0.40,
+    // Subtle architectural grid frame
+    final frameRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx, cy), width: s * 0.86, height: s * 0.80),
+      Radius.circular(s * 0.08),
+    );
+    canvas.drawRRect(
+      frameRect,
+      Paint()..color = colors.surface1,
+    );
+    canvas.drawRRect(
+      frameRect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..color = colors.borderSubtle,
+    );
+
+    // Incoming message card (physically left)
+    final inT = (t / 0.55).clamp(0.0, 1.0);
+    final inShift = (1.0 - inT) * s * 0.04;
+    final inRect = RRect.fromRectAndCorners(
+      Rect.fromLTWH(cx - s * 0.34, cy - s * 0.27 + inShift, s * 0.44, s * 0.16),
+      topLeft: Radius.circular(s * 0.04),
+      topRight: Radius.circular(s * 0.04),
+      bottomRight: Radius.circular(s * 0.04),
+      bottomLeft: Radius.circular(s * 0.015),
+    );
+    canvas.drawRRect(
+      inRect,
+      Paint()..color = colors.surface2.withValues(alpha: inT),
+    );
+    canvas.drawRRect(
+      inRect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..color = colors.borderSubtle.withValues(alpha: inT),
+    );
+    _drawLineBar(
+      canvas,
+      Offset(inRect.left + s * 0.04, inRect.top + s * 0.055),
+      s * 0.26 * inT,
+      colors.textSecondary.withValues(alpha: 0.45 * inT),
+    );
+    _drawLineBar(
+      canvas,
+      Offset(inRect.left + s * 0.04, inRect.top + s * 0.10),
+      s * 0.17 * inT,
+      colors.textMuted.withValues(alpha: 0.35 * inT),
+    );
+
+    // Outgoing message card (physically right, brand accent)
+    final outT = ((t - 0.18) / 0.55).clamp(0.0, 1.0);
+    final outShift = (1.0 - outT) * s * 0.04;
+    final outRect = RRect.fromRectAndCorners(
+      Rect.fromLTWH(cx - s * 0.08, cy + s * 0.11 + outShift, s * 0.42, s * 0.16),
+      topLeft: Radius.circular(s * 0.04),
+      topRight: Radius.circular(s * 0.04),
+      bottomLeft: Radius.circular(s * 0.04),
+      bottomRight: Radius.circular(s * 0.015),
+    );
+    canvas.drawRRect(
+      outRect,
+      Paint()..color = colors.bubbleOutgoing.withValues(alpha: outT),
+    );
+    _drawLineBar(
+      canvas,
+      Offset(outRect.left + s * 0.04, outRect.top + s * 0.055),
+      s * 0.24 * outT,
+      colors.bubbleOutgoingText.withValues(alpha: 0.85 * outT),
+    );
+    _drawLineBar(
+      canvas,
+      Offset(outRect.left + s * 0.04, outRect.top + s * 0.10),
+      s * 0.15 * outT,
+      colors.bubbleOutgoingMeta.withValues(alpha: 0.65 * outT),
+    );
+
+    // Centered E2EE shield crest bridging the conversation
+    final shieldT = ((t - 0.28) / 0.72).clamp(0.0, 1.0);
+    final shieldScale = 0.88 + 0.12 * shieldT;
+    canvas.save();
+    canvas.translate(cx, cy);
+    canvas.scale(shieldScale, shieldScale);
+
+    final badgeR = s * 0.13;
+    canvas.drawCircle(
+      Offset.zero,
+      badgeR,
+      Paint()..color = colors.surface1.withValues(alpha: shieldT),
+    );
+    canvas.drawCircle(
+      Offset.zero,
+      badgeR,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..color = colors.brandPrimary.withValues(alpha: shieldT),
+    );
+
+    // Crisp shield path inside crest
+    final shieldPath = Path()
+      ..moveTo(0, -s * 0.068)
+      ..lineTo(s * 0.056, -s * 0.044)
+      ..lineTo(s * 0.056, s * 0.004)
+      ..cubicTo(s * 0.056, s * 0.042, s * 0.028, s * 0.062, 0, s * 0.074)
+      ..cubicTo(-s * 0.028, s * 0.062, -s * 0.056, s * 0.042, -s * 0.056, s * 0.004)
+      ..lineTo(-s * 0.056, -s * 0.044)
+      ..close();
+    canvas.drawPath(
+      shieldPath,
+      Paint()..color = colors.brandSubtle.withValues(alpha: shieldT),
+    );
+    canvas.drawPath(
+      shieldPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.7
+        ..strokeJoin = StrokeJoin.round
+        ..color = colors.brandPrimary.withValues(alpha: shieldT),
+    );
+
+    // Animated check mark inside shield
+    final checkT = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+    if (checkT > 0.0) {
+      final checkPath = Path()
+        ..moveTo(-s * 0.024, s * 0.004)
+        ..lineTo(-s * 0.005, s * 0.024)
+        ..lineTo(s * 0.028, -s * 0.016);
+      for (final metric in checkPath.computeMetrics()) {
+        canvas.drawPath(
+          metric.extractPath(0, metric.length * checkT),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..color = colors.brandText,
+        );
+      }
+    }
+
+    canvas.restore();
+  }
+
+  void _drawLineBar(Canvas canvas, Offset start, double width, Color color) {
+    if (width <= 0.5) return;
+    canvas.drawLine(
+      start,
+      Offset(start.dx + width, start.dy),
+      Paint()
+        ..color = color
+        ..strokeWidth = 4.0
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _PrivacyBlueprintPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.colors != colors;
+}
+
+/// Architectural vector scene for Chapter 3 ("Calls on every device"):
+/// desktop frame + mobile frame + clean synced waveform arc.
+class _DevicesCallsBlueprintPainter extends CustomPainter {
+  const _DevicesCallsBlueprintPainter({
+    required this.progress,
+    required this.colors,
+  });
+
+  final double progress;
+  final BriskColors colors;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = math.min(size.width, size.height);
+    final cx = size.width * 0.5;
+    final cy = size.height * 0.5;
+    final t = progress.clamp(0.0, 1.0);
+
+    // Desktop frame (left-center)
+    final deskT = (t / 0.6).clamp(0.0, 1.0);
+    final deskRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        cx - s * 0.42,
+        cy - s * 0.28 + (1.0 - deskT) * s * 0.03,
+        s * 0.62,
+        s * 0.44,
       ),
       Radius.circular(s * 0.045),
     );
     canvas.drawRRect(
-      backRect,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0x20B8CBE0), Color(0x0A1A2436)],
-        ).createShader(backRect.outerRect),
+      deskRect,
+      Paint()..color = colors.surface1.withValues(alpha: deskT),
     );
     canvas.drawRRect(
-      backRect,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1
-        ..color = const Color(0x2EBFD4EC),
-    );
-
-    // Machined titanium outer lens barrel.
-    final outerR = s * 0.255;
-    canvas.drawCircle(
-      center,
-      outerR,
-      Paint()
-        ..shader = const SweepGradient(
-          colors: [
-            Color(0xFF1A2230),
-            Color(0xFF424D5F),
-            Color(0xFF131924),
-            Color(0xFF2F3A4B),
-            Color(0xFF1A2230),
-          ],
-        ).createShader(Rect.fromCircle(center: center, radius: outerR)),
-    );
-    canvas.drawCircle(
-      center,
-      outerR,
+      deskRect,
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.4
-        ..color = const Color(0x40D7E5F5),
+        ..color = colors.borderStrong.withValues(alpha: deskT),
     );
 
-    // Recessed matte bezel ring.
-    final bezelR = outerR * 0.80;
-    canvas.drawCircle(center, bezelR, Paint()..color = const Color(0xFF0A101C));
-    canvas.drawCircle(
-      center,
-      bezelR,
+    // Desktop window header bar + dots
+    final barY = deskRect.top + s * 0.075;
+    canvas.drawLine(
+      Offset(deskRect.left, barY),
+      Offset(deskRect.right, barY),
       Paint()
-        ..style = PaintingStyle.stroke
         ..strokeWidth = 1.0
-        ..color = const Color(0x2AFFFFFF),
+        ..color = colors.borderSubtle.withValues(alpha: deskT),
     );
-
-    // Subtle iris blades.
-    canvas.save();
-    canvas.clipPath(Path()..addOval(Rect.fromCircle(center: center, radius: bezelR * 0.96)));
-    const bladeCount = 6;
-    for (var i = 0; i < bladeCount; i++) {
-      canvas.save();
-      canvas.translate(cx, cy);
-      canvas.rotate((math.pi * 2 / bladeCount) * i + 0.28);
-      final bladePath = Path()
-        ..moveTo(bezelR * 0.22, -bezelR * 0.42)
-        ..lineTo(bezelR * 1.05, -bezelR * 0.98)
-        ..lineTo(bezelR * 1.08, bezelR * 0.20)
-        ..lineTo(bezelR * 0.34, bezelR * 0.14)
-        ..close();
-      canvas.drawPath(
-        bladePath,
-        Paint()
-          ..shader = LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              i.isEven ? const Color(0xFF1B2433) : const Color(0xFF151D2A),
-              const Color(0xFF0B1019),
-            ],
-          ).createShader(Rect.fromCircle(center: Offset.zero, radius: bezelR)),
+    for (var i = 0; i < 3; i++) {
+      canvas.drawCircle(
+        Offset(deskRect.left + s * 0.05 + i * s * 0.032, deskRect.top + s * 0.038),
+        s * 0.008,
+        Paint()..color = colors.borderStrong.withValues(alpha: deskT),
       );
-      canvas.drawPath(
-        bladePath,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.8
-          ..color = const Color(0x24C7DCF4),
-      );
-      canvas.restore();
     }
-    canvas.restore();
 
-    // Inner crystal optical core.
-    final coreR = bezelR * 0.44;
-    canvas.drawCircle(
-      center,
-      coreR,
-      Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(-0.28, -0.28),
-          colors: [
-            accent.withValues(alpha: 0.30),
-            const Color(0xFF16243B),
-            const Color(0xFF080D16),
-          ],
-          stops: const [0.0, 0.55, 1.0],
-        ).createShader(Rect.fromCircle(center: center, radius: coreR)),
-    );
-    canvas.drawCircle(
-      center,
-      coreR,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0x90CBE5FF), Color(0x14FFFFFF), Color(0x4570B4F8)],
-        ).createShader(Rect.fromCircle(center: center, radius: coreR)),
-    );
+    // Crisp waveform bars inside desktop call stage
+    final waveT = ((t - 0.22) / 0.78).clamp(0.0, 1.0);
+    const barHeights = [0.22, 0.52, 0.84, 0.42, 0.72, 0.34, 0.58];
+    final waveCenterY = deskRect.top + s * 0.255;
+    final startX = deskRect.left + s * 0.10;
+    final gap = s * 0.052;
+    for (var i = 0; i < barHeights.length; i++) {
+      final barAppear = ((waveT * barHeights.length - i * 0.45).clamp(0.0, 1.0));
+      final h = s * 0.14 * barHeights[i] * barAppear;
+      if (h <= 0.5) continue;
+      final x = startX + i * gap;
+      canvas.drawLine(
+        Offset(x, waveCenterY - h * 0.5),
+        Offset(x, waveCenterY + h * 0.5),
+        Paint()
+          ..color = (i == 2 || i == 4 ? colors.brandPrimary : colors.glacierAccent)
+              .withValues(alpha: barAppear)
+          ..strokeWidth = s * 0.018
+          ..strokeCap = StrokeCap.round,
+      );
+    }
 
-    // Subtle specular glint arc on the glass edge.
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: outerR * 0.90),
-      -math.pi * 0.82,
-      math.pi * 0.36,
-      false,
+    // Mobile handset frame overlapping bottom-right
+    final mobT = ((t - 0.20) / 0.65).clamp(0.0, 1.0);
+    final mobRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        cx + s * 0.10,
+        cy - s * 0.06 + (1.0 - mobT) * s * 0.04,
+        s * 0.30,
+        s * 0.42,
+      ),
+      Radius.circular(s * 0.055),
+    );
+    canvas.drawRRect(
+      mobRect,
+      Paint()..color = colors.surface1.withValues(alpha: mobT),
+    );
+    canvas.drawRRect(
+      mobRect,
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5
-        ..strokeCap = StrokeCap.round
-        ..color = accent.withValues(alpha: 0.52),
-    );
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: coreR * 0.72),
-      math.pi * 0.14,
-      math.pi * 0.30,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
-        ..strokeCap = StrokeCap.round
-        ..color = const Color(0x70D8EBFF),
+        ..color = colors.brandPrimary.withValues(alpha: mobT),
     );
 
-    // Foreground slim glass viewport rail.
-    final railRect = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: Offset(cx + s * 0.10, cy + s * 0.18),
-        width: s * 0.42,
-        height: s * 0.10,
-      ),
-      Radius.circular(s * 0.03),
-    );
-    canvas.drawRRect(
-      railRect,
+    // Subtle speaker notch + incoming/outgoing pills inside mobile frame
+    canvas.drawLine(
+      Offset(mobRect.center.dx - s * 0.035, mobRect.top + s * 0.04),
+      Offset(mobRect.center.dx + s * 0.035, mobRect.top + s * 0.04),
       Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0x2AD2E4F8), Color(0x10131D2E)],
-        ).createShader(railRect.outerRect),
+        ..color = colors.borderStrong.withValues(alpha: mobT)
+        ..strokeWidth = 2.2
+        ..strokeCap = StrokeCap.round,
     );
-    canvas.drawRRect(
-      railRect,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1
-        ..color = const Color(0x3CD7E9FF),
-    );
-  }
 
-  void _paintGlassTiles(Canvas canvas, Size size) {
-    final s = math.min(size.width, size.height);
-    for (final spec in [
-      (dx: -0.05, dy: -0.06, alpha: 0.16),
-      (dx: 0.05, dy: 0.06, alpha: 0.24),
-    ]) {
-      final rect = RRect.fromRectAndRadius(
-        Rect.fromCenter(
-          center: Offset(size.width * (0.5 + spec.dx), size.height * (0.5 + spec.dy)),
-          width: s * 0.56,
-          height: s * 0.30,
-        ),
-        Radius.circular(s * 0.045),
-      );
-      canvas.drawRRect(
-        rect,
-        Paint()..color = Colors.white.withValues(alpha: spec.alpha * 0.35),
-      );
-      canvas.drawRRect(
-        rect,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2
-          ..color = Color.lerp(Colors.white, accent, 0.35)!.withValues(alpha: spec.alpha + 0.14),
-      );
-    }
-  }
+    // Active green status pill inside mobile call view
+    final callBadgeCenter = Offset(mobRect.center.dx, mobRect.top + s * 0.165);
+    canvas.drawCircle(
+      callBadgeCenter,
+      s * 0.052,
+      Paint()..color = colors.brandSubtle.withValues(alpha: mobT),
+    );
+    canvas.drawCircle(
+      callBadgeCenter,
+      s * 0.022,
+      Paint()..color = colors.statusOnline.withValues(alpha: mobT),
+    );
 
-  void _paintPrismLock(Canvas canvas, Size size) {
-    final s = math.min(size.width, size.height);
-    final center = size.center(Offset.zero);
-    final shackle = RRect.fromRectAndRadius(
+    // Bottom call control pill inside mobile frame
+    final pillRect = RRect.fromRectAndRadius(
       Rect.fromCenter(
-        center: Offset(center.dx, center.dy - s * 0.16),
-        width: s * 0.28,
-        height: s * 0.28,
+        center: Offset(mobRect.center.dx, mobRect.bottom - s * 0.085),
+        width: s * 0.18,
+        height: s * 0.065,
       ),
-      Radius.circular(s * 0.14),
+      Radius.circular(s * 0.032),
     );
     canvas.drawRRect(
-      shackle,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = s * 0.06
-        ..color = const Color(0xFF394456),
-    );
-    final body = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: Offset(center.dx, center.dy + s * 0.08),
-        width: s * 0.42,
-        height: s * 0.36,
-      ),
-      Radius.circular(s * 0.05),
-    );
-    canvas.drawRRect(body, Paint()..color = const Color(0xFF1E2634));
-    canvas.drawRRect(
-      body,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.3
-        ..color = const Color(0x40BFD8F5),
+      pillRect,
+      Paint()..color = colors.brandPrimary.withValues(alpha: mobT),
     );
   }
 
   @override
-  bool shouldRepaint(covariant _ObsidianFallbackPainter oldDelegate) =>
-      oldDelegate.kind != kind || oldDelegate.accent != accent;
-}
-
-class _StepProgressBar extends StatelessWidget {
-  const _StepProgressBar({
-    required this.step,
-    required this.total,
-    required this.accent,
-    required this.trackColor,
-    required this.duration,
-  });
-
-  final int step;
-  final int total;
-  final Color accent;
-  final Color trackColor;
-  final Duration duration;
-
-  @override
-  Widget build(BuildContext context) {
-    final progress = (step / total).clamp(0.0, 1.0);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(2),
-      child: SizedBox(
-        height: 2,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ColoredBox(color: trackColor),
-            TweenAnimationBuilder<double>(
-              tween: Tween(begin: progress, end: progress),
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              builder: (_, value, _) => FractionallySizedBox(
-                alignment: AlignmentDirectional.centerStart,
-                widthFactor: value,
-                child: ColoredBox(color: accent),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  bool shouldRepaint(covariant _DevicesCallsBlueprintPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.colors != colors;
 }
 
 class _StepDotIndicator extends StatelessWidget {
@@ -1298,7 +1310,7 @@ class _StepDotIndicator extends StatelessWidget {
     required this.count,
     required this.currentIndex,
     required this.accent,
-    required this.isDark,
+    required this.inactiveColor,
     required this.duration,
     required this.onTap,
   });
@@ -1306,17 +1318,16 @@ class _StepDotIndicator extends StatelessWidget {
   final int count;
   final int currentIndex;
   final Color accent;
-  final bool isDark;
+  final Color inactiveColor;
   final Duration duration;
   final ValueChanged<int> onTap;
 
   @override
   Widget build(BuildContext context) {
-    final inactive = isDark ? const Color(0x32FFFFFF) : const Color(0x280E1522);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (var i = 0; i < count; i++) ...[
+        for (var i = 0; i < count; i++)
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => onTap(i),
@@ -1324,72 +1335,25 @@ class _StepDotIndicator extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
               child: AnimatedContainer(
                 duration: duration,
-                curve: Curves.easeOutCubic,
+                curve: BriskCurves.emphasized,
                 width: i == currentIndex ? 22 : 6,
                 height: 6,
                 decoration: BoxDecoration(
-                  color: i == currentIndex ? accent : inactive,
+                  color: i == currentIndex
+                      ? accent
+                      : inactiveColor.withValues(alpha: 0.45),
                   borderRadius: BorderRadius.circular(4),
                 ),
               ),
             ),
           ),
-        ],
       ],
     );
   }
 }
 
-class _HairlineNavButton extends StatelessWidget {
-  const _HairlineNavButton({
-    required this.icon,
-    required this.tooltip,
-    required this.enabled,
-    required this.isDark,
-    required this.borderColor,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final bool enabled;
-  final bool isDark;
-  final Color borderColor;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final iconColor = enabled
-        ? (isDark ? const Color(0xFFE6ECF5) : const Color(0xFF172030))
-        : (isDark ? const Color(0x40FFFFFF) : const Color(0x300E1522));
-
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(11),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(11),
-          onTap: enabled ? onPressed : null,
-          child: Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(
-                color: enabled ? borderColor : borderColor.withValues(alpha: 0.45),
-              ),
-            ),
-            child: Icon(icon, size: 17, color: iconColor),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Shared compact language toggle & theme preset switcher for both Onboarding
-/// and Login screens so the top utility chrome stays perfectly unified.
+/// Shared compact language toggle & 8-theme preset switcher for Onboarding and
+/// Login screens so utility controls stay consistent and honest.
 class BriskUtilityControls extends StatelessWidget {
   const BriskUtilityControls({
     super.key,
@@ -1401,15 +1365,6 @@ class BriskUtilityControls extends StatelessWidget {
   final AppController controller;
   final bool isDark;
   final bool compact;
-
-  Color _presetSwatch(BriskThemePreset preset) {
-    return switch (preset) {
-      BriskThemePreset.nightBlue => const Color(0xFF161B22),
-      BriskThemePreset.tintedSlate => const Color(0xFF282B35),
-      BriskThemePreset.dayClassic => const Color(0xFFDDE7DF),
-      BriskThemePreset.dayCrisp => const Color(0xFFE9EFF5),
-    };
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1462,7 +1417,7 @@ class BriskUtilityControls extends StatelessWidget {
           offset: const Offset(0, 36),
           color: colors.elevated,
           surfaceTintColor: Colors.transparent,
-          elevation: 0,
+          elevation: 4,
           shape: RoundedRectangleBorder(
             borderRadius: BriskRadius.md,
             side: BorderSide(color: colors.borderSubtle),
@@ -1476,10 +1431,11 @@ class BriskUtilityControls extends StatelessWidget {
                 child: Row(
                   children: [
                     Container(
-                      width: 14,
-                      height: 14,
+                      width: 16,
+                      height: 16,
                       decoration: BoxDecoration(
-                        color: _presetSwatch(preset),
+                        color: BriskColors.forPreset(preset, controller.accent)
+                            .canvas,
                         shape: BoxShape.circle,
                         border: Border.all(
                           color: controller.themePreset == preset
@@ -1492,7 +1448,7 @@ class BriskUtilityControls extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        preset.label,
+                        preset.labelFor(s.isRtl),
                         style: BriskType.bodyCompact(
                           isPersian: s.isRtl,
                           color: colors.textPrimary,
@@ -1503,7 +1459,7 @@ class BriskUtilityControls extends StatelessWidget {
                       ),
                     ),
                     if (controller.themePreset == preset)
-                      Icon(LucideIcons.check, size: 16, color: colors.brandText),
+                      Icon(LucideIcons.check, size: 15, color: colors.brandText),
                   ],
                 ),
               ),

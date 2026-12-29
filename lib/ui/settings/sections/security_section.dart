@@ -1200,6 +1200,38 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
     }
   }
 
+  // --- Change Password ---
+
+  Future<void> _onChangePassword() async {
+    final c = widget.controller;
+    final s = c.strings;
+    final hasBackup =
+        (c.encryptionStatus?.backupState ?? '').toLowerCase() == 'enabled';
+
+    final changedWithLogout = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: context.briskColors.scrim,
+      builder: (_) => _ChangePasswordDialog(
+        controller: c,
+        hasBackup: hasBackup,
+      ),
+    );
+
+    if (changedWithLogout == null || !mounted) return;
+    if (changedWithLogout && c.serverCapabilities.canUseDevicesApi) {
+      await _loadDevices();
+    }
+    if (!mounted) return;
+    widget.onShowToast(
+      changedWithLogout
+          ? (s.isRtl
+              ? 'رمز عبور تغییر کرد و سایر دستگاه‌ها خارج شدند'
+              : 'Password updated and other devices signed out')
+          : (s.isRtl ? 'رمز عبور با موفقیت تغییر کرد' : 'Password updated'),
+    );
+  }
+
   // --- App Lock ---
 
   Future<void> _configureAppLock({required bool isChange}) async {
@@ -1735,7 +1767,32 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
           ),
         ],
 
-        // 4. App Lock
+        // 4. Account Password (visible unless server explicitly disables m.change_password)
+        if (caps.supportsChangePassword != false) ...[
+          const SizedBox(height: 22),
+          SettingsGroupHeading(
+            title: s.isRtl ? 'رمز عبور حساب' : 'Account password',
+            isPersian: s.isRtl,
+          ),
+          SettingsGroupCard(
+            children: [
+              SettingsActionRow(
+                key: const ValueKey('settings_change_password_row'),
+                icon: LucideIcons.keyRound,
+                tone: SettingsIconTone.brand,
+                title: s.isRtl ? 'تغییر رمز عبور' : 'Change password',
+                subtitle: s.isRtl
+                    ? 'رمز عبور حساب ماتریکس را تغییر دهید و وضعیت سایر دستگاه‌ها را انتخاب کنید.'
+                    : 'Update your Matrix account password and choose whether to sign out other devices.',
+                showChevron: true,
+                isPersian: s.isRtl,
+                onTap: _onChangePassword,
+              ),
+            ],
+          ),
+        ],
+
+        // 5. App Lock
         const SizedBox(height: 22),
         ListenableBuilder(
           listenable: lock,
@@ -1957,6 +2014,334 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _ChangePasswordDialog extends StatefulWidget {
+  const _ChangePasswordDialog({
+    required this.controller,
+    required this.hasBackup,
+  });
+
+  final AppController controller;
+  final bool hasBackup;
+
+  @override
+  State<_ChangePasswordDialog> createState() => _ChangePasswordDialogState();
+}
+
+class _ChangePasswordDialogState extends State<_ChangePasswordDialog> {
+  final _currentCtrl = TextEditingController();
+  final _newCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+
+  bool _showCurrent = false;
+  bool _showNew = false;
+  bool _showConfirm = false;
+  bool _logoutDevices = false;
+  bool _submitting = false;
+  String? _inlineError;
+
+  @override
+  void dispose() {
+    _currentCtrl.dispose();
+    _newCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  static String _stripExceptionPrefix(Object error) {
+    var msg = error.toString().trim();
+    if (msg.startsWith('Exception:')) {
+      msg = msg.substring('Exception:'.length).trim();
+    }
+    return msg;
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final s = widget.controller.strings;
+    final cur = _currentCtrl.text;
+    final next = _newCtrl.text;
+    final confirm = _confirmCtrl.text;
+
+    if (cur.isEmpty) {
+      setState(() => _inlineError = s.isRtl
+          ? 'رمز عبور فعلی را وارد کنید.'
+          : 'Enter your current password.');
+      return;
+    }
+    if (next.isEmpty) {
+      setState(() => _inlineError = s.isRtl
+          ? 'رمز عبور جدید را وارد کنید.'
+          : 'Enter a new password.');
+      return;
+    }
+    if (next == cur) {
+      setState(() => _inlineError = s.isRtl
+          ? 'رمز عبور جدید باید با رمز عبور فعلی متفاوت باشد.'
+          : 'New password must be different from your current password.');
+      return;
+    }
+    if (next != confirm) {
+      setState(() => _inlineError = s.isRtl
+          ? 'تکرار رمز عبور جدید مطابقت ندارد.'
+          : 'New passwords do not match.');
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _inlineError = null;
+    });
+    try {
+      await widget.controller.changePassword(
+        currentPassword: cur,
+        newPassword: next,
+        logoutDevices: _logoutDevices,
+      );
+      if (mounted) {
+        Navigator.of(context).pop(_logoutDevices);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _inlineError = _stripExceptionPrefix(e);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.controller.strings;
+    final colors = context.briskColors;
+
+    InputDecoration passwordDecoration({
+      required String hint,
+      required bool visible,
+      required VoidCallback onToggle,
+    }) {
+      return InputDecoration(
+        hintText: hint,
+        filled: true,
+        fillColor: colors.surface2,
+        isDense: true,
+        border: OutlineInputBorder(
+          borderRadius: BriskRadius.sm,
+          borderSide: BorderSide(color: colors.borderSubtle),
+        ),
+        suffixIcon: IconButton(
+          tooltip: visible
+              ? (s.isRtl ? 'پنهان کردن' : 'Hide')
+              : (s.isRtl ? 'نمایش' : 'Show'),
+          icon: Icon(
+            visible ? LucideIcons.eyeOff : LucideIcons.eye,
+            size: 16,
+            color: colors.textMuted,
+          ),
+          onPressed: _submitting ? null : onToggle,
+        ),
+      );
+    }
+
+    return Directionality(
+      textDirection: s.direction,
+      child: Dialog(
+        backgroundColor: colors.elevated,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BriskRadius.lg,
+          side: BorderSide(color: colors.borderSubtle),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const SettingsIconTile(
+                      icon: LucideIcons.keyRound,
+                      tone: SettingsIconTone.brand,
+                      size: 36,
+                      iconSize: 18,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        s.isRtl ? 'تغییر رمز عبور' : 'Change password',
+                        style: BriskType.sectionTitle(
+                          isPersian: s.isRtl,
+                          color: colors.textPrimary,
+                        ).copyWith(fontSize: 16),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  s.isRtl
+                      ? 'رمز عبور فعلی و رمز عبور جدید حساب ماتریکس خود را وارد کنید.'
+                      : 'Enter your current password and choose a new Matrix account password.',
+                  style: BriskType.bodyCompact(
+                    isPersian: s.isRtl,
+                    color: colors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  key: const ValueKey('change_password_current_field'),
+                  controller: _currentCtrl,
+                  obscureText: !_showCurrent,
+                  enabled: !_submitting,
+                  autofocus: true,
+                  autofillHints: const [AutofillHints.password],
+                  decoration: passwordDecoration(
+                    hint: s.isRtl ? 'رمز عبور فعلی' : 'Current password',
+                    visible: _showCurrent,
+                    onToggle: () =>
+                        setState(() => _showCurrent = !_showCurrent),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const ValueKey('change_password_new_field'),
+                  controller: _newCtrl,
+                  obscureText: !_showNew,
+                  enabled: !_submitting,
+                  autofillHints: const [AutofillHints.newPassword],
+                  decoration: passwordDecoration(
+                    hint: s.isRtl ? 'رمز عبور جدید' : 'New password',
+                    visible: _showNew,
+                    onToggle: () => setState(() => _showNew = !_showNew),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const ValueKey('change_password_confirm_field'),
+                  controller: _confirmCtrl,
+                  obscureText: !_showConfirm,
+                  enabled: !_submitting,
+                  autofillHints: const [AutofillHints.newPassword],
+                  decoration: passwordDecoration(
+                    hint: s.isRtl
+                        ? 'تکرار رمز عبور جدید'
+                        : 'Confirm new password',
+                    visible: _showConfirm,
+                    onToggle: () =>
+                        setState(() => _showConfirm = !_showConfirm),
+                  ),
+                  onSubmitted: (_) => _submit(),
+                ),
+                const SizedBox(height: 12),
+                InkWell(
+                  borderRadius: BriskRadius.sm,
+                  onTap: _submitting
+                      ? null
+                      : () => setState(() => _logoutDevices = !_logoutDevices),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Checkbox(
+                          key: const ValueKey(
+                            'change_password_logout_devices_checkbox',
+                          ),
+                          value: _logoutDevices,
+                          activeColor: colors.brandPrimary,
+                          onChanged: _submitting
+                              ? null
+                              : (v) =>
+                                  setState(() => _logoutDevices = v == true),
+                        ),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s.isRtl
+                                      ? 'خروج از سایر دستگاه‌ها'
+                                      : 'Sign out other devices',
+                                  style: BriskType.bodyCompact(
+                                    isPersian: s.isRtl,
+                                    color: colors.textPrimary,
+                                  ).copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  s.isRtl
+                                      ? 'همه نشست‌های دیگر به جز همین دستگاه خارج می‌شوند.'
+                                      : 'Signs out all other sessions while keeping this device signed in.',
+                                  style: BriskType.caption(
+                                    isPersian: s.isRtl,
+                                    color: colors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_logoutDevices && !widget.hasBackup) ...[
+                  const SizedBox(height: 10),
+                  BriskStatusBanner(
+                    key: const ValueKey('change_password_no_backup_warning'),
+                    variant: BriskStatusBannerVariant.warning,
+                    isPersian: s.isRtl,
+                    message: s.isRtl
+                        ? 'پشتیبان کلید فعال نیست. خروج از سایر دستگاه‌ها ممکن است باعث شود در صورت از دست رفتن این دستگاه، دیگر نتوانید پیام‌های رمزنگاری‌شده قدیمی را بخوانید.'
+                        : 'Key backup is not enabled. Signing out other devices may prevent reading older encrypted messages if this device is lost.',
+                  ),
+                ],
+                if (_inlineError != null) ...[
+                  const SizedBox(height: 10),
+                  BriskStatusBanner(
+                    key: const ValueKey('change_password_error_banner'),
+                    variant: BriskStatusBannerVariant.error,
+                    isPersian: s.isRtl,
+                    message: _inlineError!,
+                  ),
+                ],
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    BriskButton(
+                      label: s.cancel,
+                      variant: BriskButtonVariant.secondary,
+                      isPersian: s.isRtl,
+                      onPressed:
+                          _submitting ? null : () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 8),
+                    BriskButton(
+                      key: const ValueKey('change_password_submit_button'),
+                      label: _submitting
+                          ? (s.isRtl ? 'در حال ذخیره…' : 'Updating…')
+                          : (s.isRtl ? 'تغییر رمز عبور' : 'Update password'),
+                      isPersian: s.isRtl,
+                      onPressed: _submitting ? null : _submit,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

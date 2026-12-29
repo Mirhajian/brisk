@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme.dart';
+
 /// Semantic color tokens for Brisk (`DESIGN.md` Phase 2C contract).
 ///
 /// Every UI widget consumes colors via `context.briskColors` rather than
-/// hardcoded hex literals. All foreground/background pairs are WCAG 2.1 AA
-/// verified (`>= 4.5:1` for text/metadata; `>= 3.0:1` for UI graphics).
+/// hardcoded hex literals. All foreground/background pairs across all 8 presets
+/// and all 6 accents are WCAG 2.1 AA verified (`>= 4.5:1` for text/metadata;
+/// `>= 3.0:1` for UI graphics).
 @immutable
 class BriskColors extends ThemeExtension<BriskColors> {
   const BriskColors({
@@ -159,7 +162,7 @@ class BriskColors extends ThemeExtension<BriskColors> {
   /// Solid alpha pill for media timestamps (zero blur).
   Color get mediaTimestampPill => const Color(0xC20B0F15);
 
-  /// Light Mode — "Porcelain & Cobalt Ink".
+  /// Light Mode 1 (Default) — "Porcelain & Cobalt Ink" (`dayCrisp`).
   static const BriskColors light = BriskColors(
     canvas: Color(0xFFF4F6F9),
     surface1: Color(0xFFFFFFFF),
@@ -198,7 +201,124 @@ class BriskColors extends ThemeExtension<BriskColors> {
     scrim: Color(0x730B0F15),
   );
 
-  /// Dark Mode — "Carbon Slate & Cobalt Ink".
+  /// Light Mode 2 — "Warm Paper" (`dayClassic`): warm ivory parchment & deep espresso ink.
+  static const BriskColors warmPaper = BriskColors(
+    canvas: Color(0xFFF6F2EB),
+    surface1: Color(0xFFFFFDF9),
+    surface2: Color(0xFFEDE6DC),
+    surfaceHover: Color(0xFFE5DDD0),
+    surfaceSelected: Color(0xFFE8EEF8),
+    elevated: Color(0xFFFFFDF9),
+    borderSubtle: Color(0xFFDFD7CA),
+    borderStrong: Color(0xFFC2B5A2),
+    borderSelected: Color(0xFFB3C7EC),
+    textPrimary: Color(0xFF1D1814),
+    textSecondary: Color(0xFF4F453C),
+    textMuted: Color(0xFF5D5247),
+    brandPrimary: Color(0xFF1554DF),
+    brandPrimaryHover: Color(0xFF1043B8),
+    brandText: Color(0xFF1554DF),
+    brandSubtle: Color(0xFFE8EEF8),
+    brandOnPrimary: Color(0xFFFFFFFF),
+    glacierAccent: Color(0xFF0369A1),
+    glacierSubtle: Color(0xFFE2F2FA),
+    bubbleOutgoing: Color(0xFF1554DF),
+    bubbleOutgoingText: Color(0xFFFFFFFF),
+    bubbleOutgoingMeta: Color(0xFFDCEBFF),
+    bubbleOutgoingRead: Color(0xFFA8EBFF),
+    bubbleOutgoingQuoteBg: Color(0xFF1042B5),
+    bubbleOutgoingQuoteBorder: Color(0xFF3B74EE),
+    bubbleIncoming: Color(0xFFFFFDF9),
+    statusOnline: Color(0xFF157347),
+    statusWarning: Color(0xFF944406),
+    statusWarningSubtle: Color(0xFFFEF1C7),
+    statusWarningBorder: Color(0xFFECC374),
+    statusDanger: Color(0xFFC21C1C),
+    statusDangerText: Color(0xFFB31A1A),
+    statusDangerSubtle: Color(0xFFFCE2E0),
+    statusDangerBorder: Color(0xFFF5A39E),
+    scrim: Color(0x73181410),
+  );
+
+  /// Light Mode 3 — "Botanical Sage" (`daySage`): soft mineral sage & deep forest ink.
+  static const BriskColors botanicalSage = BriskColors(
+    canvas: Color(0xFFF3F6F4),
+    surface1: Color(0xFFFCFDFC),
+    surface2: Color(0xFFE6EEE9),
+    surfaceHover: Color(0xFFDCE6E0),
+    surfaceSelected: Color(0xFFE2EDF9),
+    elevated: Color(0xFFFCFDFC),
+    borderSubtle: Color(0xFFD2DFD7),
+    borderStrong: Color(0xFFA8BFB1),
+    borderSelected: Color(0xFFAEC7EC),
+    textPrimary: Color(0xFF102019),
+    textSecondary: Color(0xFF3A5247),
+    textMuted: Color(0xFF476054),
+    brandPrimary: Color(0xFF1554DF),
+    brandPrimaryHover: Color(0xFF1043B8),
+    brandText: Color(0xFF1554DF),
+    brandSubtle: Color(0xFFE2EDF9),
+    brandOnPrimary: Color(0xFFFFFFFF),
+    glacierAccent: Color(0xFF0369A1),
+    glacierSubtle: Color(0xFFDEF2FB),
+    bubbleOutgoing: Color(0xFF1554DF),
+    bubbleOutgoingText: Color(0xFFFFFFFF),
+    bubbleOutgoingMeta: Color(0xFFDCEBFF),
+    bubbleOutgoingRead: Color(0xFFA8EBFF),
+    bubbleOutgoingQuoteBg: Color(0xFF1042B5),
+    bubbleOutgoingQuoteBorder: Color(0xFF3B74EE),
+    bubbleIncoming: Color(0xFFFCFDFC),
+    statusOnline: Color(0xFF157347),
+    statusWarning: Color(0xFF944406),
+    statusWarningSubtle: Color(0xFFFEF3C7),
+    statusWarningBorder: Color(0xFFEEC67A),
+    statusDanger: Color(0xFFC21C1C),
+    statusDangerText: Color(0xFFB31A1A),
+    statusDangerSubtle: Color(0xFFFEE2E2),
+    statusDangerBorder: Color(0xFFF7A4A4),
+    scrim: Color(0x730B1611),
+  );
+
+  /// Light Mode 4 — "Mist Iris" (`dayLavender`): alabaster-iris & deep indigo ink.
+  static const BriskColors mistIris = BriskColors(
+    canvas: Color(0xFFF5F4FA),
+    surface1: Color(0xFFFDFCFF),
+    surface2: Color(0xFFEAE8F5),
+    surfaceHover: Color(0xFFE0DDF0),
+    surfaceSelected: Color(0xFFE6ECFC),
+    elevated: Color(0xFFFDFCFF),
+    borderSubtle: Color(0xFFD8D6EB),
+    borderStrong: Color(0xFFB2AFD4),
+    borderSelected: Color(0xFFB1C4F4),
+    textPrimary: Color(0xFF161626),
+    textSecondary: Color(0xFF474764),
+    textMuted: Color(0xFF535370),
+    brandPrimary: Color(0xFF1554DF),
+    brandPrimaryHover: Color(0xFF1043B8),
+    brandText: Color(0xFF1554DF),
+    brandSubtle: Color(0xFFE6ECFC),
+    brandOnPrimary: Color(0xFFFFFFFF),
+    glacierAccent: Color(0xFF0369A1),
+    glacierSubtle: Color(0xFFE0F2FE),
+    bubbleOutgoing: Color(0xFF1554DF),
+    bubbleOutgoingText: Color(0xFFFFFFFF),
+    bubbleOutgoingMeta: Color(0xFFDCEBFF),
+    bubbleOutgoingRead: Color(0xFFA8EBFF),
+    bubbleOutgoingQuoteBg: Color(0xFF1042B5),
+    bubbleOutgoingQuoteBorder: Color(0xFF3B74EE),
+    bubbleIncoming: Color(0xFFFDFCFF),
+    statusOnline: Color(0xFF157347),
+    statusWarning: Color(0xFF944406),
+    statusWarningSubtle: Color(0xFFFEF3C7),
+    statusWarningBorder: Color(0xFFEFC67A),
+    statusDanger: Color(0xFFC21C1C),
+    statusDangerText: Color(0xFFB31A1A),
+    statusDangerSubtle: Color(0xFFFEE2E2),
+    statusDangerBorder: Color(0xFFF7A4A4),
+    scrim: Color(0x7310101D),
+  );
+
+  /// Dark Mode 1 — "Carbon Slate & Cobalt Ink" (`nightBlue`).
   static const BriskColors dark = BriskColors(
     canvas: Color(0xFF0D1117),
     surface1: Color(0xFF131822),
@@ -237,8 +357,413 @@ class BriskColors extends ThemeExtension<BriskColors> {
     scrim: Color(0x99070A0F),
   );
 
+  /// Dark Mode 2 — "Graphite" (`tintedSlate`): neutral obsidian charcoal.
+  static const BriskColors graphite = BriskColors(
+    canvas: Color(0xFF111317),
+    surface1: Color(0xFF1A1D23),
+    surface2: Color(0xFF232730),
+    surfaceHover: Color(0xFF2C313C),
+    surfaceSelected: Color(0xFF1E2B42),
+    elevated: Color(0xFF282D37),
+    borderSubtle: Color(0xFF2F3542),
+    borderStrong: Color(0xFF454E61),
+    borderSelected: Color(0xFF345284),
+    textPrimary: Color(0xFFEEF0F4),
+    textSecondary: Color(0xFFA6AEBB),
+    textMuted: Color(0xFF9BA4B2),
+    brandPrimary: Color(0xFF2563EB),
+    brandPrimaryHover: Color(0xFF1D4ED8),
+    brandText: Color(0xFF6CB0FF),
+    brandSubtle: Color(0xFF1D2940),
+    brandOnPrimary: Color(0xFFFFFFFF),
+    glacierAccent: Color(0xFF56C9FA),
+    glacierSubtle: Color(0xFF162C3C),
+    bubbleOutgoing: Color(0xFF1D4ED8),
+    bubbleOutgoingText: Color(0xFFF5F8FF),
+    bubbleOutgoingMeta: Color(0xFFD4E4FF),
+    bubbleOutgoingRead: Color(0xFF9CE6FE),
+    bubbleOutgoingQuoteBg: Color(0xFF163CA8),
+    bubbleOutgoingQuoteBorder: Color(0xFF3B6DE6),
+    bubbleIncoming: Color(0xFF232730),
+    statusOnline: Color(0xFF2DD46B),
+    statusWarning: Color(0xFFF5BE56),
+    statusWarningSubtle: Color(0xFF2C2314),
+    statusWarningBorder: Color(0xFF57421D),
+    statusDanger: Color(0xFFDC2626),
+    statusDangerText: Color(0xFFFA8585),
+    statusDangerSubtle: Color(0xFF341A1E),
+    statusDangerBorder: Color(0xFF662B34),
+    scrim: Color(0x99080A0D),
+  );
+
+  /// Dark Mode 3 — "Pine Night" (`nightForest`): deep pine & crisp mint-white ink.
+  static const BriskColors pineNight = BriskColors(
+    canvas: Color(0xFF0B1411),
+    surface1: Color(0xFF121F1B),
+    surface2: Color(0xFF1A2B25),
+    surfaceHover: Color(0xFF22362F),
+    surfaceSelected: Color(0xFF172E2A),
+    elevated: Color(0xFF1E302A),
+    borderSubtle: Color(0xFF253D35),
+    borderStrong: Color(0xFF39594E),
+    borderSelected: Color(0xFF2D5950),
+    textPrimary: Color(0xFFEBF5F0),
+    textSecondary: Color(0xFF9DBAB0),
+    textMuted: Color(0xFF92B0A6),
+    brandPrimary: Color(0xFF2563EB),
+    brandPrimaryHover: Color(0xFF1D4ED8),
+    brandText: Color(0xFF6CB0FF),
+    brandSubtle: Color(0xFF162C2B),
+    brandOnPrimary: Color(0xFFFFFFFF),
+    glacierAccent: Color(0xFF56C9FA),
+    glacierSubtle: Color(0xFF112C33),
+    bubbleOutgoing: Color(0xFF1D4ED8),
+    bubbleOutgoingText: Color(0xFFF5F8FF),
+    bubbleOutgoingMeta: Color(0xFFD4E4FF),
+    bubbleOutgoingRead: Color(0xFF9CE6FE),
+    bubbleOutgoingQuoteBg: Color(0xFF163CA8),
+    bubbleOutgoingQuoteBorder: Color(0xFF3B6DE6),
+    bubbleIncoming: Color(0xFF1A2B25),
+    statusOnline: Color(0xFF34D399),
+    statusWarning: Color(0xFFF6BE58),
+    statusWarningSubtle: Color(0xFF292212),
+    statusWarningBorder: Color(0xFF53401C),
+    statusDanger: Color(0xFFDC2626),
+    statusDangerText: Color(0xFFFA8585),
+    statusDangerSubtle: Color(0xFF31191D),
+    statusDangerBorder: Color(0xFF612B33),
+    scrim: Color(0x99060C0A),
+  );
+
+  /// Dark Mode 4 — "Espresso" (`nightEspresso`): warm dark umber & warm cream ink.
+  static const BriskColors espresso = BriskColors(
+    canvas: Color(0xFF141110),
+    surface1: Color(0xFF1E1A18),
+    surface2: Color(0xFF282220),
+    surfaceHover: Color(0xFF332C29),
+    surfaceSelected: Color(0xFF252432),
+    elevated: Color(0xFF2D2724),
+    borderSubtle: Color(0xFF3A322E),
+    borderStrong: Color(0xFF544842),
+    borderSelected: Color(0xFF3E4A73),
+    textPrimary: Color(0xFFF5EFEA),
+    textSecondary: Color(0xFFBAAEA5),
+    textMuted: Color(0xFFAFA299),
+    brandPrimary: Color(0xFF2563EB),
+    brandPrimaryHover: Color(0xFF1D4ED8),
+    brandText: Color(0xFF78B6FF),
+    brandSubtle: Color(0xFF222233),
+    brandOnPrimary: Color(0xFFFFFFFF),
+    glacierAccent: Color(0xFF5BCEFA),
+    glacierSubtle: Color(0xFF1C2935),
+    bubbleOutgoing: Color(0xFF1D4ED8),
+    bubbleOutgoingText: Color(0xFFF5F8FF),
+    bubbleOutgoingMeta: Color(0xFFD4E4FF),
+    bubbleOutgoingRead: Color(0xFF9CE6FE),
+    bubbleOutgoingQuoteBg: Color(0xFF163CA8),
+    bubbleOutgoingQuoteBorder: Color(0xFF3B6DE6),
+    bubbleIncoming: Color(0xFF282220),
+    statusOnline: Color(0xFF34D399),
+    statusWarning: Color(0xFFF6C05E),
+    statusWarningSubtle: Color(0xFF2E2313),
+    statusWarningBorder: Color(0xFF5A441E),
+    statusDanger: Color(0xFFDC2626),
+    statusDangerText: Color(0xFFFA8A8A),
+    statusDangerSubtle: Color(0xFF361B1E),
+    statusDangerBorder: Color(0xFF692D34),
+    scrim: Color(0x990A0807),
+  );
+
   static BriskColors forBrightness(Brightness brightness) =>
       brightness == Brightness.dark ? dark : light;
+
+  /// Resolves the exact [BriskColors] for any [BriskThemePreset] × [BriskAccent]
+  /// combination with WCAG 2.1 AA+ contrast (`>= 4.5:1`) guaranteed across
+  /// primary/secondary/muted text, brand buttons/links, and outgoing bubbles.
+  static BriskColors forPreset(BriskThemePreset preset, BriskAccent accent) {
+    // Preserve exact canonical static instances for default Light & Dark cobalt.
+    if (preset == BriskThemePreset.dayCrisp && accent == BriskAccent.azure) {
+      return light;
+    }
+    if (preset == BriskThemePreset.nightBlue && accent == BriskAccent.azure) {
+      return dark;
+    }
+
+    final base = switch (preset) {
+      BriskThemePreset.dayCrisp => light,
+      BriskThemePreset.dayClassic => warmPaper,
+      BriskThemePreset.daySage => botanicalSage,
+      BriskThemePreset.dayLavender => mistIris,
+      BriskThemePreset.nightBlue => dark,
+      BriskThemePreset.tintedSlate => graphite,
+      BriskThemePreset.nightForest => pineNight,
+      BriskThemePreset.nightEspresso => espresso,
+    };
+
+    final isDark = preset.isDark;
+    final spec = _accentTokensFor(accent, isDark: isDark);
+
+    // Subtle tinted selection/container fills anchored to the preset's surface1
+    // so textMuted and brandText always keep >= 4.5:1 contrast on selected rows.
+    final tintedSelected = Color.lerp(
+      base.surface1,
+      spec.tintSeed,
+      isDark ? 0.16 : 0.10,
+    )!;
+    final tintedSubtle = Color.lerp(
+      base.surface1,
+      spec.tintSeed,
+      isDark ? 0.15 : 0.11,
+    )!;
+    final tintedBorder = Color.lerp(
+      base.borderSubtle,
+      spec.tintSeed,
+      isDark ? 0.42 : 0.36,
+    )!;
+
+    return base.copyWith(
+      surfaceSelected: tintedSelected,
+      borderSelected: tintedBorder,
+      brandPrimary: spec.primary,
+      brandPrimaryHover: spec.hover,
+      brandText: spec.text,
+      brandSubtle: tintedSubtle,
+      brandOnPrimary: const Color(0xFFFFFFFF),
+      bubbleOutgoing: spec.outgoing,
+      bubbleOutgoingText: isDark
+          ? const Color(0xFFF5F8FF)
+          : const Color(0xFFFFFFFF),
+      bubbleOutgoingMeta: spec.outgoingMeta,
+      bubbleOutgoingRead: spec.outgoingRead,
+      bubbleOutgoingQuoteBg: spec.quoteBg,
+      bubbleOutgoingQuoteBorder: spec.quoteBorder,
+    );
+  }
+
+  static _AccentTokenSpec _accentTokensFor(
+    BriskAccent accent, {
+    required bool isDark,
+  }) {
+    if (!isDark) {
+      return switch (accent) {
+        BriskAccent.azure => const _AccentTokenSpec(
+            primary: Color(0xFF1554DF),
+            hover: Color(0xFF1043B8),
+            text: Color(0xFF1554DF),
+            outgoing: Color(0xFF1554DF),
+            outgoingMeta: Color(0xFFDCEBFF),
+            outgoingRead: Color(0xFFA8EBFF),
+            quoteBg: Color(0xFF1042B5),
+            quoteBorder: Color(0xFF3B74EE),
+            tintSeed: Color(0xFF1554DF),
+          ),
+        BriskAccent.ocean => const _AccentTokenSpec(
+            primary: Color(0xFF0369A1),
+            hover: Color(0xFF075985),
+            text: Color(0xFF036396),
+            outgoing: Color(0xFF0369A1),
+            outgoingMeta: Color(0xFFE0F2FE),
+            outgoingRead: Color(0xFFCCF0FE),
+            quoteBg: Color(0xFF06527A),
+            quoteBorder: Color(0xFF38BDF8),
+            tintSeed: Color(0xFF0369A1),
+          ),
+        BriskAccent.emerald => const _AccentTokenSpec(
+            primary: Color(0xFF147044),
+            hover: Color(0xFF0F5A36),
+            text: Color(0xFF13683F),
+            outgoing: Color(0xFF147044),
+            outgoingMeta: Color(0xFFDCFCE7),
+            outgoingRead: Color(0xFFBBF7D0),
+            quoteBg: Color(0xFF0F5735),
+            quoteBorder: Color(0xFF34D399),
+            tintSeed: Color(0xFF147044),
+          ),
+        BriskAccent.amber => const _AccentTokenSpec(
+            primary: Color(0xFF9C4606),
+            hover: Color(0xFF7F3804),
+            text: Color(0xFF924006),
+            outgoing: Color(0xFF9C4606),
+            outgoingMeta: Color(0xFFFEF3C7),
+            outgoingRead: Color(0xFFFDE68A),
+            quoteBg: Color(0xFF7A3604),
+            quoteBorder: Color(0xFFF59E0B),
+            tintSeed: Color(0xFF9C4606),
+          ),
+        BriskAccent.coral => const _AccentTokenSpec(
+            primary: Color(0xFFC21C1C),
+            hover: Color(0xFFA01616),
+            text: Color(0xFFB31A1A),
+            outgoing: Color(0xFFBC1B1B),
+            outgoingMeta: Color(0xFFFEE2E2),
+            outgoingRead: Color(0xFFFFD4D4),
+            quoteBg: Color(0xFF951515),
+            quoteBorder: Color(0xFFF87171),
+            tintSeed: Color(0xFFC21C1C),
+          ),
+        BriskAccent.indigo => const _AccentTokenSpec(
+            primary: Color(0xFF4338CA),
+            hover: Color(0xFF3730A3),
+            text: Color(0xFF4338CA),
+            outgoing: Color(0xFF4338CA),
+            outgoingMeta: Color(0xFFE0E7FF),
+            outgoingRead: Color(0xFFC7D2FE),
+            quoteBg: Color(0xFF342B9E),
+            quoteBorder: Color(0xFF818CF8),
+            tintSeed: Color(0xFF4338CA),
+          ),
+      };
+    }
+
+    return switch (accent) {
+      BriskAccent.azure => const _AccentTokenSpec(
+          primary: Color(0xFF2563EB),
+          hover: Color(0xFF1D4ED8),
+          text: Color(0xFF72B4FF),
+          outgoing: Color(0xFF1D4ED8),
+          outgoingMeta: Color(0xFFD4E4FF),
+          outgoingRead: Color(0xFF9CE6FE),
+          quoteBg: Color(0xFF163CA8),
+          quoteBorder: Color(0xFF3B6DE6),
+          tintSeed: Color(0xFF2563EB),
+        ),
+      BriskAccent.ocean => const _AccentTokenSpec(
+          primary: Color(0xFF0277B5),
+          hover: Color(0xFF036296),
+          text: Color(0xFF62CCFA),
+          outgoing: Color(0xFF0369A1),
+          outgoingMeta: Color(0xFFE0F2FE),
+          outgoingRead: Color(0xFFCCF0FE),
+          quoteBg: Color(0xFF06517A),
+          quoteBorder: Color(0xFF38BDF8),
+          tintSeed: Color(0xFF0EA5E9),
+        ),
+      BriskAccent.emerald => const _AccentTokenSpec(
+          primary: Color(0xFF157649),
+          hover: Color(0xFF11603B),
+          text: Color(0xFF56E394),
+          outgoing: Color(0xFF146E44),
+          outgoingMeta: Color(0xFFDCFCE7),
+          outgoingRead: Color(0xFFBBF7D0),
+          quoteBg: Color(0xFF0F5634),
+          quoteBorder: Color(0xFF34D399),
+          tintSeed: Color(0xFF10B981),
+        ),
+      BriskAccent.amber => const _AccentTokenSpec(
+          primary: Color(0xFFA64C07),
+          hover: Color(0xFF8A3E05),
+          text: Color(0xFFFBC43A),
+          outgoing: Color(0xFF9A4506),
+          outgoingMeta: Color(0xFFFEF3C7),
+          outgoingRead: Color(0xFFFDE68A),
+          quoteBg: Color(0xFF7A3504),
+          quoteBorder: Color(0xFFF59E0B),
+          tintSeed: Color(0xFFD97706),
+        ),
+      BriskAccent.coral => const _AccentTokenSpec(
+          primary: Color(0xFFC81E1E),
+          hover: Color(0xFFA81818),
+          text: Color(0xFFFC8B8B),
+          outgoing: Color(0xFFB91C1C),
+          outgoingMeta: Color(0xFFFEE2E2),
+          outgoingRead: Color(0xFFFFD4D4),
+          quoteBg: Color(0xFF921515),
+          quoteBorder: Color(0xFFF87171),
+          tintSeed: Color(0xFFEF4444),
+        ),
+      BriskAccent.indigo => const _AccentTokenSpec(
+          primary: Color(0xFF4F46E5),
+          hover: Color(0xFF4338CA),
+          text: Color(0xFFA8B5FF),
+          outgoing: Color(0xFF4338CA),
+          outgoingMeta: Color(0xFFE0E7FF),
+          outgoingRead: Color(0xFFC7D2FE),
+          quoteBg: Color(0xFF342B9E),
+          quoteBorder: Color(0xFF818CF8),
+          tintSeed: Color(0xFF6366F1),
+        ),
+    };
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is BriskColors &&
+        other.canvas == canvas &&
+        other.surface1 == surface1 &&
+        other.surface2 == surface2 &&
+        other.surfaceHover == surfaceHover &&
+        other.surfaceSelected == surfaceSelected &&
+        other.elevated == elevated &&
+        other.borderSubtle == borderSubtle &&
+        other.borderStrong == borderStrong &&
+        other.borderSelected == borderSelected &&
+        other.textPrimary == textPrimary &&
+        other.textSecondary == textSecondary &&
+        other.textMuted == textMuted &&
+        other.brandPrimary == brandPrimary &&
+        other.brandPrimaryHover == brandPrimaryHover &&
+        other.brandText == brandText &&
+        other.brandSubtle == brandSubtle &&
+        other.brandOnPrimary == brandOnPrimary &&
+        other.glacierAccent == glacierAccent &&
+        other.glacierSubtle == glacierSubtle &&
+        other.bubbleOutgoing == bubbleOutgoing &&
+        other.bubbleOutgoingText == bubbleOutgoingText &&
+        other.bubbleOutgoingMeta == bubbleOutgoingMeta &&
+        other.bubbleOutgoingRead == bubbleOutgoingRead &&
+        other.bubbleOutgoingQuoteBg == bubbleOutgoingQuoteBg &&
+        other.bubbleOutgoingQuoteBorder == bubbleOutgoingQuoteBorder &&
+        other.bubbleIncoming == bubbleIncoming &&
+        other.statusOnline == statusOnline &&
+        other.statusWarning == statusWarning &&
+        other.statusWarningSubtle == statusWarningSubtle &&
+        other.statusWarningBorder == statusWarningBorder &&
+        other.statusDanger == statusDanger &&
+        other.statusDangerText == statusDangerText &&
+        other.statusDangerSubtle == statusDangerSubtle &&
+        other.statusDangerBorder == statusDangerBorder &&
+        other.scrim == scrim;
+  }
+
+  @override
+  int get hashCode => Object.hashAll(<Object>[
+        canvas,
+        surface1,
+        surface2,
+        surfaceHover,
+        surfaceSelected,
+        elevated,
+        borderSubtle,
+        borderStrong,
+        borderSelected,
+        textPrimary,
+        textSecondary,
+        textMuted,
+        brandPrimary,
+        brandPrimaryHover,
+        brandText,
+        brandSubtle,
+        brandOnPrimary,
+        glacierAccent,
+        glacierSubtle,
+        bubbleOutgoing,
+        bubbleOutgoingText,
+        bubbleOutgoingMeta,
+        bubbleOutgoingRead,
+        bubbleOutgoingQuoteBg,
+        bubbleOutgoingQuoteBorder,
+        bubbleIncoming,
+        statusOnline,
+        statusWarning,
+        statusWarningSubtle,
+        statusWarningBorder,
+        statusDanger,
+        statusDangerText,
+        statusDangerSubtle,
+        statusDangerBorder,
+        scrim,
+      ]);
 
   @override
   BriskColors copyWith({
@@ -373,6 +898,31 @@ class BriskColors extends ThemeExtension<BriskColors> {
       scrim: Color.lerp(scrim, other.scrim, t)!,
     );
   }
+}
+
+@immutable
+class _AccentTokenSpec {
+  const _AccentTokenSpec({
+    required this.primary,
+    required this.hover,
+    required this.text,
+    required this.outgoing,
+    required this.outgoingMeta,
+    required this.outgoingRead,
+    required this.quoteBg,
+    required this.quoteBorder,
+    required this.tintSeed,
+  });
+
+  final Color primary;
+  final Color hover;
+  final Color text;
+  final Color outgoing;
+  final Color outgoingMeta;
+  final Color outgoingRead;
+  final Color quoteBg;
+  final Color quoteBorder;
+  final Color tintSeed;
 }
 
 /// Convenience accessor for [BriskColors] from any [BuildContext].

@@ -7,15 +7,21 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/server_url_utils.dart';
 import '../state/app_controller.dart';
 import 'design/design_system.dart';
 import 'onboarding_flow.dart';
+import 'widgets/motion.dart';
 
-/// Login & Account Creation screen (`DESIGN.md` Phase 2C).
+/// Login, Account Creation, and dedicated Add Account screen (`DESIGN.md` Phase 2C).
 ///
-/// Solid surfaces, zero blur/glow, neutral placeholder hints (no personal
-/// domains), macOS traffic-light safe area, and full EN/FA RTL support.
-/// QR sign-in (MSC4108) is intentionally deferred until Tuwunel migration.
+/// Rules enforced here:
+/// - Onboarding is NEVER shown once any account exists or when adding an account.
+/// - Dedicated Add Account screen shows ONE prominent `"Back to <current account>"`
+///   button at the top and NEVER renders `"Overview"`.
+/// - Bare server domains (e.g. `matrix.example.org`) get `https://` automatically.
+/// - Honest "Forgot password?" helper explains homeserver-managed recovery.
+/// - Zero blur/glow, macOS traffic-light safe area, full EN/FA RTL & reduce-motion.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
@@ -25,10 +31,8 @@ class LoginScreen extends StatefulWidget {
 
   final AppController controller;
 
-  /// Explicitly control whether the multi-stage onboarding carousel is shown
-  /// first. When `null`, real launches show onboarding until
-  /// [kOnboardingSeenPrefKey] is saved, while headless `flutter test` runs jump
-  /// directly to the Sign in / Create account form.
+  /// Explicitly control whether the multi-stage onboarding guide is shown
+  /// first on a clean install (ignored if any account already exists).
   final bool? initialShowOnboarding;
 
   @override
@@ -53,19 +57,51 @@ class _LoginScreenState extends State<LoginScreen> {
   bool get _isFlutterTest =>
       !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
 
+  bool get _hasAnyAccount =>
+      widget.controller.isAddingAccount ||
+      widget.controller.accounts.isNotEmpty ||
+      widget.controller.session != null;
+
+  bool get _isAddAccountMode =>
+      widget.controller.isAddingAccount && widget.controller.session != null;
+
   bool _isMacOS(BuildContext context) =>
       Theme.of(context).platform == TargetPlatform.macOS ||
       (!kIsWeb && Platform.isMacOS);
 
+  String _initialHomeserverText() {
+    if (_isAddAccountMode) {
+      final activeUrl = widget.controller.session?.homeserverUrl ?? '';
+      final host = ServerUrlUtils.displayHost(activeUrl);
+      if (host.isNotEmpty) return host;
+    }
+    return widget.controller.defaultHomeserverUrl;
+  }
+
+  String _currentAccountLabel() {
+    final displayName = widget.controller.myProfile?.displayName?.trim();
+    if (displayName != null && displayName.isNotEmpty) {
+      return displayName;
+    }
+    return widget.controller.session?.userId ?? '';
+  }
+
   @override
   void initState() {
     super.initState();
-    _serverCtrl =
-        TextEditingController(text: widget.controller.defaultHomeserverUrl);
+    _serverCtrl = TextEditingController(text: _initialHomeserverText());
     _resolveInitialOnboarding();
   }
 
   void _resolveInitialOnboarding() {
+    // Hard invariant: NEVER show onboarding once any account exists or while
+    // adding another account, regardless of SharedPreferences or explicit flags.
+    if (_hasAnyAccount) {
+      _showOnboarding = false;
+      _prefsResolved = true;
+      return;
+    }
+
     final explicit = widget.initialShowOnboarding;
     if (explicit != null) {
       _showOnboarding = explicit;
@@ -73,9 +109,7 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    if (_isFlutterTest ||
-        (widget.controller.isAddingAccount &&
-            widget.controller.session != null)) {
+    if (_isFlutterTest) {
       _showOnboarding = false;
       _prefsResolved = true;
       return;
@@ -95,7 +129,7 @@ class _LoginScreenState extends State<LoginScreen> {
     }
     if (!mounted) return;
     setState(() {
-      _showOnboarding = !seen;
+      _showOnboarding = !_hasAnyAccount && !seen;
       _prefsResolved = true;
     });
   }
@@ -115,6 +149,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _reopenOnboarding() {
+    if (_hasAnyAccount) return;
     FocusScope.of(context).unfocus();
     setState(() => _showOnboarding = true);
   }
@@ -138,6 +173,59 @@ class _LoginScreenState extends State<LoginScreen> {
     });
   }
 
+  void _showForgotPasswordDialog(BuildContext context) {
+    final s = widget.controller.strings;
+    final colors = context.briskColors;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: s.direction,
+        child: AlertDialog(
+          backgroundColor: colors.elevated,
+          title: Text(
+            s.isRtl ? 'بازیابی رمز عبور' : 'Resetting your password',
+            style: BriskType.pageTitle(
+              isPersian: s.isRtl,
+              color: colors.textPrimary,
+            ),
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Text(
+              s.isRtl
+                  ? 'رمز عبور شما توسط مدیر سرور ماتریکس (یا پنل حساب ارائه‌دهنده شما) مدیریت می‌شود. بریسک رمز عبور را ذخیره نمی‌کند و امکان ارسال ایمیل بازیابی مستقیم ندارد.\n\nبرای بازیابی دسترسی با مدیر سرور خود تماس بگیرید. پس از تغییر رمز، برای خواندن پیام‌های رمزگذاری‌شده قبلی به کلید بازیابی خود نیاز خواهید داشت.'
+                  : 'Password recovery is managed by your Matrix homeserver administrator or your provider’s account portal. Brisk does not store your password and cannot email a reset link directly.\n\nContact your homeserver administrator to reset your password. Keep your recovery key safe so you can restore encrypted message history afterward.',
+              style: BriskType.bodyCompact(
+                isPersian: s.isRtl,
+                color: colors.textSecondary,
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.brandPrimary,
+                foregroundColor: colors.brandOnPrimary,
+                elevation: 0,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BriskRadius.md,
+                ),
+              ),
+              child: Text(
+                s.isRtl ? 'متوجه شدم' : 'Got it',
+                style: BriskType.labelStrong(
+                  isPersian: s.isRtl,
+                  color: colors.brandOnPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _submit() {
     final server = _serverCtrl.text.trim();
     final user = _userCtrl.text.trim();
@@ -146,7 +234,7 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(
         () => _localError = widget.controller.strings.isRtl
             ? 'نشانی سرور را وارد کنید'
-            : 'Enter a homeserver URL',
+            : 'Enter a homeserver address',
       );
       return;
     }
@@ -184,19 +272,23 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final colors = context.briskColors;
+    final motionEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: c.animationsEnabled,
+    );
 
-    if (c.authPhase != AuthPhase.checking && !_prefsResolved) {
+    if (c.authPhase != AuthPhase.checking && !_prefsResolved && !_hasAnyAccount) {
       return Scaffold(backgroundColor: colors.canvas);
     }
 
-    final shouldShowGuide = c.authPhase != AuthPhase.checking && _showOnboarding;
-    final switchDuration = c.animationsEnabled
-        ? const Duration(milliseconds: 220)
-        : Duration.zero;
+    final shouldShowGuide =
+        c.authPhase != AuthPhase.checking && !_hasAnyAccount && _showOnboarding;
+    final switchDuration =
+        motionEnabled ? const Duration(milliseconds: 220) : Duration.zero;
 
     return AnimatedSwitcher(
       duration: switchDuration,
-      switchInCurve: Curves.easeOutCubic,
+      switchInCurve: BriskCurves.emphasized,
       switchOutCurve: Curves.easeInCubic,
       child: shouldShowGuide
           ? OnboardingFlow(
@@ -204,22 +296,24 @@ class _LoginScreenState extends State<LoginScreen> {
               controller: c,
               onComplete: _completeOnboarding,
             )
-          : _buildAuthForm(context),
+          : _buildAuthForm(context, motionEnabled: motionEnabled),
     );
   }
 
-  Widget _buildAuthForm(BuildContext context) {
+  Widget _buildAuthForm(BuildContext context, {required bool motionEnabled}) {
     final ctrl = widget.controller;
     final s = ctrl.strings;
     final colors = context.briskColors;
     final isDark = colors.isDark;
     final isMacOS = _isMacOS(context);
+    final isAddAccount = _isAddAccountMode;
+    final hasAnyAccount = _hasAnyAccount;
     final busy = ctrl.authPhase == AuthPhase.loggingIn ||
         ctrl.authPhase == AuthPhase.checking;
     final shownError = _localError ?? ctrl.authError;
-    final animDuration = ctrl.animationsEnabled
-        ? const Duration(milliseconds: 180)
-        : Duration.zero;
+    final animDuration =
+        motionEnabled ? const Duration(milliseconds: 180) : Duration.zero;
+    final currentAccountLabel = _currentAccountLabel();
 
     final inputTheme = InputDecorationTheme(
       filled: true,
@@ -231,6 +325,11 @@ class _LoginScreenState extends State<LoginScreen> {
       hintStyle: BriskType.bodyCompact(
         isPersian: s.isRtl,
         color: colors.textMuted,
+      ),
+      helperStyle: BriskType.micro(
+        isPersian: s.isRtl,
+        color: colors.textMuted,
+        tabular: false,
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       border: OutlineInputBorder(
@@ -252,7 +351,7 @@ class _LoginScreenState extends State<LoginScreen> {
     );
 
     return Directionality(
-      key: const ValueKey('auth-form'),
+      key: ValueKey(isAddAccount ? 'add-account-form' : 'auth-form'),
       textDirection: s.direction,
       child: Scaffold(
         backgroundColor: colors.canvas,
@@ -291,7 +390,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: EdgeInsets.all(outerPad),
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 428),
+                          constraints: const BoxConstraints(maxWidth: 436),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -301,17 +400,41 @@ class _LoginScreenState extends State<LoginScreen> {
                                   padding: const EdgeInsets.only(bottom: 12),
                                   child: Row(
                                     children: [
-                                      BriskButton(
-                                        label: s.isRtl ? 'مرور' : 'Overview',
-                                        leadingIcon: s.isRtl
-                                            ? LucideIcons.arrowRight
-                                            : LucideIcons.arrowLeft,
-                                        variant: BriskButtonVariant.ghost,
-                                        compact: true,
-                                        isPersian: s.isRtl,
-                                        onPressed:
-                                            busy ? null : _reopenOnboarding,
-                                      ),
+                                      if (isAddAccount)
+                                        Flexible(
+                                          child: BriskButton(
+                                            key: const ValueKey(
+                                              'add-account-back-btn',
+                                            ),
+                                            label: s.isRtl
+                                                ? 'بازگشت به $currentAccountLabel'
+                                                : 'Back to $currentAccountLabel',
+                                            leadingIcon: s.isRtl
+                                                ? LucideIcons.arrowRight
+                                                : LucideIcons.arrowLeft,
+                                            variant: BriskButtonVariant.secondary,
+                                            compact: true,
+                                            isPersian: s.isRtl,
+                                            onPressed: busy
+                                                ? null
+                                                : ctrl.cancelAddAccount,
+                                          ),
+                                        )
+                                      else if (!hasAnyAccount)
+                                        BriskButton(
+                                          key: const ValueKey(
+                                            'login-overview-btn',
+                                          ),
+                                          label: s.isRtl ? 'مرور' : 'Overview',
+                                          leadingIcon: s.isRtl
+                                              ? LucideIcons.arrowRight
+                                              : LucideIcons.arrowLeft,
+                                          variant: BriskButtonVariant.ghost,
+                                          compact: true,
+                                          isPersian: s.isRtl,
+                                          onPressed:
+                                              busy ? null : _reopenOnboarding,
+                                        ),
                                       const Spacer(),
                                       BriskUtilityControls(
                                         controller: ctrl,
@@ -340,33 +463,14 @@ class _LoginScreenState extends State<LoginScreen> {
                                         controller: ctrl,
                                         isDark: isDark,
                                         compact: narrow,
+                                        isAddAccount: isAddAccount,
                                         showControls:
                                             ctrl.authPhase == AuthPhase.checking,
                                       ),
-                                      if (ctrl.isAddingAccount &&
-                                          ctrl.session != null) ...[
-                                        const SizedBox(height: 12),
-                                        Align(
-                                          alignment:
-                                              AlignmentDirectional.centerStart,
-                                          child: BriskButton(
-                                            label: s.isRtl
-                                                ? 'بازگشت به ${ctrl.session!.userId}'
-                                                : 'Back to ${ctrl.session!.userId}',
-                                            leadingIcon: s.isRtl
-                                                ? LucideIcons.arrowRight
-                                                : LucideIcons.arrowLeft,
-                                            variant: BriskButtonVariant.ghost,
-                                            compact: true,
-                                            isPersian: s.isRtl,
-                                            onPressed: ctrl.cancelAddAccount,
-                                          ),
-                                        ),
-                                      ],
                                       SizedBox(height: narrow ? 20 : 24),
                                       AnimatedSize(
                                         duration: animDuration,
-                                        curve: Curves.easeOutCubic,
+                                        curve: BriskCurves.emphasized,
                                         alignment: Alignment.topCenter,
                                         child: ctrl.authPhase ==
                                                 AuthPhase.checking
@@ -423,8 +527,13 @@ class _LoginScreenState extends State<LoginScreen> {
                                                   ),
                                                   const SizedBox(height: 18),
                                                   TextField(
+                                                    key: const ValueKey(
+                                                      'login-server-field',
+                                                    ),
                                                     controller: _serverCtrl,
                                                     enabled: !busy,
+                                                    textInputAction:
+                                                        TextInputAction.next,
                                                     style: BriskType.body(
                                                       color: colors.textPrimary,
                                                     ),
@@ -433,6 +542,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                                           s.homeserverLabel,
                                                       hintText:
                                                           'https://matrix.example.org',
+                                                      helperText: s.isRtl
+                                                          ? 'پیشوند https:// به صورت خودکار اضافه می‌شود'
+                                                          : 'https:// is added automatically',
                                                       prefixIcon: Icon(
                                                         LucideIcons.server,
                                                         size: 17,
@@ -442,6 +554,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                                   ),
                                                   const SizedBox(height: 12),
                                                   TextField(
+                                                    key: const ValueKey(
+                                                      'login-username-field',
+                                                    ),
                                                     controller: _userCtrl,
                                                     enabled: !busy,
                                                     autofocus: true,
@@ -465,6 +580,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                                   ),
                                                   const SizedBox(height: 12),
                                                   TextField(
+                                                    key: const ValueKey(
+                                                      'login-password-field',
+                                                    ),
                                                     controller: _passCtrl,
                                                     enabled: !busy,
                                                     obscureText: _obscure,
@@ -503,10 +621,54 @@ class _LoginScreenState extends State<LoginScreen> {
                                                       ),
                                                     ),
                                                   ),
+                                                  if (!_isRegister)
+                                                    Align(
+                                                      alignment:
+                                                          AlignmentDirectional
+                                                              .centerEnd,
+                                                      child: TextButton(
+                                                        key: const ValueKey(
+                                                          'login-forgot-password-btn',
+                                                        ),
+                                                        onPressed: busy
+                                                            ? null
+                                                            : () =>
+                                                                _showForgotPasswordDialog(
+                                                                  context,
+                                                                ),
+                                                        style: TextButton
+                                                            .styleFrom(
+                                                          foregroundColor:
+                                                              colors.brandText,
+                                                          minimumSize:
+                                                              const Size(0, 32),
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 4,
+                                                          ),
+                                                          tapTargetSize:
+                                                              MaterialTapTargetSize
+                                                                  .shrinkWrap,
+                                                        ),
+                                                        child: Text(
+                                                          s.isRtl
+                                                              ? 'رمز عبور را فراموش کردید؟'
+                                                              : 'Forgot password?',
+                                                          style:
+                                                              BriskType.caption(
+                                                            isPersian: s.isRtl,
+                                                            color:
+                                                                colors.brandText,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
                                                   AnimatedSwitcher(
                                                     duration: animDuration,
                                                     switchInCurve:
-                                                        Curves.easeOutCubic,
+                                                        BriskCurves.emphasized,
                                                     switchOutCurve:
                                                         Curves.easeInCubic,
                                                     transitionBuilder:
@@ -599,7 +761,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                                   ),
                                                   AnimatedSize(
                                                     duration: animDuration,
-                                                    curve: Curves.easeOutCubic,
+                                                    curve:
+                                                        BriskCurves.emphasized,
                                                     child: shownError == null
                                                         ? const SizedBox
                                                             .shrink()
@@ -668,7 +831,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                                             ),
                                                           ),
                                                   ),
-                                                  const SizedBox(height: 20),
+                                                  const SizedBox(height: 16),
                                                   FilledButton(
                                                     onPressed:
                                                         busy ? null : _submit,
@@ -689,7 +852,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                                       ),
                                                       elevation: 0,
                                                       shape:
-                                                          RoundedRectangleBorder(
+                                                          const RoundedRectangleBorder(
                                                         borderRadius:
                                                             BriskRadius.md,
                                                       ),
@@ -769,18 +932,28 @@ class _AuthHeader extends StatelessWidget {
     required this.controller,
     required this.isDark,
     required this.compact,
+    required this.isAddAccount,
     required this.showControls,
   });
 
   final AppController controller;
   final bool isDark;
   final bool compact;
+  final bool isAddAccount;
   final bool showControls;
 
   @override
   Widget build(BuildContext context) {
     final s = controller.strings;
     final colors = context.briskColors;
+    final title = isAddAccount
+        ? (s.isRtl ? 'افزودن حساب دیگر' : 'Add another account')
+        : s.appName;
+    final subtitle = isAddAccount
+        ? (s.isRtl
+            ? 'حساب فعلی شما فعال باقی می‌ماند'
+            : 'Your current account stays signed in')
+        : s.tagline;
 
     return Row(
       children: [
@@ -791,14 +964,20 @@ class _AuthHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                s.appName,
-                style: BriskType.displayTitle(
-                  isPersian: s.isRtl,
-                  color: colors.textPrimary,
-                ),
+                title,
+                style: (isAddAccount
+                    ? BriskType.pageTitle(
+                        isPersian: s.isRtl,
+                        color: colors.textPrimary,
+                        weight: FontWeight.w700,
+                      )
+                    : BriskType.displayTitle(
+                        isPersian: s.isRtl,
+                        color: colors.textPrimary,
+                      )),
               ),
               Text(
-                s.tagline,
+                subtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: BriskType.caption(
@@ -857,7 +1036,7 @@ class _SegmentedModeControl extends StatelessWidget {
         children: [
           AnimatedAlign(
             duration: duration,
-            curve: Curves.easeOutCubic,
+            curve: BriskCurves.emphasized,
             alignment: isRegister
                 ? AlignmentDirectional.centerEnd
                 : AlignmentDirectional.centerStart,
@@ -941,7 +1120,8 @@ class _SegmentLabel extends StatelessWidget {
   }
 }
 
-/// Official Brisk emblem wrapper. Preserves original logo colors and shape.
+/// Official Brisk emblem wrapper using daylight (white) in light mode and
+/// improved high-contrast midnight (dark blue) in dark mode.
 class BriskLogoMark extends StatelessWidget {
   const BriskLogoMark({super.key, this.size = 36});
 

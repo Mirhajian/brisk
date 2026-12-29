@@ -49,6 +49,8 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   bool _showTimeline = false;
   bool _showPeerProfile = false;
   String? _lastProfileRoomId;
+  String? _lastObservedUserId;
+  String? _lastObservedRoomId;
 
   static const BoxShadow _kLtrRouteShadow = BoxShadow(
     color: Color(0x30000000),
@@ -82,6 +84,9 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     _baseShiftListenable = _timelineAnim;
     _timelineShiftListenable = Listenable.merge([_timelineAnim, _profileAnim]);
     _timelineAnim.addStatusListener(_onRouteAnimStatus);
+    _lastObservedUserId = widget.controller.session?.userId;
+    _lastObservedRoomId = widget.controller.selectedRoomId;
+    widget.controller.setTimelineVisible(_showTimeline);
     widget.controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -111,8 +116,31 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   void _onControllerChanged() {
     final c = widget.controller;
     var routeChanged = false;
+    final currentUserId = c.session?.userId;
+    final currentRoomId = c.selectedRoomId;
 
-    if (_showPeerProfile && c.selectedRoomId != _lastProfileRoomId) {
+    if (currentUserId != _lastObservedUserId) {
+      _lastObservedUserId = currentUserId;
+      _lastObservedRoomId = currentRoomId;
+      if (_showPeerProfile) {
+        _showPeerProfile = false;
+        _lastProfileRoomId = null;
+        _syncAnim(_profileAnim, false);
+        routeChanged = true;
+      }
+      if (_showTimeline) {
+        _showTimeline = false;
+        _syncAnim(_timelineAnim, false);
+        routeChanged = true;
+      }
+      c.setTimelineVisible(false);
+      if (routeChanged && mounted) {
+        setState(() {});
+      }
+      return;
+    }
+
+    if (_showPeerProfile && currentRoomId != _lastProfileRoomId) {
       _showPeerProfile = false;
       _lastProfileRoomId = null;
       _syncAnim(_profileAnim, false);
@@ -122,14 +150,45 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     final hasSelectedRoom = c.selectedRoom != null;
     if (_showTimeline && !hasSelectedRoom) {
       _showTimeline = false;
+      c.setTimelineVisible(false);
       _syncAnim(_timelineAnim, false);
       routeChanged = true;
     }
-    if (c.sidebarSection == AppSidebarSection.chats &&
-        _activeTab != MobileTab.chats) {
+
+    final externalSectionSwitchToChats =
+        c.sidebarSection == AppSidebarSection.chats &&
+        _activeTab != MobileTab.chats;
+    final externalRoomSwitch =
+        c.sidebarSection == AppSidebarSection.chats &&
+        hasSelectedRoom &&
+        !_showTimeline &&
+        !c.isSwitchingAccount &&
+        _lastObservedRoomId != null &&
+        currentRoomId != _lastObservedRoomId &&
+        c.allRooms.any((r) => r.id == _lastObservedRoomId);
+
+    if (externalSectionSwitchToChats) {
       _activeTab = MobileTab.chats;
       routeChanged = true;
     }
+
+    if ((externalSectionSwitchToChats || externalRoomSwitch) &&
+        c.sidebarSection == AppSidebarSection.chats &&
+        hasSelectedRoom &&
+        currentRoomId != null) {
+      _showPeerProfile = false;
+      _lastProfileRoomId = null;
+      _showTimeline = true;
+      c.setTimelineScrolledUp(currentRoomId, false);
+      c.setTimelineVisible(true);
+      c.markSelectedRoomReadIfVisible();
+      _syncAnim(_profileAnim, false);
+      _syncAnim(_timelineAnim, true);
+      routeChanged = true;
+    }
+
+    _lastObservedRoomId = currentRoomId;
+
     if (routeChanged && mounted) {
       setState(() {});
     }
@@ -174,6 +233,7 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
 
   void _openPrivacySettings() {
     FocusScope.of(context).unfocus();
+    widget.controller.setTimelineVisible(false);
     setState(() {
       _showPeerProfile = false;
       _showTimeline = false;
@@ -203,18 +263,24 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   void _openRoomById(String roomId) {
     final c = widget.controller;
     FocusScope.of(context).unfocus();
-    unawaited(c.selectRoom(roomId));
     setState(() {
       _activeTab = MobileTab.chats;
       _showPeerProfile = false;
       _showTimeline = true;
+      _lastObservedRoomId = roomId;
     });
+    c.setSidebarSection(AppSidebarSection.chats);
+    c.setTimelineScrolledUp(roomId, false);
+    unawaited(c.selectRoom(roomId));
+    c.setTimelineVisible(true);
+    c.markSelectedRoomReadIfVisible();
     _syncAnim(_profileAnim, false);
     _syncAnim(_timelineAnim, true);
   }
 
   void _closeTimeline() {
     FocusScope.of(context).unfocus();
+    widget.controller.setTimelineVisible(false);
     setState(() {
       _showPeerProfile = false;
       _showTimeline = false;
@@ -224,14 +290,23 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   }
 
   Future<void> _openSavedMessages() async {
+    final c = widget.controller;
     FocusScope.of(context).unfocus();
-    final opened = await widget.controller.openSavedMessages();
+    c.setSidebarSection(AppSidebarSection.chats);
+    final opened = await c.openSavedMessages();
     if (!opened || !mounted) return;
+    final roomId = c.selectedRoomId;
     setState(() {
       _activeTab = MobileTab.chats;
       _showPeerProfile = false;
       _showTimeline = true;
+      _lastObservedRoomId = roomId;
     });
+    if (roomId != null) {
+      c.setTimelineScrolledUp(roomId, false);
+    }
+    c.setTimelineVisible(true);
+    c.markSelectedRoomReadIfVisible();
     _syncAnim(_profileAnim, false);
     _syncAnim(_timelineAnim, true);
   }
@@ -262,9 +337,12 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     switch (tab) {
       case MobileTab.chats:
         widget.controller.setSidebarSection(AppSidebarSection.chats);
+        widget.controller.setTimelineVisible(_showTimeline);
       case MobileTab.calls:
+        widget.controller.setTimelineVisible(false);
         widget.controller.setSidebarSection(AppSidebarSection.calls);
       case MobileTab.settings:
+        widget.controller.setTimelineVisible(false);
         widget.controller.setSidebarSection(AppSidebarSection.settings);
     }
   }
@@ -326,14 +404,20 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
           ? null
           : () async {
               final dmId = await c.matrixService.createDm(userId);
-              c.setSidebarSection(AppSidebarSection.chats);
-              await c.selectRoom(dmId);
               if (mounted) {
                 setState(() {
                   _activeTab = MobileTab.chats;
                   _showPeerProfile = false;
                   _showTimeline = true;
+                  _lastObservedRoomId = dmId;
                 });
+              }
+              c.setSidebarSection(AppSidebarSection.chats);
+              c.setTimelineScrolledUp(dmId, false);
+              await c.selectRoom(dmId);
+              c.setTimelineVisible(true);
+              c.markSelectedRoomReadIfVisible();
+              if (mounted) {
                 _syncAnim(_profileAnim, false);
                 _syncAnim(_timelineAnim, true);
               }

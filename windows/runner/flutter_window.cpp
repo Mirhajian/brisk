@@ -1,13 +1,18 @@
 #include "flutter_window.h"
 
+#include <dwmapi.h>
+#include <flutter_windows.h>
+#include <knownfolders.h>
 #include <mmsystem.h>
 #include <objbase.h>
 #include <shlobj.h>
-#include <knownfolders.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cwchar>
 #include <optional>
 #include <string>
@@ -25,6 +30,247 @@ constexpr const char kMiniPanelChannelName[] = "io.github.mirhajian.brisk/mini_p
 constexpr UINT kTrayIconId = 1;
 constexpr const wchar_t kScreenCaptureSettingsUri[] =
     L"ms-settings:privacy-graphicscaptureprogrammatic";
+constexpr const wchar_t kMiniWindowClassName[] = L"BRISK_FLOATING_MINI_CALL_HUD";
+
+// DWM attributes using numeric constants to avoid Windows 10/11 SDK collisions.
+constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+constexpr DWORD kDwmwaWindowCornerPreference = 33;
+constexpr DWORD kDwmwcpRound = 2;
+
+// Logical dimensions (96 DPI) for the floating call HUD.
+constexpr int kMiniLogicalWidth = 280;
+constexpr int kMiniLogicalHeight = 148;
+constexpr int kMiniEdgeMargin = 16;
+constexpr int kMiniSnapThreshold = 48;
+
+int ScalePx(int dip, double scale) noexcept {
+  return static_cast<int>(std::lround(static_cast<double>(dip) * scale));
+}
+
+bool PointInRect(const RECT& r, int x, int y) noexcept {
+  return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+}
+
+void ApplyMiniDwmChrome(HWND hwnd) noexcept {
+  if (hwnd == nullptr) {
+    return;
+  }
+  BOOL dark = TRUE;
+  ::DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &dark,
+                          static_cast<DWORD>(sizeof(dark)));
+  DWORD corner_pref = kDwmwcpRound;
+  ::DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &corner_pref,
+                          static_cast<DWORD>(sizeof(corner_pref)));
+}
+
+void FillRoundRect(HDC hdc, const RECT& rect, int radius, COLORREF fill,
+                   COLORREF border, int border_width) noexcept {
+  HBRUSH brush = ::CreateSolidBrush(fill);
+  HPEN pen = border_width > 0
+                 ? ::CreatePen(PS_SOLID, border_width, border)
+                 : static_cast<HPEN>(::GetStockObject(NULL_PEN));
+  HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+  ::RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, radius * 2,
+              radius * 2);
+  ::SelectObject(hdc, old_pen);
+  ::SelectObject(hdc, old_brush);
+  if (border_width > 0) {
+    ::DeleteObject(pen);
+  }
+  ::DeleteObject(brush);
+}
+
+void FillCircle(HDC hdc, const RECT& rect, COLORREF fill, COLORREF border,
+                int border_width) noexcept {
+  HBRUSH brush = ::CreateSolidBrush(fill);
+  HPEN pen = border_width > 0
+                 ? ::CreatePen(PS_SOLID, border_width, border)
+                 : static_cast<HPEN>(::GetStockObject(NULL_PEN));
+  HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+  ::Ellipse(hdc, rect.left, rect.top, rect.right, rect.bottom);
+  ::SelectObject(hdc, old_pen);
+  ::SelectObject(hdc, old_brush);
+  if (border_width > 0) {
+    ::DeleteObject(pen);
+  }
+  ::DeleteObject(brush);
+}
+
+void DrawSlash(HDC hdc, const RECT& rect, int stroke, COLORREF color) noexcept {
+  const int inset_x = (rect.right - rect.left) / 4;
+  const int inset_y = (rect.bottom - rect.top) / 4;
+  HPEN pen = ::CreatePen(PS_SOLID, stroke, color);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+  ::MoveToEx(hdc, rect.left + inset_x, rect.top + inset_y, nullptr);
+  ::LineTo(hdc, rect.right - inset_x, rect.bottom - inset_y);
+  ::SelectObject(hdc, old_pen);
+  ::DeleteObject(pen);
+}
+
+void DrawMicGlyph(HDC hdc, const RECT& r, double scale, bool muted) noexcept {
+  const int cx = (r.left + r.right) / 2;
+  const int cy = (r.top + r.bottom) / 2;
+  const int stroke = (std::max)(1, ScalePx(2, scale));
+  const int cap_w = ScalePx(6, scale);
+  const int cap_h = ScalePx(9, scale);
+  const COLORREF fg = RGB(248, 250, 252);
+
+  HPEN pen = ::CreatePen(PS_SOLID, stroke, fg);
+  HBRUSH brush = ::CreateSolidBrush(fg);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+  HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+
+  // Capsule head
+  ::RoundRect(hdc, cx - cap_w / 2, cy - cap_h + ScalePx(2, scale),
+              cx + cap_w / 2, cy + ScalePx(2, scale), cap_w, cap_w);
+
+  // Cradle arc + stand
+  ::SelectObject(hdc, ::GetStockObject(NULL_BRUSH));
+  const int arc_r = ScalePx(5, scale);
+  ::Arc(hdc, cx - arc_r, cy - arc_r + ScalePx(1, scale), cx + arc_r,
+        cy + arc_r + ScalePx(1, scale), cx - arc_r, cy + ScalePx(1, scale),
+        cx + arc_r, cy + ScalePx(1, scale));
+  ::MoveToEx(hdc, cx, cy + arc_r + ScalePx(1, scale), nullptr);
+  ::LineTo(hdc, cx, cy + arc_r + ScalePx(4, scale));
+  ::MoveToEx(hdc, cx - ScalePx(3, scale), cy + arc_r + ScalePx(4, scale),
+             nullptr);
+  ::LineTo(hdc, cx + ScalePx(4, scale), cy + arc_r + ScalePx(4, scale));
+
+  ::SelectObject(hdc, old_brush);
+  ::SelectObject(hdc, old_pen);
+  ::DeleteObject(brush);
+  ::DeleteObject(pen);
+
+  if (muted) {
+    DrawSlash(hdc, r, stroke, fg);
+  }
+}
+
+void DrawCameraGlyph(HDC hdc, const RECT& r, double scale,
+                     bool camera_on) noexcept {
+  const int cx = (r.left + r.right) / 2;
+  const int cy = (r.top + r.bottom) / 2;
+  const int stroke = (std::max)(1, ScalePx(2, scale));
+  const COLORREF fg = RGB(248, 250, 252);
+
+  HPEN pen = ::CreatePen(PS_SOLID, stroke, fg);
+  HBRUSH brush = ::CreateSolidBrush(fg);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+  HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+
+  // Camera body
+  const int body_l = cx - ScalePx(7, scale);
+  const int body_t = cy - ScalePx(5, scale);
+  const int body_r = cx + ScalePx(2, scale);
+  const int body_b = cy + ScalePx(5, scale);
+  ::RoundRect(hdc, body_l, body_t, body_r, body_b, ScalePx(3, scale),
+              ScalePx(3, scale));
+
+  // Lens triangle
+  POINT lens[3] = {
+      {body_r + ScalePx(1, scale), cy},
+      {cx + ScalePx(7, scale), cy - ScalePx(4, scale)},
+      {cx + ScalePx(7, scale), cy + ScalePx(4, scale)},
+  };
+  ::Polygon(hdc, lens, 3);
+
+  ::SelectObject(hdc, old_brush);
+  ::SelectObject(hdc, old_pen);
+  ::DeleteObject(brush);
+  ::DeleteObject(pen);
+
+  if (!camera_on) {
+    DrawSlash(hdc, r, stroke, fg);
+  }
+}
+
+void DrawHangUpGlyph(HDC hdc, const RECT& r, double scale) noexcept {
+  const int cx = (r.left + r.right) / 2;
+  const int cy = (r.top + r.bottom) / 2;
+  const int stroke = (std::max)(2, ScalePx(2, scale));
+  const COLORREF fg = RGB(255, 255, 255);
+
+  HPEN pen = ::CreatePen(PS_SOLID, stroke, fg);
+  HBRUSH brush = ::CreateSolidBrush(fg);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+  HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+
+  // Handset bridge
+  ::RoundRect(hdc, cx - ScalePx(8, scale), cy - ScalePx(2, scale),
+              cx + ScalePx(8, scale), cy + ScalePx(1, scale), ScalePx(3, scale),
+              ScalePx(3, scale));
+  // Left & right earpieces turned down
+  ::RoundRect(hdc, cx - ScalePx(8, scale), cy - ScalePx(1, scale),
+              cx - ScalePx(4, scale), cy + ScalePx(4, scale), ScalePx(2, scale),
+              ScalePx(2, scale));
+  ::RoundRect(hdc, cx + ScalePx(4, scale), cy - ScalePx(1, scale),
+              cx + ScalePx(8, scale), cy + ScalePx(4, scale), ScalePx(2, scale),
+              ScalePx(2, scale));
+
+  ::SelectObject(hdc, old_brush);
+  ::SelectObject(hdc, old_pen);
+  ::DeleteObject(brush);
+  ::DeleteObject(pen);
+}
+
+void DrawPinGlyph(HDC hdc, const RECT& r, double scale, bool pinned) noexcept {
+  const int cx = (r.left + r.right) / 2;
+  const int cy = (r.top + r.bottom) / 2;
+  const int stroke = (std::max)(1, ScalePx(2, scale));
+  const COLORREF fg = pinned ? RGB(255, 255, 255) : RGB(148, 163, 184);
+
+  HPEN pen = ::CreatePen(PS_SOLID, stroke, fg);
+  HBRUSH brush = ::CreateSolidBrush(fg);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+  HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+
+  // Pin head bar + body + needle
+  ::RoundRect(hdc, cx - ScalePx(3, scale), cy - ScalePx(6, scale),
+              cx + ScalePx(4, scale), cy - ScalePx(1, scale), ScalePx(2, scale),
+              ScalePx(2, scale));
+  ::MoveToEx(hdc, cx - ScalePx(5, scale), cy, nullptr);
+  ::LineTo(hdc, cx + ScalePx(5, scale), cy);
+  ::MoveToEx(hdc, cx, cy, nullptr);
+  ::LineTo(hdc, cx, cy + ScalePx(6, scale));
+
+  ::SelectObject(hdc, old_brush);
+  ::SelectObject(hdc, old_pen);
+  ::DeleteObject(brush);
+  ::DeleteObject(pen);
+
+  if (!pinned) {
+    DrawSlash(hdc, r, (std::max)(1, ScalePx(1, scale)), fg);
+  }
+}
+
+void DrawReturnGlyph(HDC hdc, const RECT& r, double scale) noexcept {
+  const int cx = (r.left + r.right) / 2;
+  const int cy = (r.top + r.bottom) / 2;
+  const int d = ScalePx(4, scale);
+  const int head = ScalePx(3, scale);
+  const int stroke = (std::max)(1, ScalePx(2, scale));
+  const COLORREF fg = RGB(226, 232, 240);
+
+  HPEN pen = ::CreatePen(PS_SOLID, stroke, fg);
+  HGDIOBJ old_pen = ::SelectObject(hdc, pen);
+
+  // Diagonal shaft
+  ::MoveToEx(hdc, cx - d, cy + d, nullptr);
+  ::LineTo(hdc, cx + d, cy - d);
+  // Top-right arrow corner
+  ::MoveToEx(hdc, cx + d - head, cy - d, nullptr);
+  ::LineTo(hdc, cx + d, cy - d);
+  ::LineTo(hdc, cx + d, cy - d + head);
+  // Bottom-left arrow corner
+  ::MoveToEx(hdc, cx - d + head, cy + d, nullptr);
+  ::LineTo(hdc, cx - d, cy + d);
+  ::LineTo(hdc, cx - d, cy + d - head);
+
+  ::SelectObject(hdc, old_pen);
+  ::DeleteObject(pen);
+}
 
 std::wstring Utf8ToWide(const std::string& input) {
   if (input.empty() || input.size() > static_cast<size_t>(INT_MAX)) {
@@ -360,6 +606,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  SetKeepScreenAwake(false);
+  DestroyMiniWindow();
   RemoveTrayIcon();
 
   if (native_channel_) {
@@ -458,7 +706,8 @@ void FlutterWindow::HandleNativeMethodCall(
     return;
   }
 
-  if (method == "clearNotifications") {
+  if (method == "clearNotifications" || method == "cancelNotification" ||
+      method == "cancelCallNotifications") {
     last_notification_room_id_.clear();
     last_notification_account_id_.clear();
     if (tray_icon_added_) {
@@ -467,6 +716,18 @@ void FlutterWindow::HandleNativeMethodCall(
       tray_icon_.szInfo[0] = L'\0';
       ::Shell_NotifyIconW(NIM_MODIFY, &tray_icon_);
     }
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "setKeepScreenAwake") {
+    const bool enabled = GetBoolArg(args, "enabled").value_or(false);
+    SetKeepScreenAwake(enabled);
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "setProximityScreenOff") {
     result->Success(flutter::EncodableValue(true));
     return;
   }
@@ -563,10 +824,34 @@ void FlutterWindow::HandleMiniPanelMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const std::string& method = call.method_name();
+  const flutter::EncodableMap* args = GetArgsMap(call.arguments());
 
-  if (method == "showMini" || method == "updateMini" || method == "hideMini" ||
-      method == "setAlwaysOnTop" || method == "setMiniPinned" ||
-      method == "updateMiniFrame" || method == "startScreenShareService" ||
+  if (method == "showMini") {
+    ShowMiniWindow(args);
+    result->Success(flutter::EncodableValue(mini_hwnd_ != nullptr));
+    return;
+  }
+
+  if (method == "updateMini") {
+    UpdateMiniWindow(args);
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "hideMini") {
+    HideMiniWindow();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "setAlwaysOnTop" || method == "setMiniPinned") {
+    const bool enabled = GetBoolArg(args, "enabled").value_or(true);
+    SetMiniAlwaysOnTop(enabled);
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "updateMiniFrame" || method == "startScreenShareService" ||
       method == "stopScreenShareService" || method == "detachMiniVideo" ||
       method == "clearMiniFrame" || method == "updateMiniLocalFrame" ||
       method == "clearMiniLocalFrame" || method == "startDrag") {
@@ -580,6 +865,662 @@ void FlutterWindow::HandleMiniPanelMethodCall(
   }
 
   result->NotImplemented();
+}
+
+void FlutterWindow::SetKeepScreenAwake(bool enabled) noexcept {
+  if (keep_screen_awake_ == enabled) {
+    return;
+  }
+  keep_screen_awake_ = enabled;
+  if (enabled) {
+    ::SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+  } else {
+    ::SetThreadExecutionState(ES_CONTINUOUS);
+  }
+}
+
+double FlutterWindow::MiniScaleFactor(HWND hwnd) const noexcept {
+  HMONITOR monitor = nullptr;
+  if (hwnd != nullptr) {
+    monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  } else if (GetHandle() != nullptr) {
+    monitor = ::MonitorFromWindow(GetHandle(), MONITOR_DEFAULTTONEAREST);
+  } else {
+    const POINT pt{0, 0};
+    monitor = ::MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+  }
+  const UINT dpi =
+      monitor != nullptr ? FlutterDesktopGetDpiForMonitor(monitor) : 96;
+  return dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+}
+
+bool FlutterWindow::EnsureMiniWindowClass() noexcept {
+  if (mini_class_registered_) {
+    return true;
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(WNDCLASSEXW);
+  wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+  wc.lpfnWndProc = FlutterWindow::MiniWndProc;
+  wc.hInstance = ::GetModuleHandleW(nullptr);
+  wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = kMiniWindowClassName;
+  if (::RegisterClassExW(&wc) == 0 &&
+      ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    return false;
+  }
+  mini_class_registered_ = true;
+  return true;
+}
+
+bool FlutterWindow::EnsureMiniWindow() noexcept {
+  if (mini_hwnd_ != nullptr && ::IsWindow(mini_hwnd_) != FALSE) {
+    return true;
+  }
+  if (!EnsureMiniWindowClass()) {
+    return false;
+  }
+
+  const double scale = MiniScaleFactor(nullptr);
+  const int width = ScalePx(kMiniLogicalWidth, scale);
+  const int height = ScalePx(kMiniLogicalHeight, scale);
+
+  DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+  if (mini_always_on_top_) {
+    ex_style |= WS_EX_TOPMOST;
+  }
+
+  HWND hwnd = ::CreateWindowExW(
+      ex_style, kMiniWindowClassName, L"Brisk Call",
+      WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, width, height,
+      nullptr, nullptr, ::GetModuleHandleW(nullptr), this);
+  if (hwnd == nullptr) {
+    return false;
+  }
+
+  mini_hwnd_ = hwnd;
+  ApplyMiniDwmChrome(mini_hwnd_);
+  LayoutMiniButtons(width, height, scale);
+  PositionMiniWindowBottomRight();
+  return true;
+}
+
+void FlutterWindow::ApplyMiniWindowState(const flutter::EncodableMap* args) {
+  if (args == nullptr) {
+    return;
+  }
+  if (const auto title = GetStringArg(args, "title")) {
+    const std::wstring wtitle = Utf8ToWide(*title);
+    mini_title_ = wtitle.empty() ? L"Active Call" : wtitle;
+  }
+  if (const auto subtitle = GetStringArg(args, "subtitle")) {
+    mini_subtitle_ = Utf8ToWide(*subtitle);
+  }
+  if (const auto muted = GetBoolArg(args, "micMuted")) {
+    mini_mic_muted_ = *muted;
+  }
+  if (const auto cam_on = GetBoolArg(args, "cameraOn")) {
+    mini_camera_on_ = *cam_on;
+  }
+  if (const auto aot = GetBoolArg(args, "alwaysOnTop")) {
+    mini_always_on_top_ = *aot;
+  }
+}
+
+void FlutterWindow::ApplyMiniZOrder() noexcept {
+  if (mini_hwnd_ == nullptr) {
+    return;
+  }
+  ::SetWindowPos(mini_hwnd_,
+                 mini_always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0,
+                 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void FlutterWindow::PositionMiniWindowBottomRight() noexcept {
+  if (mini_hwnd_ == nullptr) {
+    return;
+  }
+  HWND ref = GetHandle() != nullptr ? GetHandle() : mini_hwnd_;
+  HMONITOR monitor = ::MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(MONITORINFO);
+  if (::GetMonitorInfoW(monitor, &mi) == FALSE) {
+    return;
+  }
+  const double scale = MiniScaleFactor(ref);
+  const int width = ScalePx(kMiniLogicalWidth, scale);
+  const int height = ScalePx(kMiniLogicalHeight, scale);
+  const int margin = ScalePx(kMiniEdgeMargin, scale);
+
+  const int x =
+      (std::max)(static_cast<int>(mi.rcWork.left) + margin,
+                 static_cast<int>(mi.rcWork.right) - width - margin);
+  const int y =
+      (std::max)(static_cast<int>(mi.rcWork.top) + margin,
+                 static_cast<int>(mi.rcWork.bottom) - height - margin);
+
+  ::SetWindowPos(mini_hwnd_,
+                 mini_always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST, x, y,
+                 width, height, SWP_NOACTIVATE);
+  LayoutMiniButtons(width, height, scale);
+  mini_has_positioned_ = true;
+}
+
+void FlutterWindow::SnapMiniWindowToMonitor() noexcept {
+  if (mini_hwnd_ == nullptr) {
+    return;
+  }
+  RECT rect{};
+  if (::GetWindowRect(mini_hwnd_, &rect) == FALSE) {
+    return;
+  }
+  HMONITOR monitor = ::MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(MONITORINFO);
+  if (::GetMonitorInfoW(monitor, &mi) == FALSE) {
+    return;
+  }
+  const double scale = MiniScaleFactor(mini_hwnd_);
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  const int margin = ScalePx(kMiniEdgeMargin, scale);
+  const int snap = ScalePx(kMiniSnapThreshold, scale);
+
+  const int min_x = static_cast<int>(mi.rcWork.left) + margin;
+  const int max_x =
+      (std::max)(min_x, static_cast<int>(mi.rcWork.right) - width - margin);
+  const int min_y = static_cast<int>(mi.rcWork.top) + margin;
+  const int max_y =
+      (std::max)(min_y, static_cast<int>(mi.rcWork.bottom) - height - margin);
+
+  int x = static_cast<int>(rect.left);
+  int y = static_cast<int>(rect.top);
+
+  if (std::abs(x - static_cast<int>(mi.rcWork.left)) < snap) {
+    x = min_x;
+  } else if (std::abs(static_cast<int>(mi.rcWork.right) - (x + width)) < snap) {
+    x = max_x;
+  }
+  if (std::abs(y - static_cast<int>(mi.rcWork.top)) < snap) {
+    y = min_y;
+  } else if (std::abs(static_cast<int>(mi.rcWork.bottom) - (y + height)) <
+             snap) {
+    y = max_y;
+  }
+
+  x = (std::min)((std::max)(x, min_x), max_x);
+  y = (std::min)((std::max)(y, min_y), max_y);
+
+  ::SetWindowPos(mini_hwnd_, nullptr, x, y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void FlutterWindow::ShowMiniWindow(const flutter::EncodableMap* args) {
+  ApplyMiniWindowState(args);
+  if (!EnsureMiniWindow()) {
+    return;
+  }
+  if (!mini_has_positioned_) {
+    PositionMiniWindowBottomRight();
+  } else {
+    ApplyMiniZOrder();
+  }
+  ::ShowWindow(mini_hwnd_, SW_SHOWNOACTIVATE);
+  ::InvalidateRect(mini_hwnd_, nullptr, FALSE);
+}
+
+void FlutterWindow::UpdateMiniWindow(const flutter::EncodableMap* args) {
+  const bool prev_aot = mini_always_on_top_;
+  ApplyMiniWindowState(args);
+  if (mini_hwnd_ == nullptr || ::IsWindow(mini_hwnd_) == FALSE) {
+    return;
+  }
+  if (prev_aot != mini_always_on_top_) {
+    ApplyMiniZOrder();
+  }
+  ::InvalidateRect(mini_hwnd_, nullptr, FALSE);
+}
+
+void FlutterWindow::HideMiniWindow() noexcept {
+  if (mini_hwnd_ == nullptr) {
+    return;
+  }
+  if (mini_dragging_) {
+    mini_dragging_ = false;
+    ::ReleaseCapture();
+  }
+  mini_hover_button_ = MiniButtonId::kNone;
+  mini_pressed_button_ = MiniButtonId::kNone;
+  ::ShowWindow(mini_hwnd_, SW_HIDE);
+}
+
+void FlutterWindow::SetMiniAlwaysOnTop(bool enabled) noexcept {
+  mini_always_on_top_ = enabled;
+  if (mini_hwnd_ != nullptr && ::IsWindow(mini_hwnd_) != FALSE) {
+    ApplyMiniZOrder();
+    ::InvalidateRect(mini_hwnd_, nullptr, FALSE);
+  }
+}
+
+void FlutterWindow::DestroyMiniWindow() noexcept {
+  if (mini_hwnd_ != nullptr) {
+    HWND to_destroy = mini_hwnd_;
+    mini_hwnd_ = nullptr;
+    ::DestroyWindow(to_destroy);
+  }
+  if (mini_class_registered_) {
+    ::UnregisterClassW(kMiniWindowClassName, ::GetModuleHandleW(nullptr));
+    mini_class_registered_ = false;
+  }
+  mini_has_positioned_ = false;
+  mini_dragging_ = false;
+  mini_tracking_mouse_ = false;
+  mini_hover_button_ = MiniButtonId::kNone;
+  mini_pressed_button_ = MiniButtonId::kNone;
+}
+
+void FlutterWindow::LayoutMiniButtons(int width, int height,
+                                      double scale) noexcept {
+  const int top_btn = ScalePx(24, scale);
+  const int top_gap = ScalePx(6, scale);
+  const int top_pad = ScalePx(8, scale);
+  const int top_y = ScalePx(7, scale);
+
+  mini_btn_return_ = {width - top_pad - top_btn, top_y, width - top_pad,
+                      top_y + top_btn};
+  mini_btn_pin_ = {mini_btn_return_.left - top_gap - top_btn, top_y,
+                   mini_btn_return_.left - top_gap, top_y + top_btn};
+
+  const int btn_size = ScalePx(34, scale);
+  const int btn_gap = ScalePx(14, scale);
+  const int total_w = btn_size * 3 + btn_gap * 2;
+  const int start_x = (width - total_w) / 2;
+  const int btn_y = height - ScalePx(14, scale) - btn_size;
+
+  mini_btn_mute_ = {start_x, btn_y, start_x + btn_size, btn_y + btn_size};
+  mini_btn_camera_ = {mini_btn_mute_.right + btn_gap, btn_y,
+                      mini_btn_mute_.right + btn_gap + btn_size,
+                      btn_y + btn_size};
+  mini_btn_hangup_ = {mini_btn_camera_.right + btn_gap, btn_y,
+                      mini_btn_camera_.right + btn_gap + btn_size,
+                      btn_y + btn_size};
+}
+
+FlutterWindow::MiniButtonId FlutterWindow::HitTestMiniButton(
+    int x, int y) const noexcept {
+  if (PointInRect(mini_btn_pin_, x, y)) {
+    return MiniButtonId::kPin;
+  }
+  if (PointInRect(mini_btn_return_, x, y)) {
+    return MiniButtonId::kReturn;
+  }
+  if (PointInRect(mini_btn_mute_, x, y)) {
+    return MiniButtonId::kMute;
+  }
+  if (PointInRect(mini_btn_camera_, x, y)) {
+    return MiniButtonId::kCamera;
+  }
+  if (PointInRect(mini_btn_hangup_, x, y)) {
+    return MiniButtonId::kHangUp;
+  }
+  return MiniButtonId::kNone;
+}
+
+void FlutterWindow::EmitMiniPanelAction(const char* action) noexcept {
+  if (!mini_panel_channel_ || action == nullptr) {
+    return;
+  }
+  flutter::EncodableMap payload;
+  payload[flutter::EncodableValue("action")] =
+      flutter::EncodableValue(std::string(action));
+  mini_panel_channel_->InvokeMethod(
+      "onAction", std::make_unique<flutter::EncodableValue>(std::move(payload)));
+}
+
+void FlutterWindow::HandleMiniButtonClick(MiniButtonId button) noexcept {
+  switch (button) {
+    case MiniButtonId::kMute:
+      EmitMiniPanelAction("mute");
+      break;
+    case MiniButtonId::kCamera:
+      EmitMiniPanelAction("camera");
+      break;
+    case MiniButtonId::kHangUp:
+      EmitMiniPanelAction("hangup");
+      break;
+    case MiniButtonId::kPin:
+      SetMiniAlwaysOnTop(!mini_always_on_top_);
+      EmitMiniPanelAction("pin");
+      break;
+    case MiniButtonId::kReturn: {
+      HWND main_hwnd = GetHandle();
+      if (main_hwnd != nullptr) {
+        if (::IsIconic(main_hwnd) != FALSE) {
+          ::ShowWindow(main_hwnd, SW_RESTORE);
+        } else {
+          ::ShowWindow(main_hwnd, SW_SHOW);
+        }
+        ::SetForegroundWindow(main_hwnd);
+      }
+      HideMiniWindow();
+      EmitMiniPanelAction("return");
+      break;
+    }
+    case MiniButtonId::kNone:
+      break;
+  }
+}
+
+void FlutterWindow::PaintMiniWindow(HWND hwnd) noexcept {
+  PAINTSTRUCT ps{};
+  HDC screen_dc = ::BeginPaint(hwnd, &ps);
+  if (screen_dc == nullptr) {
+    return;
+  }
+
+  RECT client{};
+  ::GetClientRect(hwnd, &client);
+  const int width = client.right - client.left;
+  const int height = client.bottom - client.top;
+  if (width <= 0 || height <= 0) {
+    ::EndPaint(hwnd, &ps);
+    return;
+  }
+
+  const double scale = MiniScaleFactor(hwnd);
+  LayoutMiniButtons(width, height, scale);
+
+  HDC mem_dc = ::CreateCompatibleDC(screen_dc);
+  HBITMAP mem_bmp = ::CreateCompatibleBitmap(screen_dc, width, height);
+  HGDIOBJ old_bmp = ::SelectObject(mem_dc, mem_bmp);
+
+  // Dark Brisk surface (#0F172A) + subtle border (#334155).
+  HBRUSH bg_brush = ::CreateSolidBrush(RGB(15, 23, 42));
+  ::FillRect(mem_dc, &client, bg_brush);
+  ::DeleteObject(bg_brush);
+
+  // Subtle top header band (#141F36).
+  const int header_h = ScalePx(38, scale);
+  RECT header_rect{0, 0, width, header_h};
+  HBRUSH header_brush = ::CreateSolidBrush(RGB(20, 31, 54));
+  ::FillRect(mem_dc, &header_rect, header_brush);
+  ::DeleteObject(header_brush);
+
+  // Subtle divider below header.
+  HPEN div_pen = ::CreatePen(PS_SOLID, 1, RGB(30, 41, 59));
+  HGDIOBJ old_pen = ::SelectObject(mem_dc, div_pen);
+  ::MoveToEx(mem_dc, 0, header_h, nullptr);
+  ::LineTo(mem_dc, width, header_h);
+  ::SelectObject(mem_dc, old_pen);
+  ::DeleteObject(div_pen);
+
+  // Outer 1px frame border (#334155).
+  HPEN frame_pen = ::CreatePen(PS_SOLID, (std::max)(1, ScalePx(1, scale)),
+                               RGB(51, 65, 85));
+  old_pen = ::SelectObject(mem_dc, frame_pen);
+  HGDIOBJ old_brush = ::SelectObject(mem_dc, ::GetStockObject(NULL_BRUSH));
+  ::Rectangle(mem_dc, 0, 0, width, height);
+  ::SelectObject(mem_dc, old_brush);
+  ::SelectObject(mem_dc, old_pen);
+  ::DeleteObject(frame_pen);
+
+  // Live call status dot on top-left.
+  const int dot_size = ScalePx(8, scale);
+  const int dot_x = ScalePx(12, scale);
+  const int dot_y = (header_h - dot_size) / 2;
+  const RECT dot_rect{dot_x, dot_y, dot_x + dot_size, dot_y + dot_size};
+  FillCircle(mem_dc, dot_rect, RGB(34, 197, 94), RGB(34, 197, 94), 0);
+
+  // Title text.
+  ::SetBkMode(mem_dc, TRANSPARENT);
+  HFONT title_font = ::CreateFontW(
+      -ScalePx(13, scale), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+  HGDIOBJ old_font = ::SelectObject(mem_dc, title_font);
+  ::SetTextColor(mem_dc, RGB(248, 250, 252));
+  RECT title_rect{dot_rect.right + ScalePx(8, scale), 0,
+                  mini_btn_pin_.left - ScalePx(8, scale), header_h};
+  ::DrawTextW(mem_dc, mini_title_.c_str(), -1, &title_rect,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS |
+                  DT_NOPREFIX);
+  ::SelectObject(mem_dc, old_font);
+  ::DeleteObject(title_font);
+
+  // Subtitle / timer text in center strip.
+  HFONT sub_font = ::CreateFontW(
+      -ScalePx(12, scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+  old_font = ::SelectObject(mem_dc, sub_font);
+  ::SetTextColor(mem_dc, RGB(148, 163, 184));
+  const int pill_top = mini_btn_mute_.top - ScalePx(7, scale);
+  RECT sub_rect{ScalePx(14, scale), header_h + ScalePx(4, scale),
+                width - ScalePx(14, scale), pill_top - ScalePx(4, scale)};
+  ::DrawTextW(mem_dc, mini_subtitle_.c_str(), -1, &sub_rect,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS |
+                  DT_NOPREFIX);
+  ::SelectObject(mem_dc, old_font);
+  ::DeleteObject(sub_font);
+
+  // Top-right Pin button.
+  const COLORREF pin_bg =
+      mini_always_on_top_
+          ? (mini_hover_button_ == MiniButtonId::kPin ? RGB(59, 130, 246)
+                                                      : RGB(37, 99, 235))
+          : (mini_hover_button_ == MiniButtonId::kPin ? RGB(51, 65, 85)
+                                                      : RGB(30, 41, 59));
+  FillRoundRect(mem_dc, mini_btn_pin_, ScalePx(7, scale), pin_bg,
+                RGB(71, 85, 105), 1);
+  DrawPinGlyph(mem_dc, mini_btn_pin_, scale, mini_always_on_top_);
+
+  // Top-right Return-to-app button.
+  const COLORREF ret_bg = mini_hover_button_ == MiniButtonId::kReturn
+                              ? RGB(51, 65, 85)
+                              : RGB(30, 41, 59);
+  FillRoundRect(mem_dc, mini_btn_return_, ScalePx(7, scale), ret_bg,
+                RGB(71, 85, 105), 1);
+  DrawReturnGlyph(mem_dc, mini_btn_return_, scale);
+
+  // Bottom control bar pill container.
+  RECT pill_rect{mini_btn_mute_.left - ScalePx(14, scale), pill_top,
+                 mini_btn_hangup_.right + ScalePx(14, scale),
+                 mini_btn_mute_.bottom + ScalePx(7, scale)};
+  FillRoundRect(mem_dc, pill_rect, ScalePx(22, scale), RGB(11, 17, 30),
+                RGB(39, 52, 73), 1);
+
+  // Mute button.
+  const COLORREF mute_bg =
+      mini_mic_muted_
+          ? (mini_hover_button_ == MiniButtonId::kMute ? RGB(249, 115, 22)
+                                                       : RGB(234, 88, 12))
+          : (mini_hover_button_ == MiniButtonId::kMute ? RGB(71, 85, 105)
+                                                       : RGB(51, 65, 85));
+  FillCircle(mem_dc, mini_btn_mute_, mute_bg, mute_bg, 0);
+  DrawMicGlyph(mem_dc, mini_btn_mute_, scale, mini_mic_muted_);
+
+  // Camera button.
+  const COLORREF cam_bg =
+      mini_camera_on_
+          ? (mini_hover_button_ == MiniButtonId::kCamera ? RGB(71, 85, 105)
+                                                         : RGB(51, 65, 85))
+          : (mini_hover_button_ == MiniButtonId::kCamera ? RGB(249, 115, 22)
+                                                         : RGB(234, 88, 12));
+  FillCircle(mem_dc, mini_btn_camera_, cam_bg, cam_bg, 0);
+  DrawCameraGlyph(mem_dc, mini_btn_camera_, scale, mini_camera_on_);
+
+  // Hang Up button (red).
+  const COLORREF hang_bg = mini_hover_button_ == MiniButtonId::kHangUp
+                               ? RGB(239, 68, 68)
+                               : RGB(220, 38, 38);
+  FillCircle(mem_dc, mini_btn_hangup_, hang_bg, hang_bg, 0);
+  DrawHangUpGlyph(mem_dc, mini_btn_hangup_, scale);
+
+  ::BitBlt(screen_dc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
+
+  ::SelectObject(mem_dc, old_bmp);
+  ::DeleteObject(mem_bmp);
+  ::DeleteDC(mem_dc);
+  ::EndPaint(hwnd, &ps);
+}
+
+// static
+LRESULT CALLBACK FlutterWindow::MiniWndProc(HWND hwnd, UINT message,
+                                            WPARAM wparam,
+                                            LPARAM lparam) noexcept {
+  if (message == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+    ::SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+    return ::DefWindowProcW(hwnd, message, wparam, lparam);
+  }
+  auto* self = reinterpret_cast<FlutterWindow*>(
+      ::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (self != nullptr) {
+    return self->HandleMiniMessage(hwnd, message, wparam, lparam);
+  }
+  return ::DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+LRESULT FlutterWindow::HandleMiniMessage(HWND hwnd, UINT message, WPARAM wparam,
+                                         LPARAM lparam) noexcept {
+  switch (message) {
+    case WM_MOUSEACTIVATE:
+      // Never steal focus from whichever app the user is working in.
+      return MA_NOACTIVATE;
+
+    case WM_ERASEBKGND:
+      return 1;
+
+    case WM_PAINT:
+      PaintMiniWindow(hwnd);
+      return 0;
+
+    case WM_DPICHANGED: {
+      const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+      if (suggested != nullptr) {
+        const int w = suggested->right - suggested->left;
+        const int h = suggested->bottom - suggested->top;
+        ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, w, h,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+        LayoutMiniButtons(w, h, MiniScaleFactor(hwnd));
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+    }
+
+    case WM_SETCURSOR:
+      if (LOWORD(lparam) == HTCLIENT) {
+        POINT pt{};
+        ::GetCursorPos(&pt);
+        ::ScreenToClient(hwnd, &pt);
+        const bool on_btn = HitTestMiniButton(pt.x, pt.y) != MiniButtonId::kNone;
+        ::SetCursor(::LoadCursorW(nullptr, on_btn ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+      }
+      break;
+
+    case WM_MOUSEMOVE: {
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      if (mini_dragging_) {
+        POINT screen_pt{x, y};
+        ::ClientToScreen(hwnd, &screen_pt);
+        ::SetWindowPos(hwnd, nullptr, screen_pt.x - mini_drag_offset_.x,
+                       screen_pt.y - mini_drag_offset_.y, 0, 0,
+                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+      }
+      if (!mini_tracking_mouse_) {
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(TRACKMOUSEEVENT);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        ::TrackMouseEvent(&tme);
+        mini_tracking_mouse_ = true;
+      }
+      const MiniButtonId next_hover = HitTestMiniButton(x, y);
+      if (next_hover != mini_hover_button_) {
+        mini_hover_button_ = next_hover;
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+    }
+
+    case WM_MOUSELEAVE:
+      mini_tracking_mouse_ = false;
+      if (mini_hover_button_ != MiniButtonId::kNone) {
+        mini_hover_button_ = MiniButtonId::kNone;
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+
+    case WM_LBUTTONDOWN: {
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      const MiniButtonId hit = HitTestMiniButton(x, y);
+      if (hit != MiniButtonId::kNone) {
+        mini_pressed_button_ = hit;
+        ::SetCapture(hwnd);
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      } else {
+        RECT win_rect{};
+        ::GetWindowRect(hwnd, &win_rect);
+        POINT screen_pt{x, y};
+        ::ClientToScreen(hwnd, &screen_pt);
+        mini_drag_offset_.x = screen_pt.x - win_rect.left;
+        mini_drag_offset_.y = screen_pt.y - win_rect.top;
+        mini_dragging_ = true;
+        ::SetCapture(hwnd);
+      }
+      return 0;
+    }
+
+    case WM_LBUTTONUP: {
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      if (mini_dragging_) {
+        mini_dragging_ = false;
+        ::ReleaseCapture();
+        SnapMiniWindowToMonitor();
+        return 0;
+      }
+      if (mini_pressed_button_ != MiniButtonId::kNone) {
+        const MiniButtonId pressed = mini_pressed_button_;
+        mini_pressed_button_ = MiniButtonId::kNone;
+        ::ReleaseCapture();
+        if (HitTestMiniButton(x, y) == pressed) {
+          HandleMiniButtonClick(pressed);
+        }
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+    }
+
+    case WM_LBUTTONDBLCLK: {
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      if (HitTestMiniButton(x, y) == MiniButtonId::kNone) {
+        HandleMiniButtonClick(MiniButtonId::kReturn);
+      }
+      return 0;
+    }
+
+    case WM_CAPTURECHANGED:
+      if (mini_dragging_) {
+        mini_dragging_ = false;
+        SnapMiniWindowToMonitor();
+      }
+      mini_pressed_button_ = MiniButtonId::kNone;
+      return 0;
+
+    case WM_DESTROY:
+      if (mini_hwnd_ == hwnd) {
+        mini_hwnd_ = nullptr;
+      }
+      return 0;
+  }
+  return ::DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
 bool FlutterWindow::EnsureTrayIcon() {
@@ -712,6 +1653,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       if (flutter_controller_ && flutter_controller_->engine()) {
         flutter_controller_->engine()->ReloadSystemFonts();
+      }
+      break;
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+        if (native_channel_) {
+          native_channel_->InvokeMethod("systemDidWake", nullptr);
+        }
       }
       break;
     case WM_ACTIVATE: {

@@ -89,4 +89,19 @@ class NotificationService {
       // Safe fallback in unit tests or unsupported environments.
     }
   }
+
+  /// Cancels any active/ongoing native incoming call notifications.
+  Future<void> cancelCallNotifications({String? callId}) async {
+    try {
+      if (!(Platform.isMacOS || Platform.isAndroid || Platform.isWindows)) return;
+      await _channel.invokeMethod<void>('cancelNotification', {
+        'isCall': true,
+        if (callId != null && callId.isNotEmpty) 'id': callId,
+      });
+    } on MissingPluginException {
+      // Safe fallback when native notification handler is unavailable.
+    } catch (_) {
+      // Safe fallback in unit tests or unsupported environments.
+    }
+  }
 }

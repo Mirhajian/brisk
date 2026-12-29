@@ -288,6 +288,14 @@ pub async fn restore_session(
     super::auth::restore_session(session, store_path, store_passphrase).await
 }
 
+pub async fn change_password(
+    current_password: String,
+    new_password: String,
+    logout_devices: bool,
+) -> Result<()> {
+    super::auth::change_password(current_password, new_password, logout_devices).await
+}
+
 pub async fn get_my_profile() -> Result<MyProfileDto> {
     super::auth::get_my_profile().await
 }

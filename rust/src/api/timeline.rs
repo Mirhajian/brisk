@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use matrix_sdk::attachment::AttachmentConfig;
+use matrix_sdk::latest_events::LatestEventValue;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::client::read_marker::set_read_marker::v3::Request as SetReadMarkerRequest;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::AnySyncMessageLikeEvent;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
@@ -587,16 +589,170 @@ pub(crate) async fn send_typing(room_id: String, typing: bool) -> Result<()> {
     Ok(())
 }
 
+fn is_valid_matrix_event_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && trimmed.starts_with('$') && trimmed.parse::<OwnedEventId>().is_ok()
+}
+
+fn extract_event_id_from_raw_json(raw_json: &str) -> Option<String> {
+    let val = serde_json::from_str::<serde_json::Value>(raw_json).ok()?;
+    let id = val.get("event_id").and_then(|v| v.as_str())?.trim();
+    if is_valid_matrix_event_id(id) {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
+/// Resolves the true latest timeline event ID to mark read for a room.
+///
+/// Visible message timelines drop non-message events (`m.call.*`, reactions,
+/// state, edits), so passing only the latest visible message ID can leave
+/// trailing call/non-message events unread on the server. When recent raw
+/// backward-paginated timeline event IDs (newest-first) are available, we
+/// always advance to the newest raw event ID; otherwise we fall back to the
+/// cached SDK timeline head, `room.latest_event()`, and finally the requested ID.
+pub(crate) fn select_latest_read_target_id(
+    requested_event_id: Option<&str>,
+    recent_backward_event_ids: &[String],
+    sdk_timeline_latest_event_id: Option<&str>,
+    latest_remote_event_id: Option<&str>,
+) -> Option<String> {
+    if let Some(newest_raw) = recent_backward_event_ids
+        .iter()
+        .map(|s| s.trim())
+        .find(|s| is_valid_matrix_event_id(s))
+    {
+        return Some(newest_raw.to_string());
+    }
+    if let Some(sdk_latest) = sdk_timeline_latest_event_id
+        .map(str::trim)
+        .filter(|s| is_valid_matrix_event_id(s))
+    {
+        return Some(sdk_latest.to_string());
+    }
+    if let Some(remote_latest) = latest_remote_event_id
+        .map(str::trim)
+        .filter(|s| is_valid_matrix_event_id(s))
+    {
+        return Some(remote_latest.to_string());
+    }
+    requested_event_id
+        .map(str::trim)
+        .filter(|s| is_valid_matrix_event_id(s))
+        .map(ToOwned::to_owned)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadReceiptPlan {
+    pub target_event_id: String,
+    pub send_public_read: bool,
+    pub send_fully_read: bool,
+}
+
+pub(crate) fn build_read_receipt_plan(
+    requested_event_id: Option<&str>,
+    recent_backward_event_ids: &[String],
+    sdk_timeline_latest_event_id: Option<&str>,
+    latest_remote_event_id: Option<&str>,
+) -> Option<ReadReceiptPlan> {
+    let target_event_id = select_latest_read_target_id(
+        requested_event_id,
+        recent_backward_event_ids,
+        sdk_timeline_latest_event_id,
+        latest_remote_event_id,
+    )?;
+    Some(ReadReceiptPlan {
+        target_event_id,
+        send_public_read: true,
+        send_fully_read: true,
+    })
+}
+
 pub(crate) async fn mark_read(room_id: String, event_id: String) -> Result<()> {
     let (client, _) = engine::current_client()?;
     let rid: &RoomId = room_id.as_str().try_into().context("invalid room_id")?;
-    let target_id: OwnedEventId = event_id.parse().context("invalid event_id")?;
-    if let Some(room) = client.get_room(rid) {
-        let _ = room
-            .send_single_receipt(ReceiptType::Read, ReceiptThread::Unthreaded, target_id)
-            .await;
-        engine::mark_room_dirty(&room_id);
+    let trimmed_req = event_id.trim();
+    if !trimmed_req.is_empty() && !is_valid_matrix_event_id(trimmed_req) {
+        return Err(anyhow!("invalid event_id"));
     }
+
+    let Some(room) = client.get_room(rid) else {
+        return Ok(());
+    };
+
+    // Fetch the newest raw timeline events (including m.call.*, reactions,
+    // edits, and state events that visible message lists omit) so the read
+    // receipt advances all the way to the true server head.
+    let mut recent_backward_event_ids: Vec<String> = Vec::new();
+    let mut options = MessagesOptions::backward();
+    options.limit = UInt::from(8u32);
+    if let Ok(response) = room.messages(options).await {
+        for ev in response.chunk {
+            if let Some(id) = extract_event_id_from_raw_json(ev.raw().json().get()) {
+                recent_backward_event_ids.push(id);
+            }
+        }
+    }
+
+    let sdk_timeline_latest = super::sdk_timeline::latest_cached_event_id(&room_id).await;
+    let latest_remote = match room.latest_event() {
+        LatestEventValue::Remote(ev) => extract_event_id_from_raw_json(ev.raw().json().get()),
+        _ => None,
+    };
+
+    let Some(plan) = build_read_receipt_plan(
+        if trimmed_req.is_empty() {
+            None
+        } else {
+            Some(trimmed_req)
+        },
+        &recent_backward_event_ids,
+        sdk_timeline_latest.as_deref(),
+        latest_remote.as_deref(),
+    ) else {
+        // Still clear MSC2867 manual unread flag if set (best-effort).
+        let _ = room.set_unread_flag(false).await;
+        return Ok(());
+    };
+
+    let target_id: OwnedEventId = plan
+        .target_event_id
+        .parse()
+        .context("resolved invalid target event_id")?;
+
+    // Send both m.read (public receipt for peer read ticks + unread count) and
+    // m.fully_read (read marker for cross-device unread sync). Prefer the
+    // single /read_markers request and fall back to sequential receipt calls.
+    let mut req = SetReadMarkerRequest::new(rid.to_owned());
+    req.fully_read = Some(target_id.clone());
+    req.read_receipt = Some(target_id.clone());
+
+    if let Err(multi_err) = client.send(req).await {
+        eprintln!(
+            "[BRISK_READ] set_read_marker failed for {room_id} ({multi_err}); falling back to sequential receipts"
+        );
+        let read_res = room
+            .send_single_receipt(
+                ReceiptType::Read,
+                ReceiptThread::Unthreaded,
+                target_id.clone(),
+            )
+            .await;
+        let fully_read_res = room
+            .send_single_receipt(ReceiptType::FullyRead, ReceiptThread::Unthreaded, target_id)
+            .await;
+        if let Err(ref e) = fully_read_res {
+            eprintln!("[BRISK_READ] FullyRead receipt failed for {room_id}: {e}");
+        }
+        read_res.context("failed to send read receipt")?;
+    }
+
+    // Also clear MSC2867 manual unread flag if set (best-effort; ignore if unsupported).
+    let _ = room.set_unread_flag(false).await;
+    // Immediately latch local unread=0 so a pre-sync load_rooms() never resurrects
+    // the stale pre-receipt notification_count from matrix-sdk-base.
+    engine::mark_room_locally_read(&room_id);
     Ok(())
 }
 
@@ -1233,5 +1389,66 @@ mod tests {
         assert!(validate_media_file_size_bytes(50_000_000, 50_000_000).is_ok());
         assert!(validate_media_file_size_bytes(50_000_001, 50_000_000).is_err());
         assert!(validate_media_file_size_bytes(10_000_001, 10_000_000).is_err());
+    }
+
+    #[test]
+    fn e1_mark_read_advances_past_trailing_call_events_and_plans_read_and_fully_read() {
+        // Direct chat where visible last message is "." ($dot_msg) followed by
+        // trailing m.call.invite + m.call.hangup events ($call_invite, $call_hangup).
+        // Backward pagination chunk is newest-first.
+        let backward_raw = vec![
+            "$call_hangup".to_string(),
+            "$call_invite".to_string(),
+            "$dot_msg".to_string(),
+        ];
+
+        let plan = build_read_receipt_plan(
+            Some("$dot_msg"),
+            &backward_raw,
+            Some("$dot_msg"),
+            Some("$dot_msg"),
+        )
+        .expect("plan should resolve");
+
+        assert_eq!(plan.target_event_id, "$call_hangup");
+        assert!(plan.send_public_read, "must send ReceiptType::Read");
+        assert!(plan.send_fully_read, "must send ReceiptType::FullyRead");
+    }
+
+    #[test]
+    fn e1_mark_read_resolves_call_only_room_when_requested_id_empty() {
+        let backward_raw = vec!["$call_hangup".to_string(), "$call_invite".to_string()];
+        let plan = build_read_receipt_plan(None, &backward_raw, None, None)
+            .expect("should resolve latest call event when no visible messages exist");
+        assert_eq!(plan.target_event_id, "$call_hangup");
+        assert!(plan.send_public_read);
+        assert!(plan.send_fully_read);
+    }
+
+    #[test]
+    fn e1_mark_read_fallbacks_when_backward_fetch_empty() {
+        assert_eq!(
+            select_latest_read_target_id(
+                Some("$dot_msg"),
+                &[],
+                Some("$sdk_latest_call"),
+                Some("$remote_ev"),
+            )
+            .as_deref(),
+            Some("$sdk_latest_call")
+        );
+        assert_eq!(
+            select_latest_read_target_id(Some("$dot_msg"), &[], None, Some("$remote_ev"))
+                .as_deref(),
+            Some("$remote_ev")
+        );
+        assert_eq!(
+            select_latest_read_target_id(Some("$dot_msg"), &[], None, None).as_deref(),
+            Some("$dot_msg")
+        );
+        assert_eq!(
+            select_latest_read_target_id(Some("local-123"), &[], None, None),
+            None
+        );
     }
 }

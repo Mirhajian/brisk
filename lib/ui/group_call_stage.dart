@@ -928,7 +928,7 @@ class _GroupCallStageState extends State<GroupCallStage> {
 
 /// Builds sample tiles from room members when MatrixRTC isn't live yet so the
 /// layout engine (Grid / Speaker / Multi-pin / Drag / Resize / Double-click)
-/// can be verified directly inside the macOS app without modifying example.com.
+/// can be verified directly inside the macOS app without modifying example.org.
 List<CallTile> buildPreviewTiles(String selfName, List<String> memberNames) {
   final tiles = <CallTile>[
     CallTile(

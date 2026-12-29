@@ -15,8 +15,8 @@ void main() {
       10000,
       (i) => ChatMessage(
         id: '\$ev-$i',
-        roomId: '!perf:example.com',
-        senderId: i.isEven ? '@alice:example.com' : '@bob:example.com',
+        roomId: '!perf:example.org',
+        senderId: i.isEven ? '@alice:example.org' : '@bob:example.org',
         senderName: i.isEven ? 'alice' : 'bob',
         body: i % 5 == 0
             ? 'پیام شماره $i تست راست‌به‌چپ فارسی'

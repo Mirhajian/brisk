@@ -10,15 +10,15 @@
       "appearance": "dark",
       "value": {
         "linear-gradient": [
-          "extended-srgb:0.043,0.067,0.106,1.0",
-          "extended-srgb:0.075,0.133,0.220,1.0"
+          "extended-srgb:0.039,0.086,0.169,1.0",
+          "extended-srgb:0.078,0.188,0.369,1.0"
         ]
       }
     },
     {
       "appearance": "tinted",
       "value": {
-        "solid": "extended-srgb:0.102,0.133,0.180,1.0"
+        "solid": "extended-srgb:0.078,0.145,0.255,1.0"
       }
     }
   ],
@@ -28,8 +28,30 @@
         {
           "glass": false,
           "hidden": false,
+          "hidden-specializations": [
+            {
+              "appearance": "dark",
+              "value": true
+            }
+          ],
           "image-name": "brisk_logo.svg",
-          "name": "Brisk B Mark",
+          "name": "Brisk B Mark Light",
+          "position": {
+            "scale": 0.66,
+            "translation-in-points": [0, 0]
+          }
+        },
+        {
+          "glass": false,
+          "hidden": true,
+          "hidden-specializations": [
+            {
+              "appearance": "dark",
+              "value": false
+            }
+          ],
+          "image-name": "brisk_logo_light.svg",
+          "name": "Brisk B Mark Dark",
           "position": {
             "scale": 0.66,
             "translation-in-points": [0, 0]

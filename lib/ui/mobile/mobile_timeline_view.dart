@@ -229,7 +229,9 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     _highlightTimer?.cancel();
     _freshClearTimer?.cancel();
     _kbSwitchTimer?.cancel();
-    if (_lastReportedRoomId != null && _lastReportedScrolledUp == true) {
+    if (_lastReportedRoomId != null &&
+        _lastReportedScrolledUp == true &&
+        !widget.controller.isTimelineVisible) {
       widget.controller.setTimelineScrolledUp(_lastReportedRoomId!, false);
     }
     widget.controller.removeListener(_onControllerChanged);
@@ -389,6 +391,11 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     if (currentRoomId != _activeRoomId) {
       _syncRoomAndDraft(initial: false);
     } else {
+      if (currentRoomId != null &&
+          _lastReportedScrolledUp == true &&
+          !c.isTimelineScrolledUp(currentRoomId)) {
+        _lastReportedScrolledUp = false;
+      }
       final editing = c.editingMessage;
       final editingId = editing?.id;
       if (editingId != _lastEditingEventId) {
@@ -448,12 +455,15 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     _pendingKeyboardSwitchHeight = null;
 
     if (nextRoomId != null) {
+      c.setTimelineScrolledUp(nextRoomId, false);
+      _lastReportedScrolledUp = false;
       final savedThread = _adminBotThreadByRoom[nextRoomId];
       if (savedThread != null && c.adminBotThread != savedThread) {
         c.setAdminBotThread(savedThread);
       } else {
         _adminBotThreadByRoom.putIfAbsent(nextRoomId, () => c.adminBotThread);
       }
+      c.markSelectedRoomReadIfVisible();
     }
 
     final nextText = c.editingMessage?.body ??
@@ -1450,26 +1460,18 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
   Widget? _buildConnectivityBanner(AppStrings s) {
     final c = widget.controller;
-    if (c.syncState == SyncConnectionState.connecting) {
+    if (c.isSyncErrorBannerVisible) {
       return BriskStatusBanner(
-        message: s.isRtl ? 'در حال اتصال مجدد…' : 'Reconnecting…',
-        variant: BriskStatusBannerVariant.offline,
-        isPersian: s.isRtl,
-      );
-    }
-    if (c.syncState == SyncConnectionState.error) {
-      final err = c.syncError?.trim();
-      return BriskStatusBanner(
-        message: (err != null && err.isNotEmpty) ? err : s.syncError,
+        message: s.friendlySyncError(c.syncError),
         variant: BriskStatusBannerVariant.error,
+        actionLabel: s.retry,
+        onAction: () => unawaited(c.matrixService.startSync()),
         isPersian: s.isRtl,
       );
     }
     if (c.syncState == SyncConnectionState.disconnected) {
       return BriskStatusBanner(
-        message: s.isRtl
-            ? 'آفلاین — پیام‌ها پس از اتصال ارسال می‌شوند'
-            : 'Offline — messages will send when connected',
+        message: s.syncOfflineQueued,
         variant: BriskStatusBannerVariant.offline,
         isPersian: s.isRtl,
       );
@@ -1905,46 +1907,48 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       color: colors.surface1,
       child: Container(
         padding: EdgeInsets.fromLTRB(4, topInset, 8, 0),
-        height: topInset + _headerContentHeight,
+        constraints: BoxConstraints(minHeight: topInset + _headerContentHeight),
         decoration: BoxDecoration(
           border: Border(
             bottom: BorderSide(color: colors.borderSubtle, width: 1.0),
           ),
         ),
         child: Row(
-        children: [
-          // Leading back button (>= 44x44dp hit target) + optional unread pill
-          Semantics(
-            button: true,
-            label: s.back,
-            child: InkWell(
-              borderRadius: BriskRadius.sm,
-              onTap: widget.onBack,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  minWidth: BriskSpacing.minTouchTarget,
-                  minHeight: BriskSpacing.minTouchTarget,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(
-                        LucideIcons.chevronLeftDir,
-                        size: 24,
-                      ),
-                      if (unreadElsewhere > 0) ...[
-                        const SizedBox(width: 2),
-                        BriskBadge(count: unreadElsewhere, isPersian: isRtl),
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            // Leading back button (>= 44x44dp hit target) + optional unread pill
+            Semantics(
+              button: true,
+              label: s.back,
+              child: InkWell(
+                borderRadius: BriskRadius.sm,
+                onTap: widget.onBack,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: BriskSpacing.minTouchTarget,
+                    minHeight: BriskSpacing.minTouchTarget,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Icon(
+                          LucideIcons.chevronLeftDir,
+                          size: 24,
+                        ),
+                        if (unreadElsewhere > 0) ...[
+                          const SizedBox(width: 2),
+                          BriskBadge(count: unreadElsewhere, isPersian: isRtl),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
 
           // Center peer identity (>= 44dp tall hit target)
           Expanded(

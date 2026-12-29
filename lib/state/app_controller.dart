@@ -26,8 +26,10 @@ import '../services/legacy_saved_messages_cleanup.dart';
 import '../services/matrix_service.dart';
 import '../services/models.dart';
 import '../services/presence_store.dart';
+import '../services/rust_matrix_service.dart';
 import '../services/saved_messages_helpers.dart';
 import '../services/server_capabilities_service.dart';
+import '../services/server_url_utils.dart';
 
 enum AuthPhase { checking, loggedOut, loggingIn, loggedIn }
 
@@ -46,6 +48,8 @@ class AppController extends ChangeNotifier {
     AppUpdateService? updateService,
     this.defaultHomeserverUrl = '',
     Future<String> Function()? storePathResolver,
+    DateTime Function()? now,
+    bool? enableFirstLoginPreferencesOverride,
   })  : soundService = soundService ?? SoundService(),
         notificationService = notificationService ?? NotificationService(),
         appLockService = appLockService ?? AppLockService(),
@@ -57,7 +61,10 @@ class AppController extends ChangeNotifier {
         serverCapabilities =
             initialServerCapabilities ?? ServerCapabilities.unknown,
         updateService = updateService ?? AppUpdateService(),
-        _storePathResolver = storePathResolver {
+        _storePathResolver = storePathResolver,
+        _clock = now ?? DateTime.now,
+        _enableFirstLoginPreferencesOverride =
+            enableFirstLoginPreferencesOverride {
     _backgroundWatcher = BackgroundAccountWatcher(onAlert: _handleBackgroundAlert);
     this.presenceStore.addListener(_onPresenceStoreChanged);
   }
@@ -82,10 +89,31 @@ class AppController extends ChangeNotifier {
   final AppUpdateService updateService;
   final String defaultHomeserverUrl;
   final Future<String> Function()? _storePathResolver;
+  final DateTime Function() _clock;
+  final bool? _enableFirstLoginPreferencesOverride;
+
+  static const String kFirstLoginPrefsDoneKey = 'brisk_first_login_prefs_done_v1';
+
+  bool get _shouldPromptFirstLoginPreferences {
+    final override = _enableFirstLoginPreferencesOverride;
+    if (override != null) return override;
+    if (kIsWeb) return true;
+    return !Platform.environment.containsKey('FLUTTER_TEST');
+  }
+
+  /// True only right after the user's first interactive sign-in/registration,
+  /// until skipped or completed. Never shown on session restore or 2nd account.
+  bool showFirstLoginPreferences = false;
+  bool _firstLoginPrefsDone = false;
+  bool _hasExplicitThemePref = false;
 
   /// Optional UI callback wired by Settings to open Privacy & Security →
   /// Encryption & Chat History directly.
   VoidCallback? onOpenEncryptionSettings;
+
+  /// Optional cleanup hook invoked before switching accounts or logging out
+  /// (e.g. wired by [BriskApp] to reset or terminate active calls).
+  Future<void> Function()? onAccountChangedOrLogout;
 
   AuthPhase authPhase = AuthPhase.checking;
   SessionInfo? session;
@@ -95,6 +123,11 @@ class AppController extends ChangeNotifier {
 
   final Map<String, int> _lastUnreadByRoom = {};
   final Map<String, String> _lastMarkedEventByRoom = {};
+  final Map<String, DateTime> _lastMarkReadAttemptAtByRoom = {};
+  static const Duration _markReadRetryCooldown = Duration(seconds: 2);
+  static const Duration syncErrorGraceWindow = Duration(seconds: 8);
+  DateTime? _syncErrorFirstSeenAt;
+  Timer? _syncErrorGraceTimer;
   final Map<String, bool> _scrolledUpByRoom = {};
   final Set<String> _notifiedEventIds = {};
   final Map<String, ({String preview, DateTime at})> _recentRoomStreamNotifs = {};
@@ -133,11 +166,11 @@ class AppController extends ChangeNotifier {
       savedMessagesRoomId == null ? null : _roomsById[savedMessagesRoomId!];
   BriskNotifSound notifSound = BriskNotifSound.chime;
   BriskRingtone callRingtone = BriskRingtone.warmMarimba;
-  String appIconStyle = 'midnight';
+  String appIconStyle = 'daylight';
 
   static const Set<String> _validAppIconStyles = {
-    'midnight',
     'daylight',
+    'midnight',
     'cobalt',
     'slate',
     'ocean',
@@ -155,7 +188,7 @@ class AppController extends ChangeNotifier {
 
   static String _normalizeAppIconStyle(String style) {
     final mapped = _legacyAppIconMap[style] ?? style;
-    return _validAppIconStyles.contains(mapped) ? mapped : 'midnight';
+    return _validAppIconStyles.contains(mapped) ? mapped : 'daylight';
   }
 
   static const MethodChannel _nativeAppChannel = MethodChannel('io.github.mirhajian.brisk/native');
@@ -168,7 +201,16 @@ class AppController extends ChangeNotifier {
   final ScopedChangeNotifier typingNotifier = ScopedChangeNotifier();
 
   bool _chatListVisibleReported = false;
-  (BriskThemePreset, BriskAccent, Brightness, bool, AppLanguage, AuthPhase)? _lastThemeSnap;
+  (
+    BriskThemePreset,
+    BriskAccent,
+    Brightness,
+    bool,
+    bool,
+    AppLanguage,
+    AuthPhase,
+    bool,
+  )? _lastThemeSnap;
   Object? _lastRoomsSnap;
   int _roomsVersion = 0;
   bool _timelineDirtyOnNotify = true;
@@ -205,7 +247,50 @@ class AppController extends ChangeNotifier {
   }
 
   SyncConnectionState syncState = SyncConnectionState.disconnected;
-  String? get syncError => matrixService.lastSyncError;
+
+  /// Always returns a sanitized sync error code (`offline`, `timeout`, `dns`,
+  /// `tls`, `auth`, `server`, `connection`) or `null` — never raw URLs or
+  /// internal exception details.
+  String? get syncError {
+    final raw = matrixService.lastSyncError;
+    if (raw == null || raw.trim().isEmpty) return null;
+    return RustMatrixService.sanitizeSyncErrorCode(raw);
+  }
+
+  /// Friendly localized sync error text for UI banners and popovers.
+  String get friendlySyncError => strings.friendlySyncError(syncError);
+
+  /// Whether a persistent sync error banner should be shown in the UI.
+  ///
+  /// Transient failures stay silent during [syncErrorGraceWindow] (~8 seconds)
+  /// so app switches, unlocks, and brief network handoffs never flash red
+  /// error banners.
+  bool get isSyncErrorBannerVisible {
+    if (syncState != SyncConnectionState.error) return false;
+    final firstAt = _syncErrorFirstSeenAt;
+    if (firstAt == null) return false;
+    return _clock().difference(firstAt) >= syncErrorGraceWindow;
+  }
+
+  /// Silently nudges the sync loop (e.g. on app resume, system wake, or
+  /// network change) without flashing an error banner.
+  Future<void> nudgeSilentReconnect({bool fromWakeOrResume = false}) async {
+    if (_disposed || session == null || authPhase != AuthPhase.loggedIn) return;
+    if (fromWakeOrResume) {
+      _syncErrorFirstSeenAt = null;
+      _syncErrorGraceTimer?.cancel();
+      _syncErrorGraceTimer = null;
+    }
+    if (fromWakeOrResume ||
+        syncState == SyncConnectionState.error ||
+        syncState == SyncConnectionState.disconnected) {
+      try {
+        await matrixService.startSync();
+      } catch (_) {
+        // Sync stream handles retries quietly within the grace window.
+      }
+    }
+  }
 
   List<RoomSummary> _allRooms = const [];
   final Map<String, List<ChatMessage>> _messagesByRoom = {};
@@ -299,8 +384,8 @@ class AppController extends ChangeNotifier {
   ChatMessage? replyingTo;
   ChatMessage? editingMessage;
 
-  Brightness brightness = Brightness.dark;
-  BriskThemePreset themePreset = BriskThemePreset.nightBlue;
+  Brightness brightness = Brightness.light;
+  BriskThemePreset themePreset = BriskThemePreset.dayCrisp;
   BriskAccent accent = BriskAccent.azure;
   ChatWallpaper wallpaper = ChatWallpaper.aurora;
   ChatColorMode chatColorMode = ChatColorMode.colorful;
@@ -815,6 +900,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool isTimelineVisible = true;
+
+  void setTimelineVisible(bool visible) {
+    if (isTimelineVisible == visible) return;
+    isTimelineVisible = visible;
+    if (visible) {
+      markSelectedRoomReadIfVisible();
+    }
+  }
+
   bool isTimelineScrolledUp(String roomId) => _scrolledUpByRoom[roomId] ?? false;
 
   void setTimelineScrolledUp(String roomId, bool scrolledUp) {
@@ -831,6 +926,7 @@ class AppController extends ChangeNotifier {
   bool isRoomActivelyVisible(String roomId) =>
       isWindowFocused &&
       !appLockService.isLocked &&
+      isTimelineVisible &&
       sidebarSection == AppSidebarSection.chats &&
       selectedRoomId == roomId &&
       !isTimelineScrolledUp(roomId);
@@ -1070,40 +1166,107 @@ class AppController extends ChangeNotifier {
 
   void markSelectedRoomReadIfVisible() {
     final roomId = selectedRoomId;
-    if (roomId == null || !isRoomActivelyVisible(roomId)) return;
-    final msgs = _messagesByRoom[roomId];
-    if (msgs == null || msgs.isEmpty) return;
-    final lastEvent = msgs.lastWhere(
-      (m) => !m.id.startsWith('local-'),
-      orElse: () => msgs.last,
-    );
-    if (lastEvent.id.startsWith('local-')) return;
-    if (_lastMarkedEventByRoom[roomId] == lastEvent.id) return;
-    _lastMarkedEventByRoom[roomId] = lastEvent.id;
-    unawaited(matrixService.markRead(roomId: roomId, eventId: lastEvent.id).catchError((_) {}));
+    if (roomId == null) return;
+    _triggerMarkRoomRead(roomId, _messagesByRoom[roomId]);
   }
 
   void _markLatestReadIfVisible(String roomId, List<ChatMessage> msgs) {
-    if (msgs.isEmpty || !isRoomActivelyVisible(roomId)) return;
-    final lastEvent = msgs.lastWhere(
-      (m) => !m.id.startsWith('local-'),
-      orElse: () => msgs.last,
+    _triggerMarkRoomRead(roomId, msgs);
+  }
+
+  void _triggerMarkRoomRead(String roomId, List<ChatMessage>? msgs) {
+    if (!isRoomActivelyVisible(roomId)) return;
+    final room = _roomsById[roomId];
+    if (room?.isInvite == true) return;
+    final hasUnread = (room?.unreadCount ?? 0) > 0;
+
+    String? targetEventId;
+    if (msgs != null && msgs.isNotEmpty) {
+      for (var i = msgs.length - 1; i >= 0; i--) {
+        if (!msgs[i].id.startsWith('local-')) {
+          targetEventId = msgs[i].id;
+          break;
+        }
+      }
+    }
+
+    if (targetEventId == null && !hasUnread) return;
+    final effectiveEventId = targetEventId ?? '';
+
+    final now = _clock();
+    final sameTarget = _lastMarkedEventByRoom[roomId] == effectiveEventId;
+    if (!hasUnread && effectiveEventId.isNotEmpty && sameTarget) {
+      return;
+    }
+    if (hasUnread && sameTarget) {
+      final lastAttempt = _lastMarkReadAttemptAtByRoom[roomId];
+      if (lastAttempt != null &&
+          now.difference(lastAttempt) < _markReadRetryCooldown) {
+        return;
+      }
+    }
+
+    _lastMarkReadAttemptAtByRoom[roomId] = now;
+    _lastMarkedEventByRoom[roomId] = effectiveEventId;
+
+    final gen = _accountGen;
+    unawaited(
+      matrixService
+          .markRead(roomId: roomId, eventId: effectiveEventId)
+          .then((_) async {
+        if (_disposed || gen != _accountGen) return;
+        if (hasUnread) {
+          // Optimistically zero the local unread badge immediately so leaving
+          // the chat before the 20s /v3/sync response never shows a stale count.
+          final idx = _allRooms.indexWhere((r) => r.id == roomId);
+          if (idx != -1 && _allRooms[idx].unreadCount > 0) {
+            final updated = List<RoomSummary>.from(_allRooms);
+            updated[idx] = _allRooms[idx].copyWith(unreadCount: 0);
+            _setAllRooms(updated);
+            notifyListeners();
+          }
+          final nextRooms =
+              await matrixService.loadRooms().catchError((_) => _allRooms);
+          if (_disposed || gen != _accountGen) return;
+          if (!_roomsListEqual(_allRooms, nextRooms)) {
+            _setAllRooms(nextRooms);
+            notifyListeners();
+          }
+        }
+      }).catchError((_) {
+        // Clear latches on failure so reopening or retrying immediately retries.
+        _lastMarkedEventByRoom.remove(roomId);
+        _lastMarkReadAttemptAtByRoom.remove(roomId);
+      }),
     );
-    if (lastEvent.id.startsWith('local-')) return;
-    if (_lastMarkedEventByRoom[roomId] == lastEvent.id) return;
-    _lastMarkedEventByRoom[roomId] = lastEvent.id;
-    unawaited(matrixService.markRead(roomId: roomId, eventId: lastEvent.id).catchError((_) {}));
   }
 
   Future<void> markRoomRead(String roomId) async {
     final msgs = _messagesByRoom[roomId];
+    String eventId = '';
     if (msgs != null && msgs.isNotEmpty) {
-      await matrixService.markRead(roomId: roomId, eventId: msgs.last.id).catchError((_) {});
-    } else {
-      final loaded = await matrixService.loadMessages(roomId, limit: 1).catchError((_) => <ChatMessage>[]);
-      if (loaded.isNotEmpty) {
-        await matrixService.markRead(roomId: roomId, eventId: loaded.last.id).catchError((_) {});
+      for (var i = msgs.length - 1; i >= 0; i--) {
+        if (!msgs[i].id.startsWith('local-')) {
+          eventId = msgs[i].id;
+          break;
+        }
       }
+    } else {
+      final loaded = await matrixService
+          .loadMessages(roomId, limit: 1)
+          .catchError((_) => <ChatMessage>[]);
+      if (loaded.isNotEmpty && !loaded.last.id.startsWith('local-')) {
+        eventId = loaded.last.id;
+      }
+    }
+    try {
+      await matrixService.markRead(roomId: roomId, eventId: eventId);
+      if (eventId.isNotEmpty) {
+        _lastMarkedEventByRoom[roomId] = eventId;
+      }
+    } catch (_) {
+      _lastMarkedEventByRoom.remove(roomId);
+      _lastMarkReadAttemptAtByRoom.remove(roomId);
     }
     final nextRooms = await matrixService.loadRooms().catchError((_) => _allRooms);
     if (_roomsListEqual(_allRooms, nextRooms)) return;
@@ -1201,6 +1364,16 @@ class AppController extends ChangeNotifier {
         notifyListeners();
         return;
       }
+      // Existing users restoring a session have already onboarded; never show
+      // first-login preferences or flip an unset legacy dark theme on upgrade.
+      if (!_firstLoginPrefsDone) {
+        _firstLoginPrefsDone = true;
+        unawaited(_savePref((p) => p.setBool(kFirstLoginPrefsDoneKey, true)));
+      }
+      if (!_hasExplicitThemePref && !useSystemTheme) {
+        themePreset = BriskThemePreset.nightBlue;
+        brightness = Brightness.dark;
+      }
       final storePath = await _resolveStorePath(userHint: saved.userId);
       final passphrase = await _resolvePassphrase();
       await matrixService.restoreSession(
@@ -1227,17 +1400,31 @@ class AppController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       final isDark = prefs.getBool('dark_theme');
+      final presetName = prefs.getString('theme_preset');
+      useSystemTheme = prefs.getBool('use_system_theme') ?? false;
+      _hasExplicitThemePref =
+          isDark != null || presetName != null || useSystemTheme;
+      _firstLoginPrefsDone = prefs.getBool(kFirstLoginPrefsDoneKey) ?? false;
       if (isDark != null) {
         brightness = isDark ? Brightness.dark : Brightness.light;
         themePreset = isDark ? BriskThemePreset.nightBlue : BriskThemePreset.dayCrisp;
       }
-      final presetName = prefs.getString('theme_preset');
       if (presetName != null) {
         for (final pr in BriskThemePreset.values) {
           if (pr.name == presetName) {
             themePreset = pr;
             brightness = pr.brightness;
           }
+        }
+      }
+      if (useSystemTheme) {
+        final sysBrightness =
+            WidgetsBinding.instance.platformDispatcher.platformBrightness;
+        brightness = sysBrightness;
+        if (themePreset.brightness != sysBrightness) {
+          themePreset = sysBrightness == Brightness.dark
+              ? BriskThemePreset.nightBlue
+              : BriskThemePreset.dayCrisp;
         }
       }
       final savedSidebar = prefs.getDouble('sidebar_width');
@@ -1253,7 +1440,6 @@ class AppController extends ChangeNotifier {
       sendOnEnter = prefs.getBool('send_on_enter') ?? sendOnEnter;
       notificationsEnabled = prefs.getBool('notifications_enabled') ?? notificationsEnabled;
       soundEnabled = prefs.getBool('sound_enabled') ?? soundEnabled;
-      useSystemTheme = prefs.getBool('use_system_theme') ?? false;
       final cmName = prefs.getString('chat_color_mode');
       if (cmName != null) {
         for (final m in ChatColorMode.values) {
@@ -1285,7 +1471,11 @@ class AppController extends ChangeNotifier {
         }
       }
       final lang = prefs.getString('lang');
-      if (lang == 'fa') language = AppLanguage.fa;
+      if (lang == 'fa') {
+        language = AppLanguage.fa;
+      } else if (lang == 'en') {
+        language = AppLanguage.en;
+      }
       final savedIcon = prefs.getString('app_icon_style');
       if (savedIcon != null && savedIcon.isNotEmpty) {
         final migrated = _normalizeAppIconStyle(savedIcon);
@@ -1346,27 +1536,66 @@ class AppController extends ChangeNotifier {
     required String username,
     required String password,
   }) async {
+    final parsedUrl = ServerUrlUtils.normalizeHomeserverInput(homeserverUrl);
+    if (!parsedUrl.isValid) {
+      authError = _friendlyServerInputError(parsedUrl.errorCode);
+      authPhase = AuthPhase.loggedOut;
+      notifyListeners();
+      return;
+    }
+
+    final normalizedUrl = parsedUrl.normalizedUrl!;
+    final normalizedHost = parsedUrl.host!;
+    final trimmedUser = username.trim();
+    final wasAddingAccount = isAddingAccount;
+    final previousSession = session;
+    final wasFirstAccount =
+        !wasAddingAccount && accounts.isEmpty && previousSession == null;
+
     authPhase = AuthPhase.loggingIn;
     authError = null;
     notifyListeners();
 
+    var pausedPreviousAccount = false;
+    var switchedBackendClient = false;
+
     try {
-      final fullHint = username.trim().startsWith('@')
-          ? username.trim()
-          : '@${username.trim()}:${Uri.tryParse(homeserverUrl.trim())?.host ?? 'example.com'}';
+      if (wasAddingAccount && previousSession != null) {
+        pausedPreviousAccount = true;
+        _stopTyping();
+        try {
+          await onAccountChangedOrLogout?.call();
+        } catch (_) {}
+        _backgroundWatcher.stop();
+        await _msgSub?.cancel();
+        _msgSub = null;
+        await matrixService.stopSync().catchError((_) {});
+        if (_disposed) return;
+      }
+
+      final fullHint = trimmedUser.startsWith('@')
+          ? trimmedUser
+          : '@$trimmedUser:$normalizedHost';
       final storePath = await _resolveStorePath(userHint: fullHint);
       if (_disposed) return;
       final passphrase = await _resolvePassphrase();
       if (_disposed) return;
+
       final info = await matrixService.loginPassword(
-        homeserverUrl: homeserverUrl.trim(),
-        username: username.trim(),
+        homeserverUrl: normalizedUrl,
+        username: trimmedUser,
         password: password,
         storePath: storePath,
         storePassphrase: passphrase,
       );
+      switchedBackendClient = true;
       if (_disposed) return;
-      _recordStoreOwner(storePath, info.userId);
+
+      final canonicalStorePath =
+          await _resolveStorePath(userHint: info.userId);
+      if (_disposed) return;
+      _recordStoreOwner(canonicalStorePath, info.userId);
+
       _saveCurrentAccountCache();
       ++_accountGen;
       serverCapabilities = ServerCapabilities.unknown;
@@ -1376,18 +1605,50 @@ class AppController extends ChangeNotifier {
       session = info;
       await _loadAccountPrefs(info.userId);
       isAddingAccount = false;
+      sidebarSection = AppSidebarSection.chats;
       _clearRoomState();
       unawaited(callHistoryStore.switchAccount(info.userId));
       unawaited(presenceStore.switchAccount(info.userId));
+      if (wasFirstAccount &&
+          !_firstLoginPrefsDone &&
+          _shouldPromptFirstLoginPreferences) {
+        showFirstLoginPreferences = true;
+      }
       authPhase = AuthPhase.loggedIn;
       notifyListeners();
-      if (_disposed) return;
-      await _afterLogin();
     } catch (e) {
       if (_disposed) return;
+      // Never log passwords or tokens — log only error runtimeType/code.
+      debugPrint(
+        '[BRISK_AUTH] login failed (${e.runtimeType}): ${_sanitizeAuthLog(e)}',
+      );
+      if (wasAddingAccount && previousSession != null && pausedPreviousAccount) {
+        if (switchedBackendClient) {
+          try {
+            final prevStore =
+                await _resolveStorePath(userHint: previousSession.userId);
+            final prevPass = await _resolvePassphrase();
+            await matrixService.restoreSession(
+              session: previousSession,
+              storePath: prevStore,
+              storePassphrase: prevPass,
+            );
+          } catch (_) {}
+        }
+      }
       authError = _friendlyError(e, action: 'sign in');
       authPhase = AuthPhase.loggedOut;
       notifyListeners();
+      return;
+    }
+
+    if (_disposed) return;
+    try {
+      await _afterLogin();
+    } catch (e) {
+      // Login already succeeded; surface post-login sync issue without bouncing
+      // back to LoginScreen with a misleading "Could not sign in" error.
+      debugPrint('[BRISK_AUTH] post-login sync error: ${_sanitizeAuthLog(e)}');
     }
   }
 
@@ -1397,25 +1658,67 @@ class AppController extends ChangeNotifier {
     required String password,
     String? registrationToken,
   }) async {
+    final parsedUrl = ServerUrlUtils.normalizeHomeserverInput(homeserverUrl);
+    if (!parsedUrl.isValid) {
+      authError = _friendlyServerInputError(parsedUrl.errorCode);
+      authPhase = AuthPhase.loggedOut;
+      notifyListeners();
+      return;
+    }
+
+    final normalizedUrl = parsedUrl.normalizedUrl!;
+    final normalizedHost = parsedUrl.host!;
+    final trimmedUser = username.trim();
+    final wasAddingAccount = isAddingAccount;
+    final previousSession = session;
+    final wasFirstAccount =
+        !wasAddingAccount && accounts.isEmpty && previousSession == null;
+
     authPhase = AuthPhase.loggingIn;
     authError = null;
     notifyListeners();
 
+    var pausedPreviousAccount = false;
+    var switchedBackendClient = false;
+
     try {
-      final fullHint = username.trim().startsWith('@')
-          ? username.trim()
-          : '@${username.trim()}:${Uri.tryParse(homeserverUrl.trim())?.host ?? 'example.com'}';
+      if (wasAddingAccount && previousSession != null) {
+        pausedPreviousAccount = true;
+        _stopTyping();
+        try {
+          await onAccountChangedOrLogout?.call();
+        } catch (_) {}
+        _backgroundWatcher.stop();
+        await _msgSub?.cancel();
+        _msgSub = null;
+        await matrixService.stopSync().catchError((_) {});
+        if (_disposed) return;
+      }
+
+      final fullHint = trimmedUser.startsWith('@')
+          ? trimmedUser
+          : '@$trimmedUser:$normalizedHost';
       final storePath = await _resolveStorePath(userHint: fullHint);
+      if (_disposed) return;
       final passphrase = await _resolvePassphrase();
+      if (_disposed) return;
+
       final info = await matrixService.registerAccount(
-        homeserverUrl: homeserverUrl.trim(),
-        username: username.trim(),
+        homeserverUrl: normalizedUrl,
+        username: trimmedUser,
         password: password,
         registrationToken: registrationToken,
         storePath: storePath,
         storePassphrase: passphrase,
       );
-      _recordStoreOwner(storePath, info.userId);
+      switchedBackendClient = true;
+      if (_disposed) return;
+
+      final canonicalStorePath =
+          await _resolveStorePath(userHint: info.userId);
+      if (_disposed) return;
+      _recordStoreOwner(canonicalStorePath, info.userId);
+
       _saveCurrentAccountCache();
       ++_accountGen;
       serverCapabilities = ServerCapabilities.unknown;
@@ -1425,17 +1728,105 @@ class AppController extends ChangeNotifier {
       session = info;
       await _loadAccountPrefs(info.userId);
       isAddingAccount = false;
+      sidebarSection = AppSidebarSection.chats;
       _clearRoomState();
       unawaited(callHistoryStore.switchAccount(info.userId));
       unawaited(presenceStore.switchAccount(info.userId));
+      if (wasFirstAccount &&
+          !_firstLoginPrefsDone &&
+          _shouldPromptFirstLoginPreferences) {
+        showFirstLoginPreferences = true;
+      }
       authPhase = AuthPhase.loggedIn;
       notifyListeners();
-      await _afterLogin();
     } catch (e) {
+      if (_disposed) return;
+      debugPrint(
+        '[BRISK_AUTH] register failed (${e.runtimeType}): ${_sanitizeAuthLog(e)}',
+      );
+      if (wasAddingAccount && previousSession != null && pausedPreviousAccount) {
+        if (switchedBackendClient) {
+          try {
+            final prevStore =
+                await _resolveStorePath(userHint: previousSession.userId);
+            final prevPass = await _resolvePassphrase();
+            await matrixService.restoreSession(
+              session: previousSession,
+              storePath: prevStore,
+              storePassphrase: prevPass,
+            );
+          } catch (_) {}
+        }
+      }
       authError = _friendlyError(e, action: 'create account');
       authPhase = AuthPhase.loggedOut;
       notifyListeners();
+      return;
     }
+
+    if (_disposed) return;
+    try {
+      await _afterLogin();
+    } catch (e) {
+      debugPrint('[BRISK_AUTH] post-register sync error: ${_sanitizeAuthLog(e)}');
+    }
+  }
+
+  /// Changes the active account's password via Matrix UIAA.
+  /// Never logs passwords; throws a localized user-friendly error message on failure.
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+    required bool logoutDevices,
+  }) async {
+    if (session == null) {
+      throw Exception(
+        strings.isRtl ? 'هیچ حساب فعالی وارد نشده است.' : 'No active account.',
+      );
+    }
+    try {
+      await matrixService.changePassword(
+        currentPassword: currentPassword,
+        newPassword: newPassword,
+        logoutDevices: logoutDevices,
+      );
+    } catch (e) {
+      throw Exception(_friendlyError(e, action: 'change password'));
+    }
+  }
+
+  void completeFirstLoginPreferences() {
+    if (!showFirstLoginPreferences && _firstLoginPrefsDone) return;
+    showFirstLoginPreferences = false;
+    _firstLoginPrefsDone = true;
+    notifyListeners();
+    unawaited(_savePref((p) => p.setBool(kFirstLoginPrefsDoneKey, true)));
+  }
+
+  String _friendlyServerInputError(String? code) {
+    final fa = strings.isRtl;
+    if (code == 'empty') {
+      return fa
+          ? 'نشانی سرور را وارد کنید (مثلاً example.org).'
+          : 'Enter a server address (e.g. example.org).';
+    }
+    if (code == 'unsupported_scheme') {
+      return fa
+          ? 'فقط نشانی‌های امن https:// پشتیبانی می‌شوند.'
+          : 'Only https:// server addresses are supported.';
+    }
+    return fa
+        ? 'نشانی سرور معتبر نیست (مثلاً example.org).'
+        : 'Enter a valid server address (e.g. example.org).';
+  }
+
+  static String _sanitizeAuthLog(Object err) {
+    var msg = err.toString();
+    msg = msg.replaceAll(RegExp(r'https?://[^\s"\x27]+', caseSensitive: false), '[url]');
+    msg = msg.replaceAll(RegExp(r'\b(?:syt|syr|mct|mat)_[A-Za-z0-9._~+/=-]+'), '[token]');
+    msg = msg.replaceAll(RegExp(r'password["\x27:= ]+[^\s,}\]]+', caseSensitive: false), 'password=[redacted]');
+    if (msg.length > 200) msg = '${msg.substring(0, 200)}…';
+    return msg;
   }
 
   Future<void> _afterLogin() async {
@@ -1773,6 +2164,9 @@ class AppController extends ChangeNotifier {
       final wasLoading = _loadingRooms.contains(roomId);
       if (wasLoaded && !wasLoading && _messagesListEqual(prevMsgs, msgs)) {
         hasInitialRoomSnapshot = true;
+        if ((_roomsById[roomId]?.unreadCount ?? 0) > 0) {
+          _markLatestReadIfVisible(roomId, msgs);
+        }
         return;
       }
       final prevIds = hasInitialRoomSnapshot
@@ -1863,6 +2257,7 @@ class AppController extends ChangeNotifier {
             _onMessagesMutated();
             _loadedRooms.add(roomId);
             sendError = null;
+            _markLatestReadIfVisible(roomId, retryMsgs);
             notifyListeners();
           } catch (_) {}
         }));
@@ -2007,8 +2402,17 @@ class AppController extends ChangeNotifier {
   String _friendlyError(Object err, {String action = 'send message'}) {
     final raw = err.toString().toLowerCase();
     final fa = strings.isRtl;
-    final isAuth = action == 'sign in' || action == 'create account';
+    final isAuth = action == 'sign in' ||
+        action == 'create account' ||
+        action == 'change password';
     if (isAuth) {
+      if (raw.contains('m_user_deactivated') ||
+          raw.contains('user has been deactivated') ||
+          raw.contains('account deactivated')) {
+        return fa
+            ? 'این حساب غیرفعال شده است.'
+            : 'This account has been deactivated.';
+      }
       if (raw.contains('m_user_in_use') ||
           raw.contains('already taken') ||
           raw.contains('user already exists') ||
@@ -2055,23 +2459,89 @@ class AppController extends ChangeNotifier {
           raw.contains('invalid password') ||
           raw.contains('bad credentials') ||
           raw.contains('unauthorized')) {
+        if (action == 'change password') {
+          return fa
+              ? 'رمز عبور فعلی اشتباه است.'
+              : 'Current password is incorrect.';
+        }
         return fa
             ? 'نام کاربری یا رمز عبور اشتباه است.'
             : 'Incorrect username or password.';
       }
+      if (raw.contains('https_downgrade') ||
+          raw.contains('insecure http')) {
+        return fa
+            ? 'سرور به نشانی ناامن HTTP هدایت کرد و اتصال متوقف شد.'
+            : 'Server redirected to an insecure HTTP address. Connection blocked.';
+      }
+      if (raw.contains('tls') ||
+          raw.contains('ssl') ||
+          raw.contains('certificate') ||
+          raw.contains('rustls') ||
+          raw.contains('webpki') ||
+          raw.contains('handshake')) {
+        return fa
+            ? 'اتصال امن (TLS) با این سرور برقرار نشد. گواهی سرور را بررسی کنید.'
+            : 'Secure connection (TLS) failed. Check the server certificate.';
+      }
+      if (raw.contains('mismatchedaccount') ||
+          raw.contains("doesn't match the account in the constructor") ||
+          raw.contains('openstoreerror') ||
+          raw.contains('sqlite')) {
+        return fa
+            ? 'خطا در ذخیره‌سازی محلی حساب. لطفاً دوباره تلاش کنید.'
+            : 'Local account storage error. Please try again.';
+      }
+      if (raw.contains('platformexception') ||
+          raw.contains('keychain') ||
+          raw.contains('secitem')) {
+        return fa
+            ? 'دسترسی به حافظه امن سیستم (Keychain) با خطا مواجه شد.'
+            : 'Could not save credentials to system secure storage.';
+      }
       if (raw.contains('invalid url') ||
           raw.contains('missing scheme') ||
-          raw.contains('relativeurl')) {
+          raw.contains('relative url') ||
+          raw.contains('relativeurl') ||
+          raw.contains('invalidservername') ||
+          raw.contains('emptyhost') ||
+          raw.contains('invalidport') ||
+          raw.contains('invaliddomaincharacter')) {
         return fa
-            ? 'امکان اتصال به سرور وجود ندارد. اینترنت و نشانی سرور را بررسی کنید.'
-            : 'Could not reach the server. Check your connection and URL.';
+            ? 'نشانی سرور معتبر نیست. نشانی سرور را بررسی کنید.'
+            : 'Invalid server address. Check the server URL.';
+      }
+      if (raw.contains('autodiscovery') ||
+          raw.contains('well-known') ||
+          raw.contains('m_unrecognized') ||
+          raw.contains('non-json') ||
+          raw.contains('deserialization') ||
+          raw.contains('404')) {
+        if (action == 'change password') {
+          return fa
+              ? 'این سرور از تغییر رمز عبور در برنامه پشتیبانی نمی‌کند.'
+              : 'This server does not support changing passwords here.';
+        }
+        return fa
+            ? 'سرور ماتریکس در این نشانی پیدا نشد. نشانی سرور را بررسی کنید.'
+            : 'No Matrix server was found at this address. Check the server URL.';
+      }
+      if (raw.contains('500') ||
+          raw.contains('502') ||
+          raw.contains('503') ||
+          raw.contains('504') ||
+          raw.contains('bad gateway') ||
+          raw.contains('service unavailable')) {
+        return fa
+            ? 'سرور موقتاً در دسترس نیست. چند لحظه بعد دوباره تلاش کنید.'
+            : 'The server is temporarily unavailable. Please try again shortly.';
       }
     }
     if (raw.contains('timed out') || raw.contains('timeout')) {
       if (isAuth) {
         return fa
-            ? 'امکان اتصال به سرور وجود ندارد. اینترنت و نشانی سرور را بررسی کنید.'
-            : 'Could not reach the server. Check your connection and URL.';
+            ? 'پاسخ سرور بیش از حد طول کشید. اتصال اینترنت و نشانی سرور را بررسی کنید.'
+            : 'Server timed out. Check your internet connection and server address.';
       }
       if (action == 'send message') {
         return fa
@@ -2095,7 +2565,7 @@ class AppController extends ChangeNotifier {
       if (isAuth) {
         return fa
             ? 'امکان اتصال به سرور وجود ندارد. اینترنت و نشانی سرور را بررسی کنید.'
-            : 'Could not reach the server. Check your connection and URL.';
+            : 'Could not reach the server. Check your internet connection and server address.';
       }
       return fa
           ? 'مشکل در اتصال به سرور — دوباره تلاش کنید.'
@@ -2734,6 +3204,11 @@ class AppController extends ChangeNotifier {
       authError = null;
       authPhase = AuthPhase.loggedIn;
       notifyListeners();
+      unawaited(matrixService.startSync().catchError((_) {}));
+      if (selectedRoomId != null) {
+        unawaited(selectRoom(selectedRoomId!));
+      }
+      _syncBackgroundWatcher();
     }
   }
 
@@ -2819,15 +3294,21 @@ class AppController extends ChangeNotifier {
     // Stop outgoing typing and mark old account unavailable BEFORE switching client.
     _stopTyping();
     _announceOwnPresence('unavailable');
+    await (onAccountChangedOrLogout?.call() ?? Future<void>.value())
+        .catchError((_) {});
 
     final gen = ++_accountGen;
     isSwitchingAccount = true;
     isUpdating = true;
+    _syncErrorFirstSeenAt = null;
+    _syncErrorGraceTimer?.cancel();
+    _syncErrorGraceTimer = null;
     _backgroundWatcher.stop();
     _saveCurrentAccountCache();
     final hasCache = _restoreAccountCache(target.userId);
     _lastUnreadByRoom.clear();
     _lastMarkedEventByRoom.clear();
+    _lastMarkReadAttemptAtByRoom.clear();
     _scrolledUpByRoom.clear();
     _notifiedEventIds.clear();
     _recentRoomStreamNotifs.clear();
@@ -3001,6 +3482,7 @@ class AppController extends ChangeNotifier {
     _failedAvatarAt.clear();
     _lastUnreadByRoom.clear();
     _lastMarkedEventByRoom.clear();
+    _lastMarkReadAttemptAtByRoom.clear();
     _scrolledUpByRoom.clear();
     _notifiedEventIds.clear();
     _recentRoomStreamNotifs.clear();
@@ -3021,6 +3503,11 @@ class AppController extends ChangeNotifier {
   Future<void> logout() async {
     _stopTyping();
     _announceOwnPresence('offline');
+    await (onAccountChangedOrLogout?.call() ?? Future<void>.value())
+        .catchError((_) {});
+    _syncErrorFirstSeenAt = null;
+    _syncErrorGraceTimer?.cancel();
+    _syncErrorGraceTimer = null;
     _backgroundWatcher.stop();
     await _msgSub?.cancel();
     _msgSub = null;
@@ -3129,6 +3616,7 @@ class AppController extends ChangeNotifier {
 
   void setUseSystemTheme(bool enabled) {
     useSystemTheme = enabled;
+    _hasExplicitThemePref = true;
     if (enabled) {
       final sysBrightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
       themePreset = sysBrightness == Brightness.dark
@@ -3140,6 +3628,17 @@ class AppController extends ChangeNotifier {
     unawaited(_savePref((p) => p.setBool('use_system_theme', enabled)));
   }
 
+  void handlePlatformBrightnessChanged(Brightness sysBrightness) {
+    if (!useSystemTheme) return;
+    final nextPreset = sysBrightness == Brightness.dark
+        ? BriskThemePreset.nightBlue
+        : BriskThemePreset.dayCrisp;
+    if (brightness == sysBrightness && themePreset == nextPreset) return;
+    brightness = sysBrightness;
+    themePreset = nextPreset;
+    notifyListeners();
+  }
+
   void deselectRoom() {
     _stopTyping();
     selectedRoomId = null;
@@ -3148,6 +3647,7 @@ class AppController extends ChangeNotifier {
 
   void setThemePreset(BriskThemePreset next) {
     useSystemTheme = false;
+    _hasExplicitThemePref = true;
     themePreset = next;
     brightness = next.brightness;
     notifyListeners();
@@ -3237,10 +3737,15 @@ class AppController extends ChangeNotifier {
     unawaited(_savePref((p) => p.setString('wallpaper', next.name)));
   }
 
-  void toggleLanguage() {
-    language = language == AppLanguage.en ? AppLanguage.fa : AppLanguage.en;
+  void setLanguage(AppLanguage next) {
+    if (language == next) return;
+    language = next;
     notifyListeners();
     unawaited(_savePref((p) => p.setString('lang', language.name)));
+  }
+
+  void toggleLanguage() {
+    setLanguage(language == AppLanguage.en ? AppLanguage.fa : AppLanguage.en);
   }
 
   static bool _stringListsEqual(List<String> a, List<String> b) {
@@ -3374,8 +3879,31 @@ class AppController extends ChangeNotifier {
     _syncSub?.cancel();
     _syncSub = matrixService.syncStateStream.listen((state) {
       final nextUpdating = state == SyncConnectionState.syncing ? false : isUpdating;
-      if (state == SyncConnectionState.syncing && _pendingPinOps.isNotEmpty) {
-        unawaited(_flushPendingPinOps());
+      if (state == SyncConnectionState.syncing) {
+        _syncErrorFirstSeenAt = null;
+        _syncErrorGraceTimer?.cancel();
+        _syncErrorGraceTimer = null;
+        if (_pendingPinOps.isNotEmpty) {
+          unawaited(_flushPendingPinOps());
+        }
+      } else if (state == SyncConnectionState.disconnected) {
+        _syncErrorFirstSeenAt = null;
+        _syncErrorGraceTimer?.cancel();
+        _syncErrorGraceTimer = null;
+      } else if (state == SyncConnectionState.error) {
+        final now = _clock();
+        _syncErrorFirstSeenAt ??= now;
+        final elapsed = now.difference(_syncErrorFirstSeenAt!);
+        if (elapsed < syncErrorGraceWindow && _syncErrorGraceTimer == null) {
+          final remaining = syncErrorGraceWindow - elapsed;
+          _syncErrorGraceTimer = Timer(remaining, () {
+            _syncErrorGraceTimer = null;
+            if (!_disposed && syncState == SyncConnectionState.error) {
+              _timelineDirtyOnNotify = true;
+              notifyListeners();
+            }
+          });
+        }
       }
       if (syncState == state && isUpdating == nextUpdating) return;
       syncState = state;
@@ -3427,8 +3955,15 @@ class AppController extends ChangeNotifier {
       }
       if (selectedRoomId == null && filteredRooms.isNotEmpty) {
         unawaited(selectRoom(filteredRooms.first.id));
-      } else if (roomsChanged) {
-        notifyListeners();
+      } else {
+        if (selectedRoomId != null &&
+            (_roomsById[selectedRoomId!]?.unreadCount ?? 0) > 0 &&
+            isRoomActivelyVisible(selectedRoomId!)) {
+          markSelectedRoomReadIfVisible();
+        }
+        if (roomsChanged) {
+          notifyListeners();
+        }
       }
     });
 
@@ -3590,7 +4125,7 @@ class AppController extends ChangeNotifier {
     final trimmed = raw.trim().replaceFirst(RegExp(r'^@+'), '');
     if (trimmed.isEmpty) return '';
     if (trimmed.contains(':')) return '@$trimmed';
-    final server = session?.serverName ?? 'example.com';
+    final server = session?.serverName ?? 'example.org';
     return '@$trimmed:$server';
   }
 
@@ -3871,8 +4406,11 @@ class AppController extends ChangeNotifier {
     if (legacyDir.existsSync()) {
       final legacyOwner = _readStoreOwner(legacyPath);
       if (legacyOwner == userHint) return legacyPath;
-      // Legacy store without an owner marker: only reuse for the single/first account.
-      if (legacyOwner == null && (accounts.isEmpty || accounts.first.userId == userHint)) {
+      // Legacy store without an owner marker: only reuse for the single/first account
+      // and never while adding an additional account.
+      if (legacyOwner == null &&
+          !isAddingAccount &&
+          (accounts.isEmpty || accounts.first.userId == userHint)) {
         return legacyPath;
       }
     }
@@ -4185,9 +4723,11 @@ class AppController extends ChangeNotifier {
       themePreset,
       accent,
       brightness,
+      useSystemTheme,
       animationsEnabled,
       language,
       authPhase,
+      showFirstLoginPreferences,
     );
     if (_lastThemeSnap != nextThemeSnap) {
       _lastThemeSnap = nextThemeSnap;
@@ -4199,6 +4739,8 @@ class AppController extends ChangeNotifier {
       activeFolder,
       searchQuery,
       syncState,
+      isSyncErrorBannerVisible,
+      syncError,
       isUpdating,
       isSearchingUsers,
       userSearchResults.length,
@@ -4231,6 +4773,8 @@ class AppController extends ChangeNotifier {
     _typingTimer?.cancel();
     _typingRoomId = null;
     _lastTypingSentAt = null;
+    _syncErrorGraceTimer?.cancel();
+    _syncErrorGraceTimer = null;
     _backgroundWatcher.dispose();
     _syncSub?.cancel();
     _roomsSub?.cancel();

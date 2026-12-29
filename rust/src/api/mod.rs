@@ -1,4 +1,5 @@
 pub(crate) mod auth;
+pub(crate) mod call_events;
 pub(crate) mod crypto;
 pub mod matrix_api;
 pub(crate) mod rooms;

@@ -450,6 +450,12 @@ class BriskCallService : Service() {
             } catch (_: IllegalStateException) {
                 context.stopService(Intent(context, BriskCallService::class.java))
             }
+            try {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.cancel(NOTIFICATION_ID)
+            } catch (_: Exception) {
+                // Ignore if NotificationManager is unavailable.
+            }
         }
     }
 }

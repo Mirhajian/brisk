@@ -11,7 +11,8 @@ import '../../../state/app_controller.dart';
 import '../../design/design_system.dart';
 import '../settings_primitives.dart';
 
-/// Appearance & Language section with live message bubble preview.
+/// Appearance & Language section with 8 curated Light/Dark theme presets,
+/// genuine live swatch previews, and physical-right outgoing bubble preview.
 ///
 /// Strictly guards the macOS-only App Icon picker behind `!kIsWeb && Platform.isMacOS`.
 class AppearanceSettingsSection extends StatelessWidget {
@@ -26,18 +27,6 @@ class AppearanceSettingsSection extends StatelessWidget {
 
   bool get _isMacOS => !kIsWeb && Platform.isMacOS;
 
-  static String _accentLabel(BriskAccent accent, bool isRtl) {
-    if (!isRtl) return accent.label;
-    return switch (accent) {
-      BriskAccent.azure => 'کبالت',
-      BriskAccent.ocean => 'یخچالی',
-      BriskAccent.emerald => 'زمردی',
-      BriskAccent.amber => 'کهربایی',
-      BriskAccent.coral => 'زرشکی',
-      BriskAccent.indigo => 'نیلی',
-    };
-  }
-
   static String _wallpaperLabel(ChatWallpaper wp, bool isRtl) {
     if (!isRtl) return wp.label;
     return switch (wp) {
@@ -47,6 +36,34 @@ class AppearanceSettingsSection extends StatelessWidget {
       ChatWallpaper.forest => 'کاج آرام',
       ChatWallpaper.minimalDots => 'نقطه‌های ریز',
     };
+  }
+
+  Widget _buildPresetGrid(
+    List<BriskThemePreset> presets, {
+    required double maxWidth,
+    required bool isPersian,
+  }) {
+    final columns = maxWidth >= 520 ? 4 : 2;
+    final spacing = 10.0;
+    final cardWidth = (maxWidth - spacing * (columns - 1)) / columns;
+
+    return Wrap(
+      spacing: spacing,
+      runSpacing: spacing,
+      children: [
+        for (final preset in presets)
+          SizedBox(
+            width: cardWidth,
+            child: _ThemePresetCard(
+              preset: preset,
+              accent: controller.accent,
+              selected: controller.themePreset == preset,
+              isPersian: isPersian,
+              onTap: () => controller.setThemePreset(preset),
+            ),
+          ),
+      ],
+    );
   }
 
   @override
@@ -61,7 +78,7 @@ class AppearanceSettingsSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Theme
+        // Theme (4 Light + 4 Dark)
         SettingsGroupHeading(
           title: s.isRtl ? 'پوسته' : 'Theme',
           isPersian: s.isRtl,
@@ -70,33 +87,40 @@ class AppearanceSettingsSection extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           children: [
             LayoutBuilder(
-              builder: (context, constraints) {
-                final cards = <Widget>[
-                  for (final preset in BriskThemePreset.values)
-                    _ThemePresetCard(
-                      preset: preset,
-                      selected: c.themePreset == preset,
+              builder: (context, constraints) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    s.isRtl ? 'روشن' : 'Light',
+                    style: BriskType.caption(
                       isPersian: s.isRtl,
-                      expand: constraints.maxWidth >= 500,
-                      onTap: () => c.setThemePreset(preset),
+                      color: colors.textSecondary,
+                      weight: FontWeight.w600,
                     ),
-                ];
-                if (constraints.maxWidth >= 500) {
-                  return Row(
-                    children: [
-                      for (var i = 0; i < cards.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 10),
-                        Expanded(child: cards[i]),
-                      ],
-                    ],
-                  );
-                }
-                return Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: cards,
-                );
-              },
+                  ),
+                  const SizedBox(height: 8),
+                  _buildPresetGrid(
+                    BriskThemePreset.lightPresets,
+                    maxWidth: constraints.maxWidth,
+                    isPersian: s.isRtl,
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    s.isRtl ? 'تیره' : 'Dark',
+                    style: BriskType.caption(
+                      isPersian: s.isRtl,
+                      color: colors.textSecondary,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _buildPresetGrid(
+                    BriskThemePreset.darkPresets,
+                    maxWidth: constraints.maxWidth,
+                    isPersian: s.isRtl,
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 14),
             const SettingsDivider(indent: 0),
@@ -127,14 +151,15 @@ class AppearanceSettingsSection extends StatelessWidget {
               children: [
                 for (final accent in BriskAccent.values)
                   SettingsChoiceChip(
-                    label: _accentLabel(accent, s.isRtl),
+                    label: accent.labelFor(s.isRtl),
                     selected: c.accent == accent,
                     isPersian: s.isRtl,
                     leading: Container(
                       width: 12,
                       height: 12,
                       decoration: BoxDecoration(
-                        color: accent.color,
+                        color: BriskColors.forPreset(c.themePreset, accent)
+                            .brandPrimary,
                         shape: BoxShape.circle,
                         border: Border.all(
                           color: c.accent == accent
@@ -168,9 +193,7 @@ class AppearanceSettingsSection extends StatelessWidget {
                     subtitle: 'Left-to-right',
                     selected: c.language == AppLanguage.en,
                     isPersian: false,
-                    onTap: () {
-                      if (c.language != AppLanguage.en) c.toggleLanguage();
-                    },
+                    onTap: () => c.setLanguage(AppLanguage.en),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -180,9 +203,7 @@ class AppearanceSettingsSection extends StatelessWidget {
                     subtitle: 'راست‌به‌چپ · اعداد فارسی',
                     selected: c.language == AppLanguage.fa,
                     isPersian: true,
-                    onTap: () {
-                      if (c.language != AppLanguage.fa) c.toggleLanguage();
-                    },
+                    onTap: () => c.setLanguage(AppLanguage.fa),
                   ),
                 ),
               ],
@@ -190,7 +211,7 @@ class AppearanceSettingsSection extends StatelessWidget {
           ],
         ),
 
-        // Text Size + Live Bubble Preview
+        // Text Size + Live Bubble Preview (incoming physically left, outgoing physically right)
         const SizedBox(height: 22),
         SettingsGroupHeading(
           title: s.isRtl ? 'اندازه متن پیام' : 'Message text size',
@@ -216,6 +237,7 @@ class AppearanceSettingsSection extends StatelessWidget {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Container(
+                      key: const ValueKey('appearance-preview-incoming'),
                       constraints: const BoxConstraints(maxWidth: 280),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
@@ -223,7 +245,10 @@ class AppearanceSettingsSection extends StatelessWidget {
                       ),
                       decoration: BoxDecoration(
                         color: colors.bubbleIncoming,
-                        borderRadius: BriskRadius.md,
+                        borderRadius: BriskRadius.incomingBubble(
+                          isFirstInGroup: true,
+                          isLastInGroup: true,
+                        ),
                         border: Border.all(color: colors.borderSubtle),
                       ),
                       child: Text(
@@ -241,6 +266,7 @@ class AppearanceSettingsSection extends StatelessWidget {
                   Align(
                     alignment: Alignment.centerRight,
                     child: Container(
+                      key: const ValueKey('appearance-preview-outgoing'),
                       constraints: const BoxConstraints(maxWidth: 280),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
@@ -248,7 +274,10 @@ class AppearanceSettingsSection extends StatelessWidget {
                       ),
                       decoration: BoxDecoration(
                         color: colors.bubbleOutgoing,
-                        borderRadius: BriskRadius.md,
+                        borderRadius: BriskRadius.outgoingBubble(
+                          isFirstInGroup: true,
+                          isLastInGroup: true,
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -352,7 +381,7 @@ class AppearanceSettingsSection extends StatelessWidget {
           ],
         ),
 
-        // macOS-ONLY App Icon picker (hidden on Android, iOS, Windows, Linux!)
+        // macOS-ONLY App Icon picker (Daylight white icon listed first as default)
         if (_isMacOS) ...[
           const SizedBox(height: 22),
           SettingsGroupHeading(
@@ -367,8 +396,8 @@ class AppearanceSettingsSection extends StatelessWidget {
                 runSpacing: 12,
                 children: [
                   for (final spec in const [
-                    ('midnight', 'Midnight', 'نیمه‌شب'),
                     ('daylight', 'Daylight', 'روشن'),
+                    ('midnight', 'Midnight', 'نیمه‌شب'),
                     ('cobalt', 'Cobalt', 'کبالت'),
                     ('slate', 'Slate', 'اسلیت'),
                     ('ocean', 'Ocean', 'اقیانوس'),
@@ -401,39 +430,28 @@ class AppearanceSettingsSection extends StatelessWidget {
 class _ThemePresetCard extends StatelessWidget {
   const _ThemePresetCard({
     required this.preset,
+    required this.accent,
     required this.selected,
     required this.isPersian,
     required this.onTap,
-    this.expand = false,
   });
 
   final BriskThemePreset preset;
+  final BriskAccent accent;
   final bool selected;
   final bool isPersian;
   final VoidCallback onTap;
-  final bool expand;
 
   @override
   Widget build(BuildContext context) {
     final c = context.briskColors;
-    final swatchBg = preset.brightness == Brightness.dark
-        ? const Color(0xFF0D1117)
-        : const Color(0xFFF4F6F9);
-    final swatchCard = preset.brightness == Brightness.dark
-        ? const Color(0xFF1B2230)
-        : const Color(0xFFFFFFFF);
-    final label = switch (preset) {
-      BriskThemePreset.nightBlue => isPersian ? 'تیره کربنی' : 'Carbon Slate',
-      BriskThemePreset.tintedSlate => isPersian ? 'گرافیت عمیق' : 'Deep Graphite',
-      BriskThemePreset.dayClassic => isPersian ? 'چینی گرم' : 'Warm Porcelain',
-      BriskThemePreset.dayCrisp => isPersian ? 'چینی روشن' : 'Porcelain',
-    };
+    final preview = BriskColors.forPreset(preset, accent);
 
     return InkWell(
+      key: ValueKey('theme-preset-${preset.name}'),
       borderRadius: BriskRadius.sm,
       onTap: onTap,
       child: Container(
-        width: expand ? double.infinity : 132,
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: selected ? c.surfaceSelected : c.surface2,
@@ -446,59 +464,89 @@ class _ThemePresetCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // True live mini-chat preview using the preset's actual tokens
             Container(
-              height: 44,
+              height: 46,
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
-                color: swatchBg,
+                color: preview.canvas,
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: c.borderSubtle),
+                border: Border.all(color: preview.borderSubtle),
               ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 24,
-                    decoration: BoxDecoration(
-                      color: swatchCard,
-                      borderRadius: BorderRadius.circular(4),
+              child: Directionality(
+                textDirection: TextDirection.ltr,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 22,
+                      decoration: BoxDecoration(
+                        color: preview.surface1,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: preview.borderSubtle),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Container(
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: swatchCard,
-                            borderRadius: BorderRadius.circular(3),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FractionallySizedBox(
+                              widthFactor: 0.72,
+                              child: Container(
+                                height: 9,
+                                decoration: BoxDecoration(
+                                  color: preview.bubbleIncoming,
+                                  borderRadius: BorderRadius.circular(3),
+                                  border: Border.all(
+                                    color: preview.borderSubtle,
+                                    width: 0.75,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 5),
-                        Container(
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: c.brandPrimary,
-                            borderRadius: BorderRadius.circular(3),
+                          const SizedBox(height: 5),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: FractionallySizedBox(
+                              widthFactor: 0.76,
+                              child: Container(
+                                height: 9,
+                                decoration: BoxDecoration(
+                                  color: preview.bubbleOutgoing,
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 7),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: BriskType.caption(
-                isPersian: isPersian,
-                color: selected ? c.brandText : c.textPrimary,
-              ).copyWith(fontWeight: selected ? FontWeight.w600 : FontWeight.w500),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    preset.labelFor(isPersian),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.caption(
+                      isPersian: isPersian,
+                      color: selected ? c.brandText : c.textPrimary,
+                      weight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (selected)
+                  Icon(LucideIcons.check, size: 13, color: c.brandText),
+              ],
             ),
           ],
         ),
@@ -549,7 +597,8 @@ class _LanguageOption extends StatelessWidget {
                     style: BriskType.bodyCompact(
                       isPersian: isPersian,
                       color: selected ? c.brandText : c.textPrimary,
-                    ).copyWith(fontWeight: FontWeight.w600),
+                      weight: FontWeight.w600,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(

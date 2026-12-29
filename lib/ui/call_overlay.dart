@@ -4,16 +4,25 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/theme.dart';
+import '../platform/call_device_power_service.dart';
 import '../services/call_controller.dart';
+import '../services/call_diagnostics_service.dart';
 import '../services/call_models.dart';
 import 'design/design_system.dart';
+import 'widgets/motion.dart';
 
 class CallOverlayLayer extends StatefulWidget {
-  const CallOverlayLayer({super.key, required this.callController});
+  const CallOverlayLayer({
+    super.key,
+    required this.callController,
+    this.powerService,
+  });
 
   final CallController callController;
+  final CallDevicePowerService? powerService;
 
   @override
   State<CallOverlayLayer> createState() => _CallOverlayLayerState();
@@ -21,13 +30,162 @@ class CallOverlayLayer extends StatefulWidget {
 
 enum _PinnedTile { none, screen, remote, local }
 
+enum _OneToOneLayout { pip, equalSplit }
+
+enum _PipCorner { topLeft, topRight, bottomLeft, bottomRight }
+
+class _CallStrings {
+  const _CallStrings(this.isRtl);
+
+  final bool isRtl;
+
+  static _CallStrings of(BuildContext context) {
+    final locale = Localizations.maybeLocaleOf(context);
+    final rtl = Directionality.of(context) == TextDirection.rtl ||
+        locale?.languageCode == 'fa';
+    return _CallStrings(rtl);
+  }
+
+  String get browseChats => isRtl ? 'مشاهده گفتگوها' : 'Browse chats';
+  String get equalSplit => isRtl ? 'تقسیم مساوی' : 'Split view';
+  String get spotlightPip => isRtl ? 'نمای اصلی' : 'Spotlight';
+  String get switchToEqualSplit =>
+      isRtl ? 'تغییر به تقسیم مساوی ۵۰/۵۰' : 'Switch to 50/50 equal split';
+  String get switchToSpotlight =>
+      isRtl ? 'بازگشت به نمای اصلی' : 'Switch to spotlight PiP view';
+  String get tapToSwap => isRtl ? 'برای جابه‌جایی ضربه بزنید' : 'Tap to swap';
+  String get you => isRtl ? 'شما' : 'You';
+  String get peer => isRtl ? 'مخاطب' : 'Peer';
+  String get muted => isRtl ? 'بی‌صدا' : 'Muted';
+  String get cameraOff => isRtl ? 'دوربین خاموش' : 'Camera off';
+  String get incomingCall => isRtl ? 'تماس ورودی' : 'Incoming call';
+  String get incomingVideoCall =>
+      isRtl ? 'تماس تصویری ورودی…' : 'Incoming video call…';
+  String get incomingVoiceCall =>
+      isRtl ? 'تماس صوتی ورودی…' : 'Incoming voice call…';
+  String get calling => isRtl ? 'در حال تماس…' : 'Calling…';
+  String get connecting => isRtl ? 'در حال اتصال…' : 'Connecting…';
+  String get reconnecting => isRtl ? 'در حال اتصال مجدد…' : 'Reconnecting…';
+  String get yourScreen => isRtl ? 'صفحه شما' : 'Your screen';
+  String get youArePresenting =>
+      isRtl ? 'در حال اشتراک‌گذاری صفحه هستید' : 'You are presenting';
+  String peerPresenting(String name) =>
+      isRtl ? '$name در حال اشتراک صفحه است' : '$name is presenting';
+  String peerScreenCompact(String name) =>
+      isRtl ? '$name · صفحه' : '$name · Screen';
+  String peerPresentingFallback(String name) =>
+      isRtl ? '$name (اشتراک صفحه)' : '$name (presenting)';
+  String get stop => isRtl ? 'توقف' : 'Stop';
+}
+
 class _CallOverlayLayerState extends State<CallOverlayLayer> {
-  Offset _pipOffset = const Offset(20, 20);
+  late CallDevicePowerService _powerService;
   bool _drawingBoardOpen = false;
   bool _reactionPickerOpen = false;
   _PinnedTile _pinnedTile = _PinnedTile.none;
+  _OneToOneLayout _oneToOneLayout = _OneToOneLayout.pip;
+  bool _localIsPrimary = false;
+  _PipCorner _pipCorner = _PipCorner.bottomRight;
+  Offset? _pipDragPosition;
+  _OneToOneLayout? _savedLayoutBeforeScreenShare;
+  bool? _savedLocalPrimaryBeforeScreenShare;
   bool _wasPresenting = false;
   final List<_AnnotationStroke> _strokes = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _powerService = widget.powerService ?? CallDevicePowerService();
+    widget.callController.addListener(_onCallChanged);
+    _reconcileCallState(initial: true);
+    _syncPowerState();
+  }
+
+  @override
+  void didUpdateWidget(covariant CallOverlayLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.powerService != widget.powerService &&
+        widget.powerService != null) {
+      unawaited(_powerService.releaseAll());
+      _powerService = widget.powerService!;
+      _syncPowerState();
+    }
+    if (oldWidget.callController != widget.callController) {
+      oldWidget.callController.removeListener(_onCallChanged);
+      widget.callController.addListener(_onCallChanged);
+      _reconcileCallState(initial: false);
+      _syncPowerState();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.callController.removeListener(_onCallChanged);
+    unawaited(_powerService.releaseAll());
+    super.dispose();
+  }
+
+  void _onCallChanged() {
+    _reconcileCallState(initial: false);
+    _syncPowerState();
+  }
+
+  void _reconcileCallState({required bool initial}) {
+    final call = widget.callController;
+    if (call.phase == CallPhase.idle) {
+      _drawingBoardOpen = false;
+      _reactionPickerOpen = false;
+      _pinnedTile = _PinnedTile.none;
+      _oneToOneLayout = _OneToOneLayout.pip;
+      _localIsPrimary = false;
+      _pipCorner = _PipCorner.bottomRight;
+      _pipDragPosition = null;
+      _savedLayoutBeforeScreenShare = null;
+      _savedLocalPrimaryBeforeScreenShare = null;
+      _wasPresenting = false;
+      _strokes.clear();
+      return;
+    }
+
+    final isPresenting = call.screenSharing || call.remoteIsScreenSharing;
+    if (initial && isPresenting) {
+      _savedLayoutBeforeScreenShare = _oneToOneLayout;
+      _savedLocalPrimaryBeforeScreenShare = _localIsPrimary;
+      _pinnedTile = _PinnedTile.screen;
+    } else if (!_wasPresenting && isPresenting) {
+      // Auto-focus screen share as primary stage while saving previous 1:1 state.
+      _savedLayoutBeforeScreenShare = _oneToOneLayout;
+      _savedLocalPrimaryBeforeScreenShare = _localIsPrimary;
+      _pinnedTile = _PinnedTile.screen;
+    } else if (_wasPresenting && !isPresenting) {
+      // Smoothly restore the user's previous 1:1 layout when screen share stops.
+      if (_savedLayoutBeforeScreenShare != null) {
+        _oneToOneLayout = _savedLayoutBeforeScreenShare!;
+      }
+      if (_savedLocalPrimaryBeforeScreenShare != null) {
+        _localIsPrimary = _savedLocalPrimaryBeforeScreenShare!;
+      }
+      _savedLayoutBeforeScreenShare = null;
+      _savedLocalPrimaryBeforeScreenShare = null;
+      _pinnedTile = _PinnedTile.none;
+    }
+    _wasPresenting = isPresenting;
+  }
+
+  void _syncPowerState() {
+    final call = widget.callController;
+    unawaited(
+      _powerService.syncForCall(
+        isInCall: call.isInCall,
+        isVideo: call.isVideo,
+        screenSharing: call.screenSharing,
+        remoteIsScreenSharing: call.remoteIsScreenSharing,
+        speakerphoneOn: call.speakerphoneOn,
+        selectedAudioOutputId: call.selectedAudioOutputId,
+        audioOutputDevices: call.audioOutputDevices,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -36,18 +194,8 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
       builder: (_, _) {
         final call = widget.callController;
         if (call.phase == CallPhase.idle) {
-          _drawingBoardOpen = false;
-          _reactionPickerOpen = false;
-          _pinnedTile = _PinnedTile.none;
-          _wasPresenting = false;
-          _strokes.clear();
           return const SizedBox.shrink();
         }
-        final isPresenting = call.screenSharing || call.remoteIsScreenSharing;
-        if (_wasPresenting && !isPresenting && _pinnedTile == _PinnedTile.screen) {
-          _pinnedTile = _PinnedTile.none;
-        }
-        _wasPresenting = isPresenting;
 
         if (call.phase == CallPhase.incomingRinging) {
           return _IncomingCallBanner(call: call);
@@ -91,13 +239,52 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
 
         return _FullCallStage(
           call: call,
-          pipOffset: _pipOffset,
+          oneToOneLayout: _oneToOneLayout,
+          localIsPrimary: _localIsPrimary,
+          pipCorner: _pipCorner,
+          pipDragPosition: _pipDragPosition,
           pinnedTile: _pinnedTile,
           drawingBoardOpen: _drawingBoardOpen,
           reactionPickerOpen: _reactionPickerOpen,
           strokes: _strokes,
+          onToggleOneToOneLayout: () => setState(() {
+            _oneToOneLayout = _oneToOneLayout == _OneToOneLayout.pip
+                ? _OneToOneLayout.equalSplit
+                : _OneToOneLayout.pip;
+            _pipDragPosition = null;
+          }),
+          onSwapPrimaryPip: () => setState(() {
+            _localIsPrimary = !_localIsPrimary;
+          }),
           onPinTile: (tile) => setState(() {
             _pinnedTile = _pinnedTile == tile ? _PinnedTile.none : tile;
+          }),
+          onPipDragStart: (startPos) {
+            _pipDragPosition = startPos;
+          },
+          onPipDragDelta: (delta, minX, maxX, minY, maxY, fallbackStart) => setState(() {
+            final base = _pipDragPosition ?? fallbackStart;
+            _pipDragPosition = Offset(
+              (base.dx + delta.dx).clamp(minX, maxX),
+              (base.dy + delta.dy).clamp(minY, maxY),
+            );
+          }),
+          onPipDragFinish: (stageW, stageH, pipW, pipH, fallbackStart) => setState(() {
+            final current = _pipDragPosition ?? fallbackStart;
+            final centerX = current.dx + pipW * 0.5;
+            final centerY = current.dy + pipH * 0.5;
+            final rightHalf = centerX >= stageW * 0.5;
+            final bottomHalf = centerY >= stageH * 0.5;
+            if (rightHalf && bottomHalf) {
+              _pipCorner = _PipCorner.bottomRight;
+            } else if (!rightHalf && bottomHalf) {
+              _pipCorner = _PipCorner.bottomLeft;
+            } else if (rightHalf && !bottomHalf) {
+              _pipCorner = _PipCorner.topRight;
+            } else {
+              _pipCorner = _PipCorner.topLeft;
+            }
+            _pipDragPosition = null;
           }),
           onToggleDrawingBoard: () => setState(() {
             _drawingBoardOpen = !_drawingBoardOpen;
@@ -116,12 +303,6 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
             if (_strokes.isNotEmpty) _strokes.removeLast();
           }),
           onClearStrokes: () => setState(_strokes.clear),
-          onPipDrag: (delta) => setState(() {
-            _pipOffset = Offset(
-              (_pipOffset.dx - delta.dx).clamp(12, 900),
-              (_pipOffset.dy - delta.dy).clamp(12, 600),
-            );
-          }),
         );
       },
     );
@@ -135,15 +316,16 @@ class _IncomingCallBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final cs = _CallStrings.of(context);
     final size = MediaQuery.sizeOf(context);
     final safePadding = MediaQuery.paddingOf(context);
     final isNarrow = size.width < 860;
     final topOffset = isNarrow ? math.max(18.0, safePadding.top + 10.0) : 18.0;
-    final rightOffset = isNarrow ? 12.0 : 18.0;
+    final endOffset = isNarrow ? 12.0 : 18.0;
     final bannerWidth = isNarrow ? (size.width - 24.0).clamp(240.0, 340.0) : 340.0;
-    return Positioned(
+    return PositionedDirectional(
       top: topOffset,
-      right: rightOffset,
+      end: endOffset,
       child: Material(
         elevation: 12,
         color: p.headerBg,
@@ -171,13 +353,13 @@ class _IncomingCallBanner extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      call.peerName ?? 'Incoming call',
+                      call.peerName ?? cs.incomingCall,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                     ),
                     Text(
-                      call.isVideo ? 'Incoming video call…' : 'Incoming voice call…',
+                      call.isVideo ? cs.incomingVideoCall : cs.incomingVoiceCall,
                       style: TextStyle(fontSize: 11.5, color: p.mutedText),
                     ),
                   ],
@@ -320,12 +502,20 @@ String _peerInitial(String? peerName) {
 class _FullCallStage extends StatelessWidget {
   const _FullCallStage({
     required this.call,
-    required this.pipOffset,
+    required this.oneToOneLayout,
+    required this.localIsPrimary,
+    required this.pipCorner,
+    required this.pipDragPosition,
     required this.pinnedTile,
     required this.drawingBoardOpen,
     required this.reactionPickerOpen,
     required this.strokes,
+    required this.onToggleOneToOneLayout,
+    required this.onSwapPrimaryPip,
     required this.onPinTile,
+    required this.onPipDragStart,
+    required this.onPipDragDelta,
+    required this.onPipDragFinish,
     required this.onToggleDrawingBoard,
     required this.onCloseDrawingBoard,
     required this.onToggleReactionPicker,
@@ -333,16 +523,36 @@ class _FullCallStage extends StatelessWidget {
     required this.onAddStroke,
     required this.onUndoStroke,
     required this.onClearStrokes,
-    required this.onPipDrag,
   });
 
   final CallController call;
-  final Offset pipOffset;
+  final _OneToOneLayout oneToOneLayout;
+  final bool localIsPrimary;
+  final _PipCorner pipCorner;
+  final Offset? pipDragPosition;
   final _PinnedTile pinnedTile;
   final bool drawingBoardOpen;
   final bool reactionPickerOpen;
   final List<_AnnotationStroke> strokes;
+  final VoidCallback onToggleOneToOneLayout;
+  final VoidCallback onSwapPrimaryPip;
   final ValueChanged<_PinnedTile> onPinTile;
+  final ValueChanged<Offset> onPipDragStart;
+  final void Function(
+    Offset delta,
+    double minX,
+    double maxX,
+    double minY,
+    double maxY,
+    Offset fallbackStart,
+  ) onPipDragDelta;
+  final void Function(
+    double stageW,
+    double stageH,
+    double pipW,
+    double pipH,
+    Offset fallbackStart,
+  ) onPipDragFinish;
   final VoidCallback onToggleDrawingBoard;
   final VoidCallback onCloseDrawingBoard;
   final VoidCallback onToggleReactionPicker;
@@ -350,7 +560,6 @@ class _FullCallStage extends StatelessWidget {
   final ValueChanged<_AnnotationStroke> onAddStroke;
   final VoidCallback onUndoStroke;
   final VoidCallback onClearStrokes;
-  final ValueChanged<Offset> onPipDrag;
 
   Color _qualityColor(NetworkQuality q) => switch (q) {
         NetworkQuality.excellent => const Color(0xFF3CCB7F),
@@ -411,11 +620,15 @@ class _FullCallStage extends StatelessWidget {
     }
 
     final safePadding = MediaQuery.paddingOf(context);
+    final cs = _CallStrings.of(context);
     final isNarrow = size.width < 860;
     final isCompact = size.width < 560;
     final safeTop = isNarrow ? safePadding.top : 0.0;
     final safeBottom = isNarrow ? safePadding.bottom : 0.0;
     final stageBottomPad = (isCompact ? 86.0 : 94.0) + safeBottom;
+    final showOneToOneSplitToggle = !call.isGroupCall &&
+        !_isAnyScreenSharing &&
+        (call.isVideo || _hasRemoteVideo || _hasLocalCamera);
 
     return Positioned.fill(
       child: Material(
@@ -446,6 +659,7 @@ class _FullCallStage extends StatelessWidget {
                                 return _buildStage(
                                   context: context,
                                   accent: p.accent,
+                                  cs: cs,
                                   remoteVal: remoteVal,
                                   localVal: localVal,
                                   remoteScreenVal: remoteScreenVal,
@@ -474,7 +688,7 @@ class _FullCallStage extends StatelessWidget {
                     children: [
                       if (compactTop)
                         IconButton(
-                          tooltip: 'Browse chats',
+                          tooltip: cs.browseChats,
                           icon: const Icon(Icons.chat_bubble_outline_rounded, color: Colors.white, size: 18),
                           onPressed: call.toggleStageExpanded,
                         )
@@ -482,7 +696,7 @@ class _FullCallStage extends StatelessWidget {
                         TextButton.icon(
                           style: TextButton.styleFrom(foregroundColor: Colors.white),
                           icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
-                          label: const Text('Browse chats'),
+                          label: Text(cs.browseChats),
                           onPressed: call.toggleStageExpanded,
                         ),
                       const Spacer(),
@@ -491,6 +705,14 @@ class _FullCallStage extends StatelessWidget {
                           mode: call.gridMode,
                           accent: p.accent,
                           onChanged: call.setGridMode,
+                        )
+                      else if (showOneToOneSplitToggle)
+                        _OneToOneLayoutToggle(
+                          layout: oneToOneLayout,
+                          accent: p.accent,
+                          compact: constraints.maxWidth < 520,
+                          strings: cs,
+                          onToggle: onToggleOneToOneLayout,
                         ),
                       const Spacer(),
                       if (call.phase == CallPhase.connected)
@@ -583,64 +805,6 @@ class _FullCallStage extends StatelessWidget {
                     ),
                   ),
                 ),
-              ),
-            // Draggable local camera PiP tile when not in Grid or Screen-share dock mode
-            if (_shouldShowFloatingPip)
-              ValueListenableBuilder<RTCVideoValue>(
-                valueListenable: call.localRenderer,
-                builder: (_, localVal, _) {
-                  final localPortrait = _isPortraitAspect(localVal.aspectRatio);
-                  final pipWidth = localPortrait ? 128.0 : 210.0;
-                  final pipHeight = localPortrait ? 196.0 : 128.0;
-                  final useContain = localPortrait || call.screenSharing;
-                  return Positioned(
-                    right: pipOffset.dx,
-                    bottom: 96 + safeBottom + pipOffset.dy,
-                    child: GestureDetector(
-                      onPanUpdate: (d) => onPipDrag(d.delta),
-                      child: Container(
-                        width: pipWidth,
-                        height: pipHeight,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF0A0F16),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: Colors.white24),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x66000000),
-                              blurRadius: 18,
-                              offset: Offset(0, 8),
-                            ),
-                          ],
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            RTCVideoView(
-                              call.localRenderer,
-                              mirror: false,
-                              objectFit: useContain
-                                  ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                                  : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                            ),
-                            if (call.micMuted)
-                              const Positioned(
-                                right: 8,
-                                top: 8,
-                                child: _MutedBadge(compact: true),
-                              ),
-                            Positioned(
-                              left: 8,
-                              bottom: 8,
-                              child: _TileBadge(label: call.screenSharing ? 'Your screen' : 'You'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
               ),
             // Transparent annotation / drawing board overlay over the stage
             if (drawingBoardOpen)
@@ -888,17 +1052,8 @@ class _FullCallStage extends StatelessWidget {
   }
 
   bool get _hasLocalCamera => call.isVideo && call.cameraEnabled;
-  bool get _hasLocalVideo => _hasLocalCamera || call.screenSharing;
   bool get _hasRemoteVideo => call.hasRemoteStream && (call.isVideo || call.remoteIsScreenSharing);
   bool get _isAnyScreenSharing => call.screenSharing || call.remoteIsScreenSharing;
-
-  bool get _shouldShowFloatingPip {
-    if (!_hasLocalVideo) return false;
-    if (_isAnyScreenSharing) return false;
-    if (call.gridMode == CallGridMode.spotlight) return true;
-    if (pinnedTile == _PinnedTile.remote) return true;
-    return false;
-  }
 
   RTCVideoViewObjectFit _smartFit({
     required double videoAspect,
@@ -916,24 +1071,119 @@ class _FullCallStage extends StatelessWidget {
         : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain;
   }
 
+  Widget _stageTransitionBuilder(Widget child, Animation<double> animation) {
+    final scale = Tween<double>(begin: 0.985, end: 1.0).animate(animation);
+    return FadeTransition(
+      opacity: animation,
+      child: ScaleTransition(
+        scale: scale,
+        child: child,
+      ),
+    );
+  }
+
+  Offset _cornerOffset({
+    required _PipCorner corner,
+    required double stageW,
+    required double stageH,
+    required double pipW,
+    required double pipH,
+    required double margin,
+  }) {
+    final maxLeft = math.max(margin, stageW - pipW - margin);
+    final maxTop = math.max(margin, stageH - pipH - margin);
+    return switch (corner) {
+      _PipCorner.topLeft => Offset(margin, margin),
+      _PipCorner.topRight => Offset(maxLeft, margin),
+      _PipCorner.bottomLeft => Offset(margin, maxTop),
+      _PipCorner.bottomRight => Offset(maxLeft, maxTop),
+    };
+  }
+
   Widget _buildStage({
     required BuildContext context,
     required Color accent,
+    required _CallStrings cs,
     required RTCVideoValue remoteVal,
     required RTCVideoValue localVal,
     required RTCVideoValue remoteScreenVal,
     required RTCVideoValue localScreenVal,
   }) {
+    final motionEnabled = BriskMotion.isEnabled(context);
+    final stageDuration = motionEnabled ? BriskDurations.panel : Duration.zero;
+    final swapDuration = motionEnabled ? BriskDurations.normal : Duration.zero;
     final remotePortrait = _isPortraitAspect(remoteVal.aspectRatio);
     final localPortrait = _isPortraitAspect(localVal.aspectRatio);
     final connected = call.phase == CallPhase.connected;
-    final peerLabel = call.peerName ?? 'Peer';
+    final peerLabel = call.peerName ?? cs.peer;
     final remoteSpeaking = connected && !call.remoteMuted;
     final localSpeaking = connected && !call.micMuted;
 
-    // 1. Presenting mode (local OR remote): unified Google Meet-style layout
-    // with large rounded presenter stage + side rail (>= 720) or bottom filmstrip (< 720).
-    // Supports dual-video remote webcam AND legacy single-track fallback cleanly.
+    Widget buildRemoteTile({required bool compact, Key? key}) {
+      if (_hasRemoteVideo) {
+        return KeyedSubtree(
+          key: key,
+          child: _ResponsiveVideoTile(
+            renderer: call.remoteRenderer,
+            videoAspect: remoteVal.aspectRatio,
+            mirror: false,
+            label: peerLabel,
+            isMuted: call.remoteMuted,
+            activeHalo: remoteSpeaking,
+            accent: accent,
+            fitBuilder: _smartFit,
+            compact: compact,
+          ),
+        );
+      }
+      return KeyedSubtree(
+        key: key,
+        child: _AvatarTile(
+          peerName: peerLabel,
+          subtitle: _phaseSubtitle(cs),
+          statusDetail: compact ? '' : call.statusDetail,
+          accent: accent,
+          isMuted: call.remoteMuted,
+          compact: compact,
+          activeHalo: remoteSpeaking,
+        ),
+      );
+    }
+
+    Widget buildLocalTile({required bool compact, Key? key}) {
+      if (_hasLocalCamera) {
+        return KeyedSubtree(
+          key: key,
+          child: _ResponsiveVideoTile(
+            renderer: call.localRenderer,
+            videoAspect: localVal.aspectRatio,
+            mirror: false,
+            label: cs.you,
+            isMuted: call.micMuted,
+            activeHalo: localSpeaking,
+            accent: accent,
+            fitBuilder: _smartFit,
+            compact: compact,
+          ),
+        );
+      }
+      return KeyedSubtree(
+        key: key,
+        child: _AvatarTile(
+          peerName: cs.you,
+          subtitle: call.micMuted ? cs.muted : cs.cameraOff,
+          accent: accent,
+          isMuted: call.micMuted,
+          compact: compact,
+          activeHalo: localSpeaking,
+        ),
+      );
+    }
+
+    late final Widget stageContent;
+
+    // 1. Presenting mode (local OR remote): auto-focus screen share as primary
+    // stage + participants in compact side rail (>= 720) or bottom filmstrip.
     if (_isAnyScreenSharing) {
       final isLocalPresenting = call.screenSharing;
       final presenterRenderer = isLocalPresenting
@@ -947,6 +1197,9 @@ class _FullCallStage extends StatelessWidget {
 
       Widget buildPresenterTile({required bool compact}) {
         return Container(
+          key: compact
+              ? const ValueKey('call_presenter_thumb')
+              : const ValueKey('call_presenter_primary'),
           decoration: BoxDecoration(
             color: const Color(0xFF0D1117),
             borderRadius: BorderRadius.circular(16),
@@ -964,14 +1217,17 @@ class _FullCallStage extends StatelessWidget {
                 mirror: false,
                 objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
               ),
-              Positioned(
-                left: compact ? 8 : 12,
+              PositionedDirectional(
+                start: compact ? 8 : 12,
                 top: compact ? 8 : 12,
-                right: compact ? 8 : null,
+                end: compact ? 8 : null,
                 child: _PresenterPill(
                   label: isLocalPresenting
-                      ? (compact ? 'Your screen' : 'You are presenting')
-                      : (compact ? '$peerLabel · Screen' : '$peerLabel is presenting'),
+                      ? (compact ? cs.yourScreen : cs.youArePresenting)
+                      : (compact
+                          ? cs.peerScreenCompact(peerLabel)
+                          : cs.peerPresenting(peerLabel)),
+                  stopLabel: cs.stop,
                   accent: accent,
                   compact: compact,
                   showStop: isLocalPresenting && !compact,
@@ -984,25 +1240,15 @@ class _FullCallStage extends StatelessWidget {
       }
 
       final remoteHasWebcam = call.remoteHasSeparateScreenTrack || !call.remoteIsScreenSharing;
-      Widget buildRemoteTile({required bool compact}) {
+      Widget buildPresentingRemoteTile({required bool compact}) {
         if (remoteHasWebcam && _hasRemoteVideo) {
-          return _ResponsiveVideoTile(
-            renderer: call.remoteRenderer,
-            videoAspect: remoteVal.aspectRatio,
-            mirror: false,
-            label: peerLabel,
-            isMuted: call.remoteMuted,
-            activeHalo: remoteSpeaking,
-            accent: accent,
-            fitBuilder: _smartFit,
-            compact: compact,
-          );
+          return buildRemoteTile(compact: compact);
         }
         return _AvatarTile(
           peerName: peerLabel,
           subtitle: call.remoteIsScreenSharing && !call.remoteHasSeparateScreenTrack
-              ? '$peerLabel (presenting)'
-              : _phaseSubtitle(),
+              ? cs.peerPresentingFallback(peerLabel)
+              : _phaseSubtitle(cs),
           accent: accent,
           isMuted: call.remoteMuted,
           compact: compact,
@@ -1010,43 +1256,29 @@ class _FullCallStage extends StatelessWidget {
         );
       }
 
-      Widget buildLocalTile({required bool compact}) {
-        if (_hasLocalCamera) {
-          return _ResponsiveVideoTile(
-            renderer: call.localRenderer,
-            videoAspect: localVal.aspectRatio,
-            mirror: false,
-            label: 'You',
-            isMuted: call.micMuted,
-            activeHalo: localSpeaking,
-            accent: accent,
-            fitBuilder: _smartFit,
-            compact: compact,
-          );
-        }
-        return _AvatarTile(
-          peerName: 'You',
-          subtitle: call.micMuted ? 'Muted' : 'Camera off',
-          accent: accent,
-          isMuted: call.micMuted,
-          compact: compact,
-          activeHalo: localSpeaking,
-        );
-      }
-
-      // Pin / swap focus support: tap any filmstrip tile to promote it.
       final activePin = pinnedTile == _PinnedTile.none ? _PinnedTile.screen : pinnedTile;
-      final Widget primaryStage = switch (activePin) {
-        _PinnedTile.remote => GestureDetector(
-            onTap: () => onPinTile(_PinnedTile.screen),
-            child: buildRemoteTile(compact: false),
-          ),
-        _PinnedTile.local => GestureDetector(
-            onTap: () => onPinTile(_PinnedTile.screen),
-            child: buildLocalTile(compact: false),
-          ),
-        _ => buildPresenterTile(compact: false),
-      };
+      final Widget primaryStage = AnimatedSwitcher(
+        duration: swapDuration,
+        switchInCurve: BriskCurves.emphasized,
+        switchOutCurve: BriskCurves.easeOut,
+        transitionBuilder: _stageTransitionBuilder,
+        child: switch (activePin) {
+          _PinnedTile.remote => GestureDetector(
+              key: const ValueKey('presenting_pin_remote'),
+              onTap: () => onPinTile(_PinnedTile.screen),
+              child: buildPresentingRemoteTile(compact: false),
+            ),
+          _PinnedTile.local => GestureDetector(
+              key: const ValueKey('presenting_pin_local'),
+              onTap: () => onPinTile(_PinnedTile.screen),
+              child: buildLocalTile(compact: false),
+            ),
+          _ => KeyedSubtree(
+              key: const ValueKey('presenting_pin_screen'),
+              child: buildPresenterTile(compact: false),
+            ),
+        },
+      );
 
       final stripEntries = <({Widget child, double aspect, _PinnedTile id})>[
         if (activePin != _PinnedTile.screen)
@@ -1057,7 +1289,7 @@ class _FullCallStage extends StatelessWidget {
           ),
         if (activePin != _PinnedTile.remote)
           (
-            child: buildRemoteTile(compact: true),
+            child: buildPresentingRemoteTile(compact: true),
             aspect: (remoteHasWebcam && remotePortrait) ? 3 / 4 : 16 / 10,
             id: _PinnedTile.remote,
           ),
@@ -1069,23 +1301,55 @@ class _FullCallStage extends StatelessWidget {
           ),
       ];
 
-      return LayoutBuilder(
-        builder: (_, constraints) {
-          final wide = constraints.maxWidth >= 720;
-          if (wide) {
-            return Row(
+      stageContent = KeyedSubtree(
+        key: const ValueKey('call_stage_screen_share'),
+        child: LayoutBuilder(
+          builder: (_, constraints) {
+            final wide = constraints.maxWidth >= 720;
+            if (wide) {
+              return Row(
+                children: [
+                  Expanded(child: primaryStage),
+                  const SizedBox(width: 14),
+                  SizedBox(
+                    width: 228,
+                    child: Center(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (int i = 0; i < stripEntries.length; i++) ...[
+                              if (i > 0) const SizedBox(height: 12),
+                              GestureDetector(
+                                onTap: () => onPinTile(stripEntries[i].id),
+                                child: AspectRatio(
+                                  aspectRatio: stripEntries[i].aspect,
+                                  child: stripEntries[i].child,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
+            return Column(
               children: [
                 Expanded(child: primaryStage),
-                const SizedBox(width: 14),
+                const SizedBox(height: 12),
                 SizedBox(
-                  width: 228,
+                  height: 112,
                   child: Center(
                     child: SingleChildScrollView(
-                      child: Column(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (int i = 0; i < stripEntries.length; i++) ...[
-                            if (i > 0) const SizedBox(height: 12),
+                            if (i > 0) const SizedBox(width: 10),
                             GestureDetector(
                               onTap: () => onPinTile(stripEntries[i].id),
                               child: AspectRatio(
@@ -1101,157 +1365,266 @@ class _FullCallStage extends StatelessWidget {
                 ),
               ],
             );
-          }
-          return Column(
-            children: [
-              Expanded(child: primaryStage),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 112,
-                child: Center(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (int i = 0; i < stripEntries.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 10),
-                          GestureDetector(
-                            onTap: () => onPinTile(stripEntries[i].id),
-                            child: AspectRatio(
-                              aspectRatio: stripEntries[i].aspect,
-                              child: stripEntries[i].child,
+          },
+        ),
+      );
+    } else if (!call.isGroupCall && (call.isVideo || _hasRemoteVideo || _hasLocalCamera)) {
+      // 2. 1:1 Video call: Spotlight/PiP (default) OR Equal Split (50/50).
+      if (oneToOneLayout == _OneToOneLayout.equalSplit) {
+        final remoteSplitTile = buildRemoteTile(
+          compact: false,
+          key: const ValueKey('call_split_remote'),
+        );
+        final localSplitTile = buildLocalTile(
+          compact: false,
+          key: const ValueKey('call_split_local'),
+        );
+        stageContent = KeyedSubtree(
+          key: const ValueKey('call_stage_equal_split'),
+          child: LayoutBuilder(
+            builder: (_, constraints) {
+              final landscape = constraints.maxWidth >= constraints.maxHeight;
+              if (landscape) {
+                return Row(
+                  children: [
+                    Expanded(child: remoteSplitTile),
+                    const SizedBox(width: 14),
+                    Expanded(child: localSplitTile),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  Expanded(child: remoteSplitTile),
+                  const SizedBox(height: 12),
+                  Expanded(child: localSplitTile),
+                ],
+              );
+            },
+          ),
+        );
+      } else {
+        // Default 1:1 Spotlight + draggable/tappable bottom-right PiP.
+        stageContent = KeyedSubtree(
+          key: const ValueKey('call_stage_pip'),
+          child: LayoutBuilder(
+            builder: (_, constraints) {
+              final stageW = constraints.maxWidth;
+              final stageH = constraints.maxHeight;
+              const pipMargin = 12.0;
+
+              final pipIsLocal = !localIsPrimary;
+              final pipPortrait = pipIsLocal
+                  ? (_hasLocalCamera && localPortrait)
+                  : (_hasRemoteVideo && remotePortrait);
+
+              final double maxPipW = math.max(96.0, stageW * 0.36);
+              final double maxPipH = math.max(72.0, stageH * 0.36);
+              final double pipW = pipPortrait
+                  ? (stageW < 520 ? 104.0 : 128.0).clamp(96.0, maxPipW)
+                  : (stageW < 520 ? 128.0 : 204.0).clamp(96.0, maxPipW);
+              final double pipH = pipPortrait
+                  ? (stageH < 520 ? 148.0 : 186.0).clamp(72.0, maxPipH)
+                  : (stageH < 520 ? 90.0 : 126.0).clamp(72.0, maxPipH);
+
+              final maxLeft = math.max(pipMargin, stageW - pipW - pipMargin);
+              final maxTop = math.max(pipMargin, stageH - pipH - pipMargin);
+
+              final rawPos = pipDragPosition ??
+                  _cornerOffset(
+                    corner: pipCorner,
+                    stageW: stageW,
+                    stageH: stageH,
+                    pipW: pipW,
+                    pipH: pipH,
+                    margin: pipMargin,
+                  );
+              final clampedLeft = rawPos.dx.clamp(pipMargin, maxLeft);
+              final clampedTop = rawPos.dy.clamp(pipMargin, maxTop);
+              final isDragging = pipDragPosition != null;
+
+              final primaryTile = AnimatedSwitcher(
+                duration: swapDuration,
+                switchInCurve: BriskCurves.emphasized,
+                switchOutCurve: BriskCurves.easeOut,
+                transitionBuilder: _stageTransitionBuilder,
+                child: localIsPrimary
+                    ? buildLocalTile(
+                        compact: false,
+                        key: const ValueKey('call_primary_local'),
+                      )
+                    : buildRemoteTile(
+                        compact: false,
+                        key: const ValueKey('call_primary_remote'),
+                      ),
+              );
+
+              final pipChild = AnimatedSwitcher(
+                duration: swapDuration,
+                switchInCurve: BriskCurves.emphasized,
+                switchOutCurve: BriskCurves.easeOut,
+                transitionBuilder: _stageTransitionBuilder,
+                child: pipIsLocal
+                    ? buildLocalTile(
+                        compact: true,
+                        key: const ValueKey('call_pip_local'),
+                      )
+                    : buildRemoteTile(
+                        compact: true,
+                        key: const ValueKey('call_pip_remote'),
+                      ),
+              );
+
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(child: primaryTile),
+                  AnimatedPositioned(
+                    key: const ValueKey('call_pip_positioned'),
+                    duration: (!motionEnabled || isDragging)
+                        ? Duration.zero
+                        : BriskDurations.panel,
+                    curve: BriskCurves.emphasized,
+                    left: clampedLeft,
+                    top: clampedTop,
+                    width: pipW,
+                    height: pipH,
+                    child: Semantics(
+                      button: true,
+                      label: cs.tapToSwap,
+                      child: Tooltip(
+                        message: cs.tapToSwap,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            key: const ValueKey('call_pip_tile'),
+                            onTap: onSwapPrimaryPip,
+                            onPanStart: (_) {
+                              onPipDragStart(Offset(clampedLeft, clampedTop));
+                            },
+                            onPanUpdate: (details) {
+                              onPipDragDelta(
+                                details.delta,
+                                pipMargin,
+                                maxLeft,
+                                pipMargin,
+                                maxTop,
+                                Offset(clampedLeft, clampedTop),
+                              );
+                            },
+                            onPanEnd: (_) {
+                              onPipDragFinish(
+                                stageW,
+                                stageH,
+                                pipW,
+                                pipH,
+                                Offset(clampedLeft, clampedTop),
+                              );
+                            },
+                            onPanCancel: () {
+                              onPipDragFinish(
+                                stageW,
+                                stageH,
+                                pipW,
+                                pipH,
+                                Offset(clampedLeft, clampedTop),
+                              );
+                            },
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.28),
+                                  width: 1.2,
+                                ),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: Color(0x66000000),
+                                    blurRadius: 16,
+                                    offset: Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(15),
+                                child: pipChild,
+                              ),
                             ),
                           ),
-                        ],
-                      ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-            ],
-          );
-        },
-      );
-    }
-
-    // 2. Spotlight mode (explicit or tap-to-pin on a grid tile).
-    if (call.gridMode == CallGridMode.spotlight || pinnedTile == _PinnedTile.remote) {
-      if (!_hasRemoteVideo) return _buildVoicePlaceholder(accent);
-      return GestureDetector(
-        onTap: pinnedTile == _PinnedTile.remote ? () => onPinTile(_PinnedTile.none) : null,
-        child: _VideoFrameTile(
-          renderer: call.remoteRenderer,
-          mirror: false,
-          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-          label: peerLabel,
-          isMuted: call.remoteMuted,
-          activeHalo: remoteSpeaking,
-          accent: accent,
-        ),
-      );
-    }
-
-    if (pinnedTile == _PinnedTile.local && _hasLocalCamera) {
-      return GestureDetector(
-        onTap: () => onPinTile(_PinnedTile.none),
-        child: _VideoFrameTile(
-          renderer: call.localRenderer,
-          mirror: false,
-          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-          label: 'You',
-          isMuted: call.micMuted,
-          activeHalo: localSpeaking,
-          accent: accent,
-        ),
-      );
-    }
-
-    // 3. Pure voice call with neither camera active (unless explicit Grid mode requested).
-    if (!_hasRemoteVideo && !_hasLocalCamera && call.gridMode != CallGridMode.grid) {
-      return _buildVoicePlaceholder(accent);
-    }
-
-    // 4. Google Meet-style balanced grid mode:
-    // Portrait (width < height) => stacked 1x2 equal rounded cards.
-    // Landscape/desktop (width >= height) => side-by-side 2x1 equal rounded cards.
-    final remoteTile = GestureDetector(
-      onTap: _hasRemoteVideo ? () => onPinTile(_PinnedTile.remote) : null,
-      child: _hasRemoteVideo
-          ? _ResponsiveVideoTile(
-              renderer: call.remoteRenderer,
-              videoAspect: remoteVal.aspectRatio,
-              mirror: false,
-              label: peerLabel,
-              isMuted: call.remoteMuted,
-              activeHalo: remoteSpeaking,
-              accent: accent,
-              fitBuilder: _smartFit,
-            )
-          : _AvatarTile(
-              peerName: peerLabel,
-              subtitle: _phaseSubtitle(),
-              statusDetail: call.statusDetail,
-              accent: accent,
-              isMuted: call.remoteMuted,
-              activeHalo: remoteSpeaking,
-            ),
-    );
-
-    final localTile = GestureDetector(
-      onTap: _hasLocalCamera ? () => onPinTile(_PinnedTile.local) : null,
-      child: _hasLocalCamera
-          ? _ResponsiveVideoTile(
-              renderer: call.localRenderer,
-              videoAspect: localVal.aspectRatio,
-              mirror: false,
-              label: 'You',
-              isMuted: call.micMuted,
-              activeHalo: localSpeaking,
-              accent: accent,
-              fitBuilder: _smartFit,
-            )
-          : _AvatarTile(
-              peerName: 'You',
-              subtitle: call.micMuted ? 'Muted' : 'Camera off',
-              accent: accent,
-              isMuted: call.micMuted,
-              activeHalo: localSpeaking,
-            ),
-    );
-
-    return LayoutBuilder(
-      builder: (_, constraints) {
-        final landscape = constraints.maxWidth >= constraints.maxHeight;
-        if (landscape) {
-          return Row(
-            children: [
-              Expanded(child: remoteTile),
-              const SizedBox(width: 14),
-              Expanded(child: localTile),
-            ],
-          );
-        }
-        return Column(
-          children: [
-            Expanded(child: remoteTile),
-            const SizedBox(height: 12),
-            Expanded(child: localTile),
-          ],
+                ],
+              );
+            },
+          ),
         );
-      },
+      }
+    } else if (call.isGroupCall && (call.gridMode == CallGridMode.spotlight || call.gridMode == CallGridMode.grid)) {
+      // 3. Group call fallback stage.
+      if (call.gridMode == CallGridMode.spotlight) {
+        stageContent = KeyedSubtree(
+          key: const ValueKey('call_stage_group_spotlight'),
+          child: _hasRemoteVideo
+              ? buildRemoteTile(compact: false)
+              : _buildVoicePlaceholder(accent, cs),
+        );
+      } else {
+        final remoteTile = buildRemoteTile(compact: false);
+        final localTile = buildLocalTile(compact: false);
+        stageContent = KeyedSubtree(
+          key: const ValueKey('call_stage_group_grid'),
+          child: LayoutBuilder(
+            builder: (_, constraints) {
+              final landscape = constraints.maxWidth >= constraints.maxHeight;
+              if (landscape) {
+                return Row(
+                  children: [
+                    Expanded(child: remoteTile),
+                    const SizedBox(width: 14),
+                    Expanded(child: localTile),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  Expanded(child: remoteTile),
+                  const SizedBox(height: 12),
+                  Expanded(child: localTile),
+                ],
+              );
+            },
+          ),
+        );
+      }
+    } else {
+      // 4. Pure voice call.
+      stageContent = KeyedSubtree(
+        key: const ValueKey('call_stage_voice'),
+        child: _buildVoicePlaceholder(accent, cs),
+      );
+    }
+
+    return AnimatedSwitcher(
+      key: const ValueKey('call_stage_switcher'),
+      duration: stageDuration,
+      switchInCurve: BriskCurves.emphasized,
+      switchOutCurve: BriskCurves.easeOut,
+      transitionBuilder: _stageTransitionBuilder,
+      child: stageContent,
     );
   }
 
-  String _phaseSubtitle() => switch (call.phase) {
-        CallPhase.outgoingRinging => 'Calling…',
-        CallPhase.connecting => 'Connecting…',
-        CallPhase.reconnecting => 'Reconnecting…',
+  String _phaseSubtitle(_CallStrings cs) => switch (call.phase) {
+        CallPhase.outgoingRinging => cs.calling,
+        CallPhase.connecting => cs.connecting,
+        CallPhase.reconnecting => cs.reconnecting,
         CallPhase.connected => call.formattedDuration,
         _ => '',
       };
 
-  Widget _buildVoicePlaceholder(Color accent) {
+  Widget _buildVoicePlaceholder(Color accent, _CallStrings cs) {
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1278,12 +1651,12 @@ class _FullCallStage extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           Text(
-            call.peerName ?? 'Call',
+            call.peerName ?? cs.peer,
             style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 6),
           Text(
-            _phaseSubtitle(),
+            _phaseSubtitle(cs),
             style: const TextStyle(color: Colors.white70, fontSize: 14),
           ),
           if (call.remoteMuted || call.micMuted) ...[
@@ -1294,9 +1667,9 @@ class _FullCallStage extends StatelessWidget {
               alignment: WrapAlignment.center,
               children: [
                 if (call.remoteMuted)
-                  _MutedBadge(label: '${call.peerName ?? "Peer"} · Muted'),
+                  _MutedBadge(label: '${call.peerName ?? cs.peer} · ${cs.muted}'),
                 if (call.micMuted)
-                  const _MutedBadge(label: 'You · Muted'),
+                  _MutedBadge(label: '${cs.you} · ${cs.muted}'),
               ],
             ),
           ],
@@ -1313,9 +1686,94 @@ class _FullCallStage extends StatelessWidget {
   }
 }
 
+class _OneToOneLayoutToggle extends StatelessWidget {
+  const _OneToOneLayoutToggle({
+    required this.layout,
+    required this.accent,
+    required this.compact,
+    required this.strings,
+    required this.onToggle,
+  });
+
+  final _OneToOneLayout layout;
+  final Color accent;
+  final bool compact;
+  final _CallStrings strings;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final motionEnabled = BriskMotion.isEnabled(context);
+    final duration = motionEnabled ? BriskDurations.normal : Duration.zero;
+    final isSplit = layout == _OneToOneLayout.equalSplit;
+    final icon = isSplit ? LucideIcons.pictureInPicture2 : LucideIcons.columns2;
+    final label = isSplit ? strings.spotlightPip : strings.equalSplit;
+    final tooltip = isSplit ? strings.switchToSpotlight : strings.switchToEqualSplit;
+
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        toggled: isSplit,
+        label: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(18),
+          child: InkWell(
+            key: const ValueKey('call_layout_split_toggle'),
+            borderRadius: BorderRadius.circular(18),
+            onTap: onToggle,
+            child: AnimatedContainer(
+              duration: duration,
+              curve: BriskCurves.easeOut,
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 10 : 12,
+                vertical: 6,
+              ),
+              decoration: BoxDecoration(
+                color: isSplit ? accent : const Color(0x990F172A),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: isSplit
+                      ? Colors.white.withValues(alpha: 0.24)
+                      : Colors.white.withValues(alpha: 0.16),
+                ),
+              ),
+              child: AnimatedSwitcher(
+                duration: duration,
+                switchInCurve: BriskCurves.easeOut,
+                switchOutCurve: BriskCurves.easeOut,
+                child: Row(
+                  key: ValueKey(isSplit),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, color: Colors.white, size: 15),
+                    if (!compact) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        label,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PresenterPill extends StatelessWidget {
   const _PresenterPill({
     required this.label,
+    required this.stopLabel,
     required this.accent,
     required this.compact,
     required this.showStop,
@@ -1323,6 +1781,7 @@ class _PresenterPill extends StatelessWidget {
   });
 
   final String label;
+  final String stopLabel;
   final Color accent;
   final bool compact;
   final bool showStop;
@@ -1372,11 +1831,11 @@ class _PresenterPill extends StatelessWidget {
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: onStop,
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   child: Text(
-                    'Stop',
-                    style: TextStyle(
+                    stopLabel,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
@@ -1677,6 +2136,7 @@ class _GridModeSwitcher extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final motionEnabled = BriskMotion.isEnabled(context);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -1691,16 +2151,19 @@ class _GridModeSwitcher extends StatelessWidget {
             value: CallGridMode.smart,
             label: 'Smart',
             icon: Icons.auto_awesome_mosaic_rounded,
+            motionEnabled: motionEnabled,
           ),
           _buildOption(
             value: CallGridMode.grid,
             label: 'Grid',
             icon: Icons.grid_view_rounded,
+            motionEnabled: motionEnabled,
           ),
           _buildOption(
             value: CallGridMode.spotlight,
             label: 'Spotlight',
             icon: Icons.center_focus_strong_rounded,
+            motionEnabled: motionEnabled,
           ),
         ],
       ),
@@ -1711,13 +2174,15 @@ class _GridModeSwitcher extends StatelessWidget {
     required CallGridMode value,
     required String label,
     required IconData icon,
+    required bool motionEnabled,
   }) {
     final selected = mode == value;
     return InkWell(
       borderRadius: BorderRadius.circular(16),
       onTap: () => onChanged(value),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
+        duration: motionEnabled ? BriskDurations.normal : Duration.zero,
+        curve: BriskCurves.easeOut,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
           color: selected ? accent : Colors.transparent,
@@ -1878,6 +2343,10 @@ class _DevicePickerPopover extends StatelessWidget {
                                 ],
                               ),
                             ),
+                            const Divider(height: 1, color: Colors.white10),
+                            _ExportDiagnosticsActionRow(
+                              recorder: call.diagnosticsRecorder,
+                            ),
                           ],
                         ),
                       ),
@@ -1888,6 +2357,93 @@ class _DevicePickerPopover extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _ExportDiagnosticsActionRow extends StatefulWidget {
+  const _ExportDiagnosticsActionRow({required this.recorder});
+
+  final CallDiagnosticsRecorder recorder;
+
+  @override
+  State<_ExportDiagnosticsActionRow> createState() =>
+      _ExportDiagnosticsActionRowState();
+}
+
+class _ExportDiagnosticsActionRowState
+    extends State<_ExportDiagnosticsActionRow> {
+  bool _exporting = false;
+  String? _status;
+
+  Future<void> _export() async {
+    if (_exporting) return;
+    setState(() {
+      _exporting = true;
+      _status = null;
+    });
+    final res = await CallDiagnosticsService.exportToFile(
+      recorder: widget.recorder,
+    );
+    if (!mounted) return;
+    setState(() {
+      _exporting = false;
+      if (res.cancelled) {
+        _status = null;
+      } else if (res.saved) {
+        final name = res.path == null
+            ? 'diagnostics.json'
+            : res.path!.split(RegExp(r'[/\\]')).last;
+        _status = 'Saved $name';
+      } else {
+        _status = 'Export failed';
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+      child: Row(
+        children: [
+          const Icon(LucideIcons.fileDown, color: Colors.white70, size: 17),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Export call diagnostics',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _status ?? 'Audio & network stats only (no IPs or tokens)',
+                  style: TextStyle(
+                    color: _status == null
+                        ? Colors.white54
+                        : const Color(0xFF4ADE80),
+                    fontSize: 11,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('call-popover-export-diagnostics-btn'),
+            onPressed: _exporting ? null : _export,
+            child: Text(_exporting ? 'Saving…' : 'Export'),
+          ),
+        ],
       ),
     );
   }

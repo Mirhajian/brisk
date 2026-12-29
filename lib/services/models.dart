@@ -44,7 +44,7 @@ class SessionInfo {
       userId: userId,
       deviceId: deviceId,
       homeserverUrl: homeserverUrl,
-      serverName: serverName ?? Uri.tryParse(homeserverUrl)?.host ?? 'example.com',
+      serverName: serverName ?? Uri.tryParse(homeserverUrl)?.host ?? 'example.org',
       accessToken: accessToken,
       refreshToken: map['refresh_token'] as String?,
     );
@@ -97,6 +97,47 @@ class RoomSummary {
   final List<String> pinnedEventIds;
   final String? avatarUrl;
   final String? directPeerUserId;
+
+  RoomSummary copyWith({
+    String? id,
+    String? displayName,
+    String? lastMessage,
+    int? unreadCount,
+    bool? isDirect,
+    bool? isEncrypted,
+    RoomEncryptionState? encryptionState,
+    bool? isAdminRoom,
+    bool? isPinned,
+    double? pinOrder,
+    bool? isInvite,
+    int? memberCount,
+    int? lastTimestampMs,
+    String? canonicalAlias,
+    String? topic,
+    List<String>? pinnedEventIds,
+    String? avatarUrl,
+    String? directPeerUserId,
+  }) =>
+      RoomSummary(
+        id: id ?? this.id,
+        displayName: displayName ?? this.displayName,
+        lastMessage: lastMessage ?? this.lastMessage,
+        unreadCount: unreadCount ?? this.unreadCount,
+        isDirect: isDirect ?? this.isDirect,
+        isEncrypted: isEncrypted ?? this.isEncrypted,
+        encryptionState: encryptionState ?? this.encryptionState,
+        isAdminRoom: isAdminRoom ?? this.isAdminRoom,
+        isPinned: isPinned ?? this.isPinned,
+        pinOrder: pinOrder ?? this.pinOrder,
+        isInvite: isInvite ?? this.isInvite,
+        memberCount: memberCount ?? this.memberCount,
+        lastTimestampMs: lastTimestampMs ?? this.lastTimestampMs,
+        canonicalAlias: canonicalAlias ?? this.canonicalAlias,
+        topic: topic ?? this.topic,
+        pinnedEventIds: pinnedEventIds ?? this.pinnedEventIds,
+        avatarUrl: avatarUrl ?? this.avatarUrl,
+        directPeerUserId: directPeerUserId ?? this.directPeerUserId,
+      );
 
   /// Canonical color-hash seed shared across chat list, chat header, and profile.
   String get avatarColorSeed => directPeerUserId ?? id;

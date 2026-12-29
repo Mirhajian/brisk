@@ -4,32 +4,58 @@ import '../ui/design/brisk_tokens.dart';
 
 /// Accent color choices derived from Brisk's palette (zero legacy third-party hexes).
 enum BriskAccent {
-  azure('Cobalt', Color(0xFF1554DF)),
-  ocean('Glacier', Color(0xFF0369A1)),
-  emerald('Emerald', Color(0xFF15803D)),
-  amber('Amber', Color(0xFFB45309)),
-  coral('Crimson', Color(0xFFC81E1E)),
-  indigo('Indigo', Color(0xFF4338CA));
+  azure('Cobalt', 'کبالت', Color(0xFF1554DF)),
+  ocean('Glacier', 'یخچالی', Color(0xFF0369A1)),
+  emerald('Emerald', 'زمردی', Color(0xFF157347)),
+  amber('Amber', 'کهربایی', Color(0xFFA14A07)),
+  coral('Crimson', 'زرشکی', Color(0xFFC21C1C)),
+  indigo('Indigo', 'نیلی', Color(0xFF4338CA));
 
-  const BriskAccent(this.label, this.color);
+  const BriskAccent(this.label, this.labelFa, this.color);
   final String label;
+  final String labelFa;
   final Color color;
+
+  String labelFor(bool isRtl) => isRtl ? labelFa : label;
 }
 
-/// Curated Brisk theme presets (enum names kept stable for persisted settings).
+/// Curated Brisk theme presets (existing 4 enum names kept stable for persisted
+/// settings, plus 4 new light/dark architectural themes = 8 total).
 enum BriskThemePreset {
-  nightBlue('Carbon Slate', Brightness.dark),
-  tintedSlate('Deep Graphite', Brightness.dark),
-  dayClassic('Warm Porcelain', Brightness.light),
-  dayCrisp('Porcelain', Brightness.light);
+  dayCrisp('Porcelain', 'چینی روشن', Brightness.light),
+  dayClassic('Warm Paper', 'کاغذ گرم', Brightness.light),
+  daySage('Botanical Sage', 'مریم‌گلی روشن', Brightness.light),
+  dayLavender('Mist Iris', 'زنبق روشن', Brightness.light),
+  nightBlue('Carbon Slate', 'آبی شب', Brightness.dark),
+  tintedSlate('Graphite', 'گرافیت تیره', Brightness.dark),
+  nightForest('Pine Night', 'کاج شب', Brightness.dark),
+  nightEspresso('Espresso', 'اسپرسو', Brightness.dark);
 
-  const BriskThemePreset(this.label, this.brightness);
+  const BriskThemePreset(this.label, this.labelFa, this.brightness);
   final String label;
+  final String labelFa;
   final Brightness brightness;
+
+  bool get isDark => brightness == Brightness.dark;
+  String labelFor(bool isRtl) => isRtl ? labelFa : label;
+
+  static const List<BriskThemePreset> lightPresets = <BriskThemePreset>[
+    dayCrisp,
+    dayClassic,
+    daySage,
+    dayLavender,
+  ];
+
+  static const List<BriskThemePreset> darkPresets = <BriskThemePreset>[
+    nightBlue,
+    tintedSlate,
+    nightForest,
+    nightEspresso,
+  ];
 }
 
 /// Legacy compatibility extension kept for untouched Phase 2D screens while
-/// sourcing all colors from Brisk's Porcelain / Carbon Slate + Cobalt Ink system.
+/// sourcing all colors from the active [BriskColors] preset + accent pair.
 class BriskPalette extends ThemeExtension<BriskPalette> {
   const BriskPalette({
     required this.sidebarBg,
@@ -77,101 +103,40 @@ class BriskPalette extends ThemeExtension<BriskPalette> {
 
   Color get outgoingBubble => outgoingBubbleBottom;
 
-  static BriskPalette forPreset(BriskThemePreset preset, Color accent) {
-    final c = preset.brightness == Brightness.dark
-        ? BriskColors.dark
-        : BriskColors.light;
+  static BriskPalette fromColors(BriskColors c) => BriskPalette(
+        sidebarBg: c.surface1,
+        headerBg: c.surface1,
+        chatBg: c.canvas,
+        infoBg: c.surface1,
+        surfaceElevated: c.elevated,
+        searchFill: c.surface2,
+        divider: c.borderSubtle,
+        incomingBubble: c.bubbleIncoming,
+        incomingBorder: c.borderSubtle,
+        outgoingBubbleTop: c.bubbleOutgoing,
+        outgoingBubbleBottom: c.bubbleOutgoing,
+        outgoingText: c.bubbleOutgoingText,
+        outgoingMeta: c.bubbleOutgoingMeta,
+        selectedChat: c.surfaceSelected,
+        hoverChat: c.surfaceHover,
+        codeBg: c.isDark ? c.canvas : c.surface2,
+        mutedText: c.textMuted,
+        datePillBg: c.surface2,
+        datePillText: c.textSecondary,
+        accent: c.brandPrimary,
+      );
 
-    return switch (preset) {
-      BriskThemePreset.nightBlue => BriskPalette(
-          sidebarBg: c.surface1,
-          headerBg: c.surface1,
-          chatBg: c.canvas,
-          infoBg: c.surface1,
-          surfaceElevated: c.elevated,
-          searchFill: c.surface2,
-          divider: c.borderSubtle,
-          incomingBubble: c.bubbleIncoming,
-          incomingBorder: c.borderSubtle,
-          outgoingBubbleTop: c.bubbleOutgoing,
-          outgoingBubbleBottom: c.bubbleOutgoing,
-          outgoingText: c.bubbleOutgoingText,
-          outgoingMeta: c.bubbleOutgoingMeta,
-          selectedChat: c.surfaceSelected,
-          hoverChat: c.surfaceHover,
-          codeBg: c.canvas,
-          mutedText: c.textMuted,
-          datePillBg: c.surface2,
-          datePillText: c.textSecondary,
-          accent: c.brandPrimary,
-        ),
-      BriskThemePreset.tintedSlate => BriskPalette(
-          sidebarBg: const Color(0xFF161A22),
-          headerBg: const Color(0xFF161A22),
-          chatBg: const Color(0xFF0F131A),
-          infoBg: const Color(0xFF161A22),
-          surfaceElevated: const Color(0xFF232938),
-          searchFill: const Color(0xFF1E2431),
-          divider: const Color(0xFF293244),
-          incomingBubble: const Color(0xFF1E2431),
-          incomingBorder: const Color(0xFF2B3548),
-          outgoingBubbleTop: c.bubbleOutgoing,
-          outgoingBubbleBottom: c.bubbleOutgoing,
-          outgoingText: c.bubbleOutgoingText,
-          outgoingMeta: c.bubbleOutgoingMeta,
-          selectedChat: c.surfaceSelected,
-          hoverChat: const Color(0xFF252D3D),
-          codeBg: const Color(0xFF0F131A),
-          mutedText: c.textMuted,
-          datePillBg: const Color(0xFF1E2431),
-          datePillText: c.textSecondary,
-          accent: c.brandPrimary,
-        ),
-      BriskThemePreset.dayClassic => BriskPalette(
-          sidebarBg: c.surface1,
-          headerBg: c.surface1,
-          chatBg: const Color(0xFFF2F4F7),
-          infoBg: c.surface1,
-          surfaceElevated: c.elevated,
-          searchFill: const Color(0xFFE9EEF4),
-          divider: c.borderSubtle,
-          incomingBubble: c.bubbleIncoming,
-          incomingBorder: c.borderSubtle,
-          outgoingBubbleTop: c.bubbleOutgoing,
-          outgoingBubbleBottom: c.bubbleOutgoing,
-          outgoingText: c.bubbleOutgoingText,
-          outgoingMeta: c.bubbleOutgoingMeta,
-          selectedChat: c.surfaceSelected,
-          hoverChat: c.surfaceHover,
-          codeBg: c.surface2,
-          mutedText: c.textMuted,
-          datePillBg: c.surface2,
-          datePillText: c.textSecondary,
-          accent: accent,
-        ),
-      BriskThemePreset.dayCrisp => BriskPalette(
-          sidebarBg: c.surface1,
-          headerBg: c.surface1,
-          chatBg: c.canvas,
-          infoBg: c.surface1,
-          surfaceElevated: c.elevated,
-          searchFill: c.surface2,
-          divider: c.borderSubtle,
-          incomingBubble: c.bubbleIncoming,
-          incomingBorder: c.borderSubtle,
-          outgoingBubbleTop: c.bubbleOutgoing,
-          outgoingBubbleBottom: c.bubbleOutgoing,
-          outgoingText: c.bubbleOutgoingText,
-          outgoingMeta: c.bubbleOutgoingMeta,
-          selectedChat: c.surfaceSelected,
-          hoverChat: c.surfaceHover,
-          codeBg: c.surface2,
-          mutedText: c.textMuted,
-          datePillBg: c.surface2,
-          datePillText: c.textSecondary,
-          accent: accent,
-        ),
-    };
+  static BriskPalette forPreset(
+    BriskThemePreset preset,
+    Color accent, {
+    BriskAccent? briskAccent,
+  }) {
+    final resolvedAccent = briskAccent ??
+        BriskAccent.values.firstWhere(
+          (a) => a.color.toARGB32() == accent.toARGB32(),
+          orElse: () => BriskAccent.azure,
+        );
+    return fromColors(BriskColors.forPreset(preset, resolvedAccent));
   }
 
   static BriskPalette dark(Color accent) =>
@@ -268,8 +233,8 @@ class BriskTheme {
             ? BriskThemePreset.nightBlue
             : BriskThemePreset.dayCrisp);
     final isDark = resolvedPreset.brightness == Brightness.dark;
-    final briskColors = isDark ? BriskColors.dark : BriskColors.light;
-    final palette = BriskPalette.forPreset(resolvedPreset, accent.color);
+    final briskColors = BriskColors.forPreset(resolvedPreset, accent);
+    final palette = BriskPalette.fromColors(briskColors);
 
     final scheme = ColorScheme(
       brightness: resolvedPreset.brightness,

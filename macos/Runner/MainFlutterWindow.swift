@@ -1,8 +1,10 @@
 import AVFoundation
 import Cocoa
+import CoreAudio
 import CoreMedia
 import CoreVideo
 import FlutterMacOS
+import IOKit.pwr_mgt
 import Intents
 import LocalAuthentication
 import UniformTypeIdentifiers
@@ -340,11 +342,19 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
   private var didSetupNotifications = false
   private var notificationAuthGranted = false
   private var focusObservers: [NSObjectProtocol] = []
+  private var wakeObserver: NSObjectProtocol?
   private var lastReportedFocus: Bool?
+  private var displaySleepAssertionID: IOPMAssertionID = 0
+  private var hasDisplaySleepAssertion = false
 
   deinit {
+    releaseDisplaySleepAssertion()
     for observer in focusObservers {
       NotificationCenter.default.removeObserver(observer)
+    }
+    if let wake = wakeObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(wake)
+      wakeObserver = nil
     }
   }
 
@@ -435,6 +445,17 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       case "clearNotificationAttachments":
         self.cleanupAllNotificationAttachments()
         result(true)
+      case "cancelNotification", "cancelCallNotifications":
+        let id = args?["id"] as? String
+        self.cancelNotification(id: id)
+        result(true)
+      case "setKeepScreenAwake":
+        let enabled = args?["enabled"] as? Bool ?? false
+        result(self.setKeepScreenAwake(enabled: enabled))
+      case "setProximityScreenOff":
+        result(true)
+      case "listNativeAudioDevices":
+        result(self.listNativeAudioDevices())
       case "showNotification":
         let id = args?["id"] as? String ?? UUID().uuidString
         let title = args?["title"] as? String ?? "Brisk"
@@ -470,6 +491,10 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
         var error: NSError?
         result(ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error))
       case "authenticateBiometrics":
+        guard NSApp.isActive && self.computeWindowFocused() else {
+          result(false)
+          return
+        }
         let reason = args?["reason"] as? String ?? "Unlock Brisk"
         let ctx = LAContext()
         var error: NSError?
@@ -539,8 +564,249 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
         }
       )
     }
+    focusObservers.append(
+      center.addObserver(forName: NSWindow.willCloseNotification, object: self, queue: .main) { [weak self] _ in
+        self?.releaseDisplaySleepAssertion()
+      }
+    )
+    wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didWakeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.nativeChannel?.invokeMethod("systemDidWake", arguments: nil)
+    }
     DispatchQueue.main.async { [weak self] in
       self?.reportWindowFocus()
+    }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    if (notification.object as? NSWindow) === self {
+      releaseDisplaySleepAssertion()
+    }
+  }
+
+  // MARK: - Display Wakelock (IOKit)
+
+  private func setKeepScreenAwake(enabled: Bool) -> Bool {
+    if !enabled {
+      releaseDisplaySleepAssertion()
+      return true
+    }
+    if hasDisplaySleepAssertion {
+      return true
+    }
+    var assertionID: IOPMAssertionID = 0
+    let status = IOPMAssertionCreateWithName(
+      kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+      IOPMAssertionLevel(kIOPMAssertionLevelOn),
+      "Brisk active video call or screen share" as CFString,
+      &assertionID
+    )
+    if status == kIOReturnSuccess {
+      displaySleepAssertionID = assertionID
+      hasDisplaySleepAssertion = true
+      return true
+    }
+    return false
+  }
+
+  private func releaseDisplaySleepAssertion() {
+    guard hasDisplaySleepAssertion else { return }
+    IOPMAssertionRelease(displaySleepAssertionID)
+    displaySleepAssertionID = 0
+    hasDisplaySleepAssertion = false
+  }
+
+  // MARK: - CoreAudio Device Enumeration
+
+  private func defaultCoreAudioDevice(selector: AudioObjectPropertySelector) -> AudioDeviceID {
+    var address = AudioObjectPropertyAddress(
+      mSelector: selector,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: AudioObjectPropertyElement(0)
+    )
+    var deviceID: AudioDeviceID = 0
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let status = AudioObjectGetPropertyData(
+      AudioObjectID(kAudioObjectSystemObject),
+      &address,
+      0,
+      nil,
+      &size,
+      &deviceID
+    )
+    return status == noErr ? deviceID : 0
+  }
+
+  private func coreAudioStringProperty(
+    deviceID: AudioDeviceID,
+    selector: AudioObjectPropertySelector
+  ) -> String? {
+    var address = AudioObjectPropertyAddress(
+      mSelector: selector,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: AudioObjectPropertyElement(0)
+    )
+    var cfString: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &cfString)
+    guard status == noErr, let value = cfString?.takeRetainedValue() else {
+      return nil
+    }
+    return value as String
+  }
+
+  private func coreAudioChannelCount(
+    deviceID: AudioDeviceID,
+    scope: AudioObjectPropertyScope
+  ) -> Int {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyStreamConfiguration,
+      mScope: scope,
+      mElement: AudioObjectPropertyElement(0)
+    )
+    var dataSize: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize) == noErr,
+          dataSize > 0
+    else {
+      return 0
+    }
+    let rawBuffer = UnsafeMutableRawPointer.allocate(
+      byteCount: Int(dataSize),
+      alignment: MemoryLayout<AudioBufferList>.alignment
+    )
+    defer { rawBuffer.deallocate() }
+    guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, rawBuffer) == noErr else {
+      return 0
+    }
+    let bufferListPtr = rawBuffer.assumingMemoryBound(to: AudioBufferList.self)
+    let buffers = UnsafeMutableAudioBufferListPointer(bufferListPtr)
+    var totalChannels = 0
+    for buffer in buffers {
+      totalChannels += Int(buffer.mNumberChannels)
+    }
+    return totalChannels
+  }
+
+  private func coreAudioTransportType(deviceID: AudioDeviceID) -> String {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyTransportType,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: AudioObjectPropertyElement(0)
+    )
+    var transport: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transport) == noErr else {
+      return "unknown"
+    }
+    switch transport {
+    case kAudioDeviceTransportTypeBuiltIn:
+      return "builtin"
+    case kAudioDeviceTransportTypeUSB:
+      return "usb"
+    case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE:
+      return "bluetooth"
+    case kAudioDeviceTransportTypeVirtual:
+      return "virtual"
+    case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate:
+      return "aggregate"
+    case kAudioDeviceTransportTypeAirPlay:
+      return "airplay"
+    case kAudioDeviceTransportTypeHDMI:
+      return "hdmi"
+    case kAudioDeviceTransportTypeDisplayPort:
+      return "displayport"
+    case kAudioDeviceTransportTypeThunderbolt:
+      return "thunderbolt"
+    case kAudioDeviceTransportTypePCI:
+      return "pci"
+    default:
+      return "unknown"
+    }
+  }
+
+  private func listNativeAudioDevices() -> [[String: Any]] {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyDevices,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: AudioObjectPropertyElement(0)
+    )
+    var dataSize: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(
+      AudioObjectID(kAudioObjectSystemObject),
+      &address,
+      0,
+      nil,
+      &dataSize
+    ) == noErr, dataSize > 0 else {
+      return []
+    }
+
+    let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+    var deviceIDs = [AudioDeviceID](repeating: 0, count: deviceCount)
+    guard AudioObjectGetPropertyData(
+      AudioObjectID(kAudioObjectSystemObject),
+      &address,
+      0,
+      nil,
+      &dataSize,
+      &deviceIDs
+    ) == noErr else {
+      return []
+    }
+
+    let defaultInputID = defaultCoreAudioDevice(selector: kAudioHardwarePropertyDefaultInputDevice)
+    let defaultOutputID = defaultCoreAudioDevice(selector: kAudioHardwarePropertyDefaultOutputDevice)
+
+    var results: [[String: Any]] = []
+    results.reserveCapacity(deviceIDs.count)
+    for deviceID in deviceIDs {
+      let uid = coreAudioStringProperty(deviceID: deviceID, selector: kAudioDevicePropertyDeviceUID) ?? ""
+      let name = coreAudioStringProperty(deviceID: deviceID, selector: kAudioDevicePropertyDeviceNameCFString) ?? ""
+      if uid.isEmpty && name.isEmpty { continue }
+      let isInput = coreAudioChannelCount(deviceID: deviceID, scope: kAudioDevicePropertyScopeInput) > 0
+      let isOutput = coreAudioChannelCount(deviceID: deviceID, scope: kAudioDevicePropertyScopeOutput) > 0
+      if !isInput && !isOutput { continue }
+      let transport = coreAudioTransportType(deviceID: deviceID)
+      results.append([
+        "deviceId": uid,
+        "name": name,
+        "transportType": transport,
+        "isInput": isInput,
+        "isOutput": isOutput,
+        "isDefaultInput": isInput && deviceID == defaultInputID,
+        "isDefaultOutput": isOutput && deviceID == defaultOutputID,
+      ])
+    }
+    return results
+  }
+
+  // MARK: - Notification Cancellation
+
+  private func cancelNotification(id: String?) {
+    let center = UNUserNotificationCenter.current()
+    if let targetId = id?.trimmingCharacters(in: .whitespacesAndNewlines), !targetId.isEmpty {
+      center.removeDeliveredNotifications(withIdentifiers: [targetId])
+      center.removePendingNotificationRequests(withIdentifiers: [targetId])
+      return
+    }
+    center.getDeliveredNotifications { notifications in
+      let callIds = notifications
+        .filter { $0.request.content.categoryIdentifier == "BRISK_CALL" }
+        .map { $0.request.identifier }
+      if !callIds.isEmpty {
+        center.removeDeliveredNotifications(withIdentifiers: callIds)
+      }
+    }
+    center.getPendingNotificationRequests { requests in
+      let callIds = requests
+        .filter { $0.content.categoryIdentifier == "BRISK_CALL" }
+        .map { $0.identifier }
+      if !callIds.isEmpty {
+        center.removePendingNotificationRequests(withIdentifiers: callIds)
+      }
     }
   }
 
@@ -767,7 +1033,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       "midnight", "daylight", "cobalt", "slate", "ocean", "mono",
     ]
     let mapped = legacyMap[style] ?? style
-    let clean = allowed.contains(mapped) ? mapped : "midnight"
+    let clean = allowed.contains(mapped) ? mapped : "daylight"
     var candidatePaths: [String] = []
     if let frameworksURL = Bundle.main.privateFrameworksURL {
       candidatePaths.append(
@@ -917,7 +1183,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       )
       candidatePaths.append(
         frameworksURL
-          .appendingPathComponent("App.framework/Resources/flutter_assets/assets/icons/brisk_midnight.png")
+          .appendingPathComponent("App.framework/Resources/flutter_assets/assets/icons/brisk_daylight.png")
           .path
       )
     }

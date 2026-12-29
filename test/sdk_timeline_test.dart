@@ -137,7 +137,7 @@ void main() {
     expect(typingTicks, 1);
 
     // 4. Actual theme change wakes themeNotifier, NOT typingNotifier.
-    ctrl.setThemePreset(BriskThemePreset.dayCrisp);
+    ctrl.setThemePreset(BriskThemePreset.nightBlue);
     expect(themeTicks, 1);
     expect(typingTicks, 1);
   });

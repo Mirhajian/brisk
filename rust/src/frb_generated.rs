@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -133767465;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1672729814;
 
 // Section: executor
 
@@ -181,6 +181,49 @@ fn wire__crate__api__matrix_api__cancel_pending_send_impl(
                         let output_ok = crate::api::matrix_api::cancel_pending_send(
                             api_room_id,
                             api_transaction_id,
+                        )
+                        .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__matrix_api__change_password_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "change_password",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_current_password = <String>::sse_decode(&mut deserializer);
+            let api_new_password = <String>::sse_decode(&mut deserializer);
+            let api_logout_devices = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok = crate::api::matrix_api::change_password(
+                            api_current_password,
+                            api_new_password,
+                            api_logout_devices,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -3202,192 +3245,193 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        5 => wire__crate__api__matrix_api__check_matrix_rtc_support_impl(
+        5 => wire__crate__api__matrix_api__change_password_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__matrix_api__check_matrix_rtc_support_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        6 => wire__crate__api__matrix_api__clear_cache_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__matrix_api__close_account_client_impl(
+        7 => wire__crate__api__matrix_api__clear_cache_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__matrix_api__close_account_client_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        8 => wire__crate__api__matrix_api__count_pending_sends_impl(
+        9 => wire__crate__api__matrix_api__count_pending_sends_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        9 => wire__crate__api__matrix_api__create_dm_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__matrix_api__create_group_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__matrix_api__decline_invite_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__matrix_api__delete_message_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__matrix_api__download_avatar_bytes_impl(
+        10 => wire__crate__api__matrix_api__create_dm_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__matrix_api__create_group_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__matrix_api__decline_invite_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__matrix_api__delete_message_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__matrix_api__download_avatar_bytes_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        14 => wire__crate__api__matrix_api__download_media_bytes_impl(
+        15 => wire__crate__api__matrix_api__download_media_bytes_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        15 => {
+        16 => {
             wire__crate__api__matrix_api__download_room_keys_impl(port, ptr, rust_vec_len, data_len)
         }
-        16 => wire__crate__api__matrix_api__edit_message_impl(port, ptr, rust_vec_len, data_len),
-        17 => {
+        17 => wire__crate__api__matrix_api__edit_message_impl(port, ptr, rust_vec_len, data_len),
+        18 => {
             wire__crate__api__matrix_api__enable_key_backup_impl(port, ptr, rust_vec_len, data_len)
         }
-        18 => wire__crate__api__matrix_api__ensure_saved_messages_room_impl(
+        19 => wire__crate__api__matrix_api__ensure_saved_messages_room_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        19 => {
+        20 => {
             wire__crate__api__matrix_api__export_room_keys_impl(port, ptr, rust_vec_len, data_len)
         }
-        20 => {
+        21 => {
             wire__crate__api__matrix_api__fetch_turn_server_impl(port, ptr, rust_vec_len, data_len)
         }
-        21 => wire__crate__api__matrix_api__forward_message_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__matrix_api__get_cache_usage_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__matrix_api__get_encryption_status_impl(
+        22 => wire__crate__api__matrix_api__forward_message_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__matrix_api__get_cache_usage_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__matrix_api__get_encryption_status_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        24 => wire__crate__api__matrix_api__get_my_profile_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__matrix_api__get_saved_messages_room_id_impl(
+        25 => wire__crate__api__matrix_api__get_my_profile_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__matrix_api__get_saved_messages_room_id_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        26 => wire__crate__api__matrix_api__get_use_sdk_timeline_impl(
+        27 => wire__crate__api__matrix_api__get_use_sdk_timeline_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        27 => wire__crate__api__sdk_timeline__get_use_sdk_timeline_impl(
+        28 => wire__crate__api__sdk_timeline__get_use_sdk_timeline_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        28 => {
+        29 => {
             wire__crate__api__matrix_api__get_user_presence_impl(port, ptr, rust_vec_len, data_len)
         }
-        29 => {
+        30 => {
             wire__crate__api__matrix_api__get_user_profile_impl(port, ptr, rust_vec_len, data_len)
         }
-        30 => {
+        31 => {
             wire__crate__api__matrix_api__import_room_keys_impl(port, ptr, rust_vec_len, data_len)
         }
-        31 => wire__crate__api__matrix_api__join_room_impl(port, ptr, rust_vec_len, data_len),
-        32 => {
+        32 => wire__crate__api__matrix_api__join_room_impl(port, ptr, rust_vec_len, data_len),
+        33 => {
             wire__crate__api__matrix_api__list_pending_sends_impl(port, ptr, rust_vec_len, data_len)
         }
-        33 => wire__crate__api__matrix_api__load_messages_impl(port, ptr, rust_vec_len, data_len),
-        34 => {
+        34 => wire__crate__api__matrix_api__load_messages_impl(port, ptr, rust_vec_len, data_len),
+        35 => {
             wire__crate__api__matrix_api__load_room_members_impl(port, ptr, rust_vec_len, data_len)
         }
-        35 => wire__crate__api__matrix_api__load_rooms_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__matrix_api__load_saved_message_tags_impl(
+        36 => wire__crate__api__matrix_api__load_rooms_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__matrix_api__load_saved_message_tags_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__api__matrix_api__load_sdk_timeline_messages_impl(
+        38 => wire__crate__api__matrix_api__load_sdk_timeline_messages_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        38 => wire__crate__api__matrix_api__login_password_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__matrix_api__logout_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__matrix_api__mark_read_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__matrix_api__paginate_sdk_timeline_backwards_impl(
+        39 => wire__crate__api__matrix_api__login_password_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__matrix_api__logout_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__matrix_api__mark_read_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__matrix_api__paginate_sdk_timeline_backwards_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        42 => wire__crate__api__matrix_api__pin_message_impl(port, ptr, rust_vec_len, data_len),
-        43 => {
+        43 => wire__crate__api__matrix_api__pin_message_impl(port, ptr, rust_vec_len, data_len),
+        44 => {
             wire__crate__api__matrix_api__register_account_impl(port, ptr, rust_vec_len, data_len)
         }
-        44 => {
+        45 => {
             wire__crate__api__matrix_api__remove_my_avatar_impl(port, ptr, rust_vec_len, data_len)
         }
-        45 => {
+        46 => {
             wire__crate__api__matrix_api__reset_recovery_key_impl(port, ptr, rust_vec_len, data_len)
         }
-        46 => {
+        47 => {
             wire__crate__api__matrix_api__restore_key_backup_impl(port, ptr, rust_vec_len, data_len)
         }
-        47 => wire__crate__api__matrix_api__restore_session_impl(port, ptr, rust_vec_len, data_len),
-        48 => {
+        48 => wire__crate__api__matrix_api__restore_session_impl(port, ptr, rust_vec_len, data_len),
+        49 => {
             wire__crate__api__matrix_api__retry_pending_send_impl(port, ptr, rust_vec_len, data_len)
         }
-        49 => wire__crate__api__matrix_api__search_users_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__matrix_api__send_call_event_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__matrix_api__send_file_attachment_impl(
+        50 => wire__crate__api__matrix_api__search_users_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__matrix_api__send_call_event_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__matrix_api__send_file_attachment_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        52 => wire__crate__api__matrix_api__send_reaction_impl(port, ptr, rust_vec_len, data_len),
-        53 => {
+        53 => wire__crate__api__matrix_api__send_reaction_impl(port, ptr, rust_vec_len, data_len),
+        54 => {
             wire__crate__api__matrix_api__send_reply_message_impl(port, ptr, rust_vec_len, data_len)
         }
-        54 => {
+        55 => {
             wire__crate__api__matrix_api__send_text_message_impl(port, ptr, rust_vec_len, data_len)
         }
-        55 => wire__crate__api__matrix_api__send_typing_impl(port, ptr, rust_vec_len, data_len),
-        56 => {
+        56 => wire__crate__api__matrix_api__send_typing_impl(port, ptr, rust_vec_len, data_len),
+        57 => {
             wire__crate__api__matrix_api__set_cache_policy_impl(port, ptr, rust_vec_len, data_len)
         }
-        57 => wire__crate__api__matrix_api__set_my_avatar_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__matrix_api__set_my_display_name_impl(
+        58 => wire__crate__api__matrix_api__set_my_avatar_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__matrix_api__set_my_display_name_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        59 => wire__crate__api__matrix_api__set_my_presence_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__matrix_api__set_room_pinned_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__matrix_api__set_saved_message_tags_impl(
+        60 => wire__crate__api__matrix_api__set_my_presence_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__matrix_api__set_room_pinned_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__matrix_api__set_saved_message_tags_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        62 => wire__crate__api__matrix_api__set_use_sdk_timeline_impl(
+        63 => wire__crate__api__matrix_api__set_use_sdk_timeline_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => wire__crate__api__sdk_timeline__set_use_sdk_timeline_impl(
+        64 => wire__crate__api__sdk_timeline__set_use_sdk_timeline_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        64 => wire__crate__api__matrix_api__start_sync_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__matrix_api__stop_sync_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__matrix_api__unpin_message_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__matrix_api__start_sync_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__matrix_api__stop_sync_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__matrix_api__unpin_message_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

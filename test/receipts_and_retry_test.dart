@@ -88,7 +88,7 @@ Future<AppController> _loggedInController(_RetryMatrixService matrix) async {
     username: 'alice',
     password: 'pw',
   );
-  await ctrl.selectRoom('!dm:example.com');
+  await ctrl.selectRoom('!dm:example.org');
   return ctrl;
 }
 
@@ -110,7 +110,7 @@ void main() {
     // Server marks it permanently failed.
     matrix.emitSendQueue(const SendQueueEvent(
       kind: 'send_error',
-      roomId: '!dm:example.com',
+      roomId: '!dm:example.org',
       transactionId: 'txn-1',
       status: PendingSendStatus.failedPermanent,
       error: 'network down',
@@ -133,7 +133,7 @@ void main() {
     // If it fails again and SDK emits retry_event, bubble MUST also clear failed status.
     matrix.emitSendQueue(const SendQueueEvent(
       kind: 'send_error',
-      roomId: '!dm:example.com',
+      roomId: '!dm:example.org',
       transactionId: 'txn-1',
       status: PendingSendStatus.failedPermanent,
       error: 'still down',
@@ -146,7 +146,7 @@ void main() {
     );
     matrix.emitSendQueue(const SendQueueEvent(
       kind: 'retry_event',
-      roomId: '!dm:example.com',
+      roomId: '!dm:example.org',
       transactionId: 'txn-1',
     ));
     await Future<void>.delayed(Duration.zero);
@@ -205,7 +205,7 @@ void main() {
         username: 'alice',
         password: 'pw',
       );
-      await ctrl.selectRoom('!dm:example.com');
+      await ctrl.selectRoom('!dm:example.org');
       await ctrl.sendMessage('mobile fail test');
     });
 

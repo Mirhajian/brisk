@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/UI-Flutter-0E1727?style=flat-square&labelColor=0B111B&color=0369A1" alt="Built with Flutter" />
   <img src="https://img.shields.io/badge/core-Rust%20matrix--sdk-0E1727?style=flat-square&labelColor=0B111B&color=15803D" alt="Powered by Rust matrix-sdk" />
   <img src="https://img.shields.io/badge/calls-WebRTC-0E1727?style=flat-square&labelColor=0B111B&color=4338CA" alt="WebRTC calls and screen sharing" />
-  <img src="https://img.shields.io/badge/version-v1.3.0-0E1727?style=flat-square&labelColor=0B111B&color=334155" alt="Version v1.3.0" />
+  <img src="https://img.shields.io/badge/version-v1.4.0-0E1727?style=flat-square&labelColor=0B111B&color=334155" alt="Version v1.4.0" />
 </p>
 
 ---
@@ -34,7 +34,7 @@
 ## Features
 
 ### Redesigned UI & Bilingual EN / FA RTL
-- **Calm, zero-blur design system**: crisp desktop, tablet, and mobile layouts built on four curated themes (`Carbon Slate`, `Deep Graphite`, `Warm Porcelain`, `Porcelain`) and six accent colors (`Cobalt`, `Glacier`, `Emerald`, `Amber`, `Crimson`, `Indigo`).
+- **Calm, zero-blur design system**: crisp desktop, tablet, and mobile layouts built on eight curated themes (`Porcelain`, `Warm Paper`, `Botanical Sage`, `Mist Iris`, `Carbon Slate`, `Graphite`, `Pine Night`, `Espresso`) with light mode by default and six accent colors (`Cobalt`, `Glacier`, `Emerald`, `Amber`, `Crimson`, `Indigo`).
 - **True bilingual localization**: full English and Persian interfaces with automatic per-message bidi/RTL detection, bundled `Vazirmatn` typography, and mirrored layouts that keep outgoing bubbles on the right and incoming bubbles on the left in both languages.
 - **Dedicated Settings workspace**: searchable split-view settings covering Account &amp; Profile, Privacy &amp; Security, Appearance &amp; Language, Notifications &amp; Sounds, Chat &amp; Calls, Data &amp; Storage, About Brisk, and quick access to the Admin Console.
 
@@ -81,7 +81,6 @@ Automated GitHub Actions workflows build signed/versioned release artifacts and 
 | --- | --- | --- |
 | **macOS (arm64)** | `Brisk-macOS-arm64-vX.Y.Z.dmg` | Drag **Brisk.app** into `/Applications` (macOS 12+) |
 | **Windows (x64 Installer)** | `Brisk-Windows-x64-Setup-vX.Y.Z.exe` | Standard Inno Setup installer (Windows 10/11 x64) |
-| **Windows (x64 Portable)** | `Brisk-Windows-x64-vX.Y.Z.zip` | Extract and run without installation (Windows 10/11 x64) |
 | **Android (arm64)** | `Brisk-Android-arm64-vX.Y.Z.apk` | Direct APK install for `arm64-v8a` (Android 12–16) |
 
 Every artifact is accompanied by a matching `.sha256` file so you can verify integrity before installing.

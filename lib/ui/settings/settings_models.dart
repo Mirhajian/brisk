@@ -214,6 +214,15 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
           'active sessions devices terminate logout sign out rename نشست فعال دستگاه پایان خروج',
       visibleWhen: (_, caps) => caps.canUseDevicesApi,
     ),
+    SettingsSearchEntry(
+      id: 'change_password',
+      category: SettingsCategory.privacy,
+      titleEn: 'Change password',
+      titleFa: 'تغییر رمز عبور',
+      keywords:
+          'change password update account credentials security logout devices تغییر رمز عبور گذرواژه امنیت خروج دستگاه',
+      visibleWhen: (_, caps) => caps.supportsChangePassword != false,
+    ),
     const SettingsSearchEntry(
       id: 'sign_out',
       category: SettingsCategory.privacy,
@@ -319,6 +328,13 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
       titleEn: 'Call connectivity check',
       titleFa: 'بررسی اتصال تماس',
       keywords: 'call turn stun matrixrtc livekit video voice تماس صوتی تصویری اتصال',
+    ),
+    const SettingsSearchEntry(
+      id: 'call_diagnostics',
+      category: SettingsCategory.chat,
+      titleEn: 'Export call diagnostics',
+      titleFa: 'خروجی گزارش تشخیصی تماس',
+      keywords: 'call diagnostics export log audio codec webrtc json گزارش تشخیصی تماس صدا خروجی',
     ),
 
     // Data & Storage

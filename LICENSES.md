@@ -84,6 +84,6 @@
 
 - **No GPL/AGPL dependencies** are introduced by Brisk or the planned `matrix-sdk-ui 0.21.0` integration.
 - **`OFL-1.1` (`Vazirmatn`):** SIL Open Font License Version 1.1 (Copyright 2015 The Vazirmatn Project Authors). Permitted to bundle, embed, and redistribute with the application as long as the font software is not sold by itself and `OFL-Vazirmatn.txt` is retained.
-- **`MPL-2.0` (`eyeball`, `eyeball-im`, `eyeball-im-util`):** File-level weak copyleft. Using them unmodified from crates.io imposes no copyleft obligations on Brisk's own code; if any source file of an `MPL-2.0` crate is ever modified, those modifications must remain under `MPL-2.0` and be disclosed.
-- **`CDLA-Permissive-2.0` (`webpki-roots`):** Permissive data license used only on Android while the `webpki-roots` workaround remains active (Android TLS root certificate fallback).
-- Re-verify all newly resolved transitive licenses via `cargo license` / `flutter pub` when `matrix-sdk-ui 0.21.0` is added when upgrading dependencies.
+- **`MPL-2.0` (`eyeball`, `eyeball-im`, planned `eyeball-im-util`):** File-level weak copyleft. Using them unmodified from crates.io imposes no copyleft obligations on Brisk's own code; if any source file of an `MPL-2.0` crate is ever modified, those modifications must remain under `MPL-2.0` and be disclosed.
+- **`CDLA-Permissive-2.0` (`webpki-roots`):** Permissive data license used only on Android while the `webpki-roots` workaround remains active (see `BUG-049`).
+- Re-verify all newly resolved transitive licenses via `cargo license` / `flutter pub` when `matrix-sdk-ui 0.21.0` is added in Phase 2A.1.5 / 2A.5.

@@ -56,6 +56,16 @@ Future<void> restoreSession({
   storePassphrase: storePassphrase,
 );
 
+Future<void> changePassword({
+  required String currentPassword,
+  required String newPassword,
+  required bool logoutDevices,
+}) => RustLib.instance.api.crateApiMatrixApiChangePassword(
+  currentPassword: currentPassword,
+  newPassword: newPassword,
+  logoutDevices: logoutDevices,
+);
+
 Future<MyProfileDto> getMyProfile() =>
     RustLib.instance.api.crateApiMatrixApiGetMyProfile();
 

@@ -84,7 +84,40 @@ class AppStrings {
   String get roomId => isRtl ? 'شناسه گفتگو' : 'Room ID';
   String get syncConnected => isRtl ? 'متصل' : 'Connected';
   String get syncConnecting => isRtl ? 'در حال اتصال…' : 'Connecting…';
+  String get syncReconnecting => isRtl ? 'در حال اتصال مجدد…' : 'Reconnecting…';
   String get syncError => isRtl ? 'خطای اتصال' : 'Sync error';
+  String get syncConnectionLost => isRtl
+      ? 'اتصال قطع شد. در حال اتصال مجدد…'
+      : 'Connection lost. Reconnecting…';
+  String get syncOffline => isRtl ? 'اتصال قطع شده است' : 'You are offline';
+  String get syncOfflineQueued => isRtl
+      ? 'آفلاین — پیام‌ها پس از اتصال ارسال می‌شوند'
+      : 'Offline — messages will send when connected';
+
+  /// Maps a sanitized sync error code (`offline`, `timeout`, `dns`, `tls`,
+  /// `auth`, `server`, `connection`) to a short, friendly localized message.
+  /// Never displays raw URLs or internal error strings.
+  String friendlySyncError(String? errorCode) {
+    final code = (errorCode ?? '').trim().toLowerCase();
+    return switch (code) {
+      'offline' || 'dns' => isRtl
+          ? 'اتصال اینترنت برقرار نیست. در حال اتصال مجدد…'
+          : 'No internet connection. Reconnecting…',
+      'timeout' => isRtl
+          ? 'پاسخ سرور طول کشید. در حال اتصال مجدد…'
+          : 'Server took too long to respond. Reconnecting…',
+      'tls' => isRtl
+          ? 'اعتبار اتصال امن تأیید نشد.'
+          : 'Secure connection could not be verified.',
+      'auth' => isRtl
+          ? 'نشست شما منقضی شده است. دوباره وارد شوید.'
+          : 'Your session expired. Please sign in again.',
+      'server' => isRtl
+          ? 'سرور موقتاً در دسترس نیست. در حال تلاش مجدد…'
+          : 'Server is temporarily unavailable. Retrying…',
+      _ => syncConnectionLost,
+    };
+  }
 
   String get newChat => isRtl ? 'گفتگوی جدید (Cmd+N)' : 'New chat (Cmd+N)';
   String get tabDm => isRtl ? 'پیام مستقیم' : 'Direct';

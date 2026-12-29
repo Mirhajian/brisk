@@ -151,7 +151,7 @@ void main() {
   });
 
   test('BUG-011: local pinned_rooms copy-not-delete migration and offline queue flush', () async {
-    const uid = '@alice:example.com';
+    const uid = '@alice:example.org';
     SharedPreferences.setMockInitialValues({
       AccountPrefsStore.pinnedRoomsKeyFor(uid): ['!oldpin:example.com'],
       AccountPrefsStore.legacyPinnedRoomsKey: ['!oldpin:example.com'],

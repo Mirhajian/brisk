@@ -49,7 +49,7 @@ class FakeMatrixService implements MatrixService {
 
   final _rooms = <RoomSummary>[
     const RoomSummary(
-      id: '!admin:example.com',
+      id: '!admin:example.org',
       displayName: 'Conduit Admin',
       lastMessage: 'Type help for commands',
       unreadCount: 1,
@@ -59,10 +59,10 @@ class FakeMatrixService implements MatrixService {
       isPinned: true,
       memberCount: 2,
       lastTimestampMs: 1735130000000,
-      canonicalAlias: '#admins:example.com',
+      canonicalAlias: '#admins:example.org',
     ),
     const RoomSummary(
-      id: '!dm:example.com',
+      id: '!dm:example.org',
       displayName: 'Sara',
       lastMessage: 'سلام، حالت چطوره؟',
       unreadCount: 0,
@@ -76,11 +76,11 @@ class FakeMatrixService implements MatrixService {
   ];
 
   final _msgs = <String, List<ChatMessage>>{
-    '!admin:example.com': [
+    '!admin:example.org': [
       const ChatMessage(
         id: '\$1',
-        roomId: '!admin:example.com',
-        senderId: '@conduit:example.com',
+        roomId: '!admin:example.org',
+        senderId: '@conduit:example.org',
         senderName: 'conduit',
         body: 'Conduit status:\n```text\nuptime: 198d\nram: 158MB\n```',
         timestampMs: 1735130000000,
@@ -88,11 +88,11 @@ class FakeMatrixService implements MatrixService {
         isNotice: true,
       ),
     ],
-    '!dm:example.com': [
+    '!dm:example.org': [
       const ChatMessage(
         id: '\$2',
-        roomId: '!dm:example.com',
-        senderId: '@sara:example.com',
+        roomId: '!dm:example.org',
+        senderId: '@sara:example.org',
         senderName: 'sara',
         body: 'سلام، حالت چطوره؟',
         timestampMs: 1735129000000,
@@ -125,10 +125,10 @@ class FakeMatrixService implements MatrixService {
     required String storePassphrase,
   }) async {
     return SessionInfo(
-      userId: '@$username:example.com',
+      userId: '@$username:example.org',
       deviceId: 'TESTDEV',
       homeserverUrl: homeserverUrl,
-      serverName: 'example.com',
+      serverName: 'example.org',
       accessToken: 'dummy-token',
     );
   }
@@ -143,10 +143,10 @@ class FakeMatrixService implements MatrixService {
     required String storePassphrase,
   }) async {
     return SessionInfo(
-      userId: '@$username:example.com',
+      userId: '@$username:example.org',
       deviceId: 'NEWDEV',
       homeserverUrl: homeserverUrl,
-      serverName: 'example.com',
+      serverName: 'example.org',
       accessToken: 'dummy-token',
     );
   }
@@ -157,6 +157,23 @@ class FakeMatrixService implements MatrixService {
     required String storePath,
     required String storePassphrase,
   }) async {}
+
+  int changePasswordCalls = 0;
+  bool? lastChangePasswordLogoutDevices;
+  Object? changePasswordError;
+
+  @override
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+    required bool logoutDevices,
+  }) async {
+    changePasswordCalls++;
+    lastChangePasswordLogoutDevices = logoutDevices;
+    if (changePasswordError != null) {
+      throw changePasswordError!;
+    }
+  }
 
   @override
   Future<void> startSync() async => _syncCtrl.add(SyncConnectionState.syncing);
@@ -179,7 +196,7 @@ class FakeMatrixService implements MatrixService {
       ..add(ChatMessage(
         id: txnId,
         roomId: roomId,
-        senderId: '@me:example.com',
+        senderId: '@me:example.org',
         senderName: 'me',
         body: body,
         timestampMs: 1735130100000,
@@ -267,7 +284,7 @@ class FakeMatrixService implements MatrixService {
 
   @override
   Future<MyProfile?> getMyProfile() async => const MyProfile(
-        userId: '@me:example.com',
+        userId: '@me:example.org',
         displayName: 'Me',
       );
 
@@ -281,7 +298,7 @@ class FakeMatrixService implements MatrixService {
   Future<void> removeMyAvatar() async {}
 
   @override
-  Future<String> createDm(String userId) async => '!dm-$userId:example.com';
+  Future<String> createDm(String userId) async => '!dm-$userId:example.org';
 
   String? fakeSavedMessagesRoomId;
   final Map<String, Map<String, List<String>>> fakeSavedMessageTags = {};
@@ -291,7 +308,7 @@ class FakeMatrixService implements MatrixService {
 
   @override
   Future<String> ensureSavedMessagesRoom() async {
-    fakeSavedMessagesRoomId ??= '!saved-self:example.com';
+    fakeSavedMessagesRoomId ??= '!saved-self:example.org';
     final hasRoom = _rooms.any((r) => r.id == fakeSavedMessagesRoomId);
     if (!hasRoom) {
       _rooms.add(
@@ -340,7 +357,7 @@ class FakeMatrixService implements MatrixService {
     bool encrypted = true,
     List<String> inviteUsers = const [],
   }) async =>
-      '!grp-$name:example.com';
+      '!grp-$name:example.org';
 
   @override
   Future<String> joinRoom(String roomIdOrAlias) async => roomIdOrAlias;
@@ -409,8 +426,8 @@ class FakeMatrixService implements MatrixService {
 
   @override
   Future<List<RoomMember>> loadRoomMembers(String roomId) async => const [
-        RoomMember(userId: '@me:example.com', displayName: 'me', powerLevel: 100, role: 'Admin'),
-        RoomMember(userId: '@conduit:example.com', displayName: 'conduit', powerLevel: 50, role: 'Mod'),
+        RoomMember(userId: '@me:example.org', displayName: 'me', powerLevel: 100, role: 'Admin'),
+        RoomMember(userId: '@conduit:example.org', displayName: 'conduit', powerLevel: 50, role: 'Mod'),
       ];
 
   @override
@@ -440,7 +457,7 @@ class FakeMatrixService implements MatrixService {
 
   @override
   Future<EncryptionStatus> getEncryptionStatus() async => const EncryptionStatus(
-        userId: '@me:example.com',
+        userId: '@me:example.org',
         deviceId: 'TESTDEV',
         recoveryState: 'Disabled',
         backupState: 'Disabling',
@@ -451,7 +468,7 @@ class FakeMatrixService implements MatrixService {
   Future<TurnServerInfo> fetchTurnServer() async => const TurnServerInfo(
         username: 'test',
         password: 'pw',
-        uris: ['turn:example.com:3478?transport=udp', 'stun:example.com:3478'],
+        uris: ['turn:example.org:3478?transport=udp', 'stun:example.com:3478'],
         ttlSeconds: 3600,
       );
 
@@ -591,7 +608,7 @@ void main() {
     final composer = find.byWidgetPredicate(
       (w) => w is TextField && (w.decoration?.hintText?.contains('Admin command') ?? false),
     );
-    await tester.enterText(composer, 'users deactivate @bob:example.com');
+    await tester.enterText(composer, 'users deactivate @bob:example.org');
     await tester.tap(find.byIcon(LucideIcons.sendHorizontal));
     await tester.pumpAndSettle();
     expect(find.text('Confirm Destructive Admin Command'), findsOneWidget);
@@ -604,7 +621,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(LucideIcons.sendHorizontal));
     await tester.pumpAndSettle();
-    expect(fake.sentMessages, ['@conduit:example.com: --help']);
+    expect(fake.sentMessages, ['@conduit:example.org: --help']);
 
     // Switch to Chat segment to send a plain message to fellow admins without bot prefix
     await tester.tap(find.text('Chat'));
@@ -649,7 +666,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
     await tester.pumpAndSettle();
     expect(ctrl.authPhase, AuthPhase.loggedIn);
-    expect(ctrl.session?.userId, '@newuser:example.com');
+    expect(ctrl.session?.userId, '@newuser:example.org');
   });
 
   testWidgets('Theme presets and sidebar width clamp cleanly', (tester) async {
@@ -749,20 +766,20 @@ void main() {
       }
     }
 
-    applyReaction('👍', '@alice:example.com', toggle: false);
-    applyReaction('👍', '@alice:example.com', toggle: false); // duplicate sender ignored
-    applyReaction('👍', '@bob:example.com', toggle: false);
+    applyReaction('👍', '@alice:example.org', toggle: false);
+    applyReaction('👍', '@alice:example.org', toggle: false); // duplicate sender ignored
+    applyReaction('👍', '@bob:example.org', toggle: false);
     expect(byKey['👍']!.length, 2);
 
-    applyReaction('👍', '@alice:example.com', toggle: true); // toggle off
+    applyReaction('👍', '@alice:example.org', toggle: true); // toggle off
     expect(byKey['👍']!.length, 1);
-    expect(byKey['👍']!.contains('@alice:example.com'), isFalse);
+    expect(byKey['👍']!.contains('@alice:example.org'), isFalse);
 
     final reactedEvents = <String>[];
     const sendingMsg = ChatMessage(
       id: '\$sending',
-      roomId: '!dm:example.com',
-      senderId: '@me:example.com',
+      roomId: '!dm:example.org',
+      senderId: '@me:example.org',
       senderName: 'Me',
       body: 'Sending message',
       timestampMs: 1735130000000,
@@ -774,8 +791,8 @@ void main() {
     );
     const readMsg = ChatMessage(
       id: '\$read',
-      roomId: '!dm:example.com',
-      senderId: '@me:example.com',
+      roomId: '!dm:example.org',
+      senderId: '@me:example.org',
       senderName: 'Me',
       body: 'Read message',
       timestampMs: 1735130060000,
@@ -845,14 +862,14 @@ void main() {
       initialTiles: const [
         CallTile(
           id: 'host',
-          participantId: '@me:example.com',
+          participantId: '@me:example.org',
           displayName: 'Host',
           isLocal: true,
           isMuted: false,
         ),
         CallTile(
           id: 'bob',
-          participantId: '@bob:example.com',
+          participantId: '@bob:example.org',
           displayName: 'Bob',
           isMuted: true,
         ),
@@ -925,8 +942,8 @@ void main() {
 
     const stickerMsg = ChatMessage(
       id: '\$stk1',
-      roomId: '!dm:example.com',
-      senderId: '@me:example.com',
+      roomId: '!dm:example.org',
+      senderId: '@me:example.org',
       senderName: 'me',
       body: '003_AgAD5VUAAiPtGUg',
       timestampMs: 1735130000000,
@@ -934,7 +951,7 @@ void main() {
       deliveryStatus: DeliveryStatus.read,
       mediaKind: 'image',
       mediaFilename: '003_AgAD5VUAAiPtGUg',
-      mediaSourceJson: '{"url":"mxc://example.com/test1"}',
+      mediaSourceJson: '{"url":"mxc://example.org/test1"}',
     );
 
     await tester.pumpWidget(
@@ -967,11 +984,11 @@ void main() {
       storePathResolver: () async => '/tmp/brisk-test-opt',
     );
     await ctrl.login(
-      homeserverUrl: 'https://example.com',
+      homeserverUrl: 'https://example.org',
       username: 'me',
       password: 'pw',
     );
-    await ctrl.selectRoom('!dm:example.com');
+    await ctrl.selectRoom('!dm:example.org');
 
     final sendCompleter = Completer<void>();
     fake.pendingSend = sendCompleter.future;
@@ -986,7 +1003,7 @@ void main() {
     );
 
     // Simulate a background sync pushing the old server timeline without the new message.
-    fake.emitRoomMessages('!dm:example.com', const []);
+    fake.emitRoomMessages('!dm:example.org', const []);
     await Future<void>.delayed(Duration.zero);
 
     // Optimistic message MUST remain visible with clock icon (sending).
@@ -1023,7 +1040,7 @@ void main() {
 
     // Sync arrives while sticker is still uploading — sticker must NOT disappear.
     fake.emitRoomMessages(
-      '!dm:example.com',
+      '!dm:example.org',
       ctrl.currentMessages.where((m) => !m.id.startsWith('local-')).toList(),
     );
     await Future<void>.delayed(Duration.zero);
@@ -1055,7 +1072,7 @@ void main() {
       storePathResolver: () async => '/tmp/brisk-test-skel',
     );
     await ctrl.login(
-      homeserverUrl: 'https://example.com',
+      homeserverUrl: 'https://example.org',
       username: 'me',
       password: 'pw',
     );
@@ -1073,23 +1090,23 @@ void main() {
     );
     await tester.pump();
 
-    // Hold loadMessages for !dm:example.com in flight so we can observe the skeleton.
+    // Hold loadMessages for !dm:example.org in flight so we can observe the skeleton.
     final dmLoadCompleter = Completer<List<ChatMessage>>();
-    fake.roomLoadOverrides['!dm:example.com'] = dmLoadCompleter.future;
+    fake.roomLoadOverrides['!dm:example.org'] = dmLoadCompleter.future;
 
-    unawaited(ctrl.selectRoom('!dm:example.com'));
+    unawaited(ctrl.selectRoom('!dm:example.org'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(ctrl.isLoadingCurrentRoom, isTrue);
-    expect(find.byKey(const ValueKey('timeline-skeleton-!dm:example.com')), findsOneWidget);
-    expect(find.byKey(const ValueKey('timeline-list-!dm:example.com')), findsNothing);
+    expect(find.byKey(const ValueKey('timeline-skeleton-!dm:example.org')), findsOneWidget);
+    expect(find.byKey(const ValueKey('timeline-list-!dm:example.org')), findsNothing);
 
     dmLoadCompleter.complete(const [
       ChatMessage(
         id: '\$dm-1',
-        roomId: '!dm:example.com',
-        senderId: '@sara:example.com',
+        roomId: '!dm:example.org',
+        senderId: '@sara:example.org',
         senderName: 'sara',
         body: 'Loaded cleanly!',
         timestampMs: 1735129000000,
@@ -1101,8 +1118,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(ctrl.isLoadingCurrentRoom, isFalse);
-    expect(find.byKey(const ValueKey('timeline-skeleton-!dm:example.com')), findsNothing);
-    expect(find.byKey(const ValueKey('timeline-list-!dm:example.com')), findsOneWidget);
+    expect(find.byKey(const ValueKey('timeline-skeleton-!dm:example.org')), findsNothing);
+    expect(find.byKey(const ValueKey('timeline-list-!dm:example.org')), findsOneWidget);
     expect(find.text('Loaded cleanly!'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1118,8 +1135,8 @@ void main() {
     final messages = <ChatMessage>[
       const ChatMessage(
         id: '\$b1',
-        roomId: '!admin:example.com',
-        senderId: '@conduit:example.com',
+        roomId: '!admin:example.org',
+        senderId: '@conduit:example.org',
         senderName: 'conduit',
         body: 'Conduit 0.10.12',
         timestampMs: 1735130001000,
@@ -1128,8 +1145,8 @@ void main() {
       ),
       const ChatMessage(
         id: '\$b2',
-        roomId: '!admin:example.com',
-        senderId: '@conduit:example.com',
+        roomId: '!admin:example.org',
+        senderId: '@conduit:example.org',
         senderName: 'conduit',
         body: 'Uptime: 198d 4h 12m',
         timestampMs: 1735130002000,
@@ -1138,8 +1155,8 @@ void main() {
       ),
       const ChatMessage(
         id: '\$b3',
-        roomId: '!admin:example.com',
-        senderId: '@conduit:example.com',
+        roomId: '!admin:example.org',
+        senderId: '@conduit:example.org',
         senderName: 'conduit',
         body: 'jemalloc allocated: 142.5 MiB\nrocksdb_memtable: 18 MiB\nauth_chain_cache: 12 MiB',
         timestampMs: 1735130003000,
@@ -1148,20 +1165,20 @@ void main() {
       ),
       const ChatMessage(
         id: '\$b4',
-        roomId: '!admin:example.com',
-        senderId: '@conduit:example.com',
+        roomId: '!admin:example.org',
+        senderId: '@conduit:example.org',
         senderName: 'conduit',
-        body: '- @kurosh:example.com\n- @zagros:example.com',
+        body: '- @kurosh:example.org\n- @zagros:example.org',
         timestampMs: 1735130004000,
         isOwn: false,
         isNotice: true,
       ),
       const ChatMessage(
         id: '\$b5',
-        roomId: '!admin:example.com',
-        senderId: '@conduit:example.com',
+        roomId: '!admin:example.org',
+        senderId: '@conduit:example.org',
         senderName: 'conduit',
-        body: '!room1:example.com | Members: 14 | Name: Lounge\n!room2:example.com | Members: 4 | Name: Ops',
+        body: '!room1:example.org | Members: 14 | Name: Lounge\n!room2:example.org | Members: 4 | Name: Ops',
         timestampMs: 1735130005000,
         isOwn: false,
         isNotice: true,
@@ -1173,7 +1190,7 @@ void main() {
         theme: BriskTheme.build(Brightness.dark, BriskAccent.azure),
         home: Scaffold(
           body: AdminConsoleView(
-            serverName: 'example.com',
+            serverName: 'example.org',
             messages: messages,
             strings: AppStrings(AppLanguage.en),
             animationsEnabled: false,
@@ -1190,8 +1207,8 @@ void main() {
 
     await tester.tap(find.text('Users'));
     await tester.pumpAndSettle();
-    expect(find.text('@kurosh:example.com'), findsOneWidget);
-    expect(find.text('@zagros:example.com'), findsOneWidget);
+    expect(find.text('@kurosh:example.org'), findsOneWidget);
+    expect(find.text('@zagros:example.org'), findsOneWidget);
 
     await tester.tap(find.text('Rooms'));
     await tester.pumpAndSettle();
@@ -1231,17 +1248,17 @@ void main() {
     addTearDown(controller.dispose);
     await controller.initialize();
     await controller.login(
-      homeserverUrl: 'https://example.com',
+      homeserverUrl: 'https://example.org',
       username: 'kurosh',
       password: 'secret',
     );
-    await controller.selectRoom('!dm:example.com');
+    await controller.selectRoom('!dm:example.org');
     matrix.markReadCalls.clear();
 
     // Seed baseline unread counts.
     matrix.emitRooms([
       const RoomSummary(
-        id: '!dm:example.com',
+        id: '!dm:example.org',
         displayName: 'Sara',
         lastMessage: 'hi',
         unreadCount: 0,
@@ -1256,11 +1273,11 @@ void main() {
 
     // Lose window focus: incoming message in active chat must NOT mark read and MUST notify.
     controller.setWindowFocused(false);
-    matrix.emitRoomMessages('!dm:example.com', [
+    matrix.emitRoomMessages('!dm:example.org', [
       const ChatMessage(
         id: '\$new-1',
-        roomId: '!dm:example.com',
-        senderId: '@sara:example.com',
+        roomId: '!dm:example.org',
+        senderId: '@sara:example.org',
         senderName: 'Sara',
         body: 'ping while unfocused',
         timestampMs: 1735130300000,
@@ -1269,7 +1286,7 @@ void main() {
     ]);
     matrix.emitRooms([
       const RoomSummary(
-        id: '!dm:example.com',
+        id: '!dm:example.org',
         displayName: 'Sara',
         lastMessage: 'ping while unfocused',
         unreadCount: 1,
@@ -1289,16 +1306,16 @@ void main() {
     // Regain focus: now the latest message is marked read once.
     controller.setWindowFocused(true);
     await Future<void>.delayed(Duration.zero);
-    expect(matrix.markReadCalls, ['!dm:example.com:\$new-1']);
+    expect(matrix.markReadCalls, ['!dm:example.org:\$new-1']);
 
-    // On Saved Messages, incoming message in background room (!dm:example.com) notifies & skips markRead.
+    // On Saved Messages, incoming message in background room (!dm:example.org) notifies & skips markRead.
     await controller.openSavedMessages();
     matrix.markReadCalls.clear();
     notif.titles.clear();
     notif.bodies.clear();
     matrix.emitRooms([
       const RoomSummary(
-        id: '!dm:example.com',
+        id: '!dm:example.org',
         displayName: 'Sara',
         lastMessage: 'ping while in saved messages',
         unreadCount: 2,
@@ -1329,7 +1346,7 @@ void main() {
     controller.setAnimationsEnabled(false);
     addTearDown(controller.dispose);
     await controller.login(
-      homeserverUrl: 'https://example.com',
+      homeserverUrl: 'https://example.org',
       username: 'kurosh',
       password: 'secret',
     );
@@ -1441,14 +1458,14 @@ class _ControlledMatrixService extends FakeMatrixService {
       ..add(ChatMessage(
         id: '\$file-1',
         roomId: roomId,
-        senderId: '@me:example.com',
+        senderId: '@me:example.org',
         senderName: 'me',
         body: filename,
         timestampMs: 1735130200000,
         isOwn: true,
         mediaKind: 'image',
         mediaFilename: filename,
-        mediaSourceJson: '{"url":"mxc://example.com/file1"}',
+        mediaSourceJson: '{"url":"mxc://example.org/file1"}',
       ));
     _msgs[roomId] = list;
     _msgCtrl.add(list);

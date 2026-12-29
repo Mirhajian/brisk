@@ -117,14 +117,14 @@ void main() {
     var typingTicks = 0;
     ctrl.typingNotifier.addListener(() => typingTicks++);
 
-    matrix.emitTyping('!dm:example.com', ['@bob:example.com']);
+    matrix.emitTyping('!dm:example.org', ['@bob:example.org']);
     await Future<void>.delayed(Duration.zero);
-    expect(ctrl.typingLabelForRoom('!dm:example.com'), isNotNull);
+    expect(ctrl.typingLabelForRoom('!dm:example.org'), isNotNull);
     final ticksAfterStart = typingTicks;
 
     // Wait past typingExpiry with NO further events.
     await Future<void>.delayed(const Duration(milliseconds: 110));
-    expect(ctrl.typingLabelForRoom('!dm:example.com'), isNull);
+    expect(ctrl.typingLabelForRoom('!dm:example.org'), isNull);
     expect(typingTicks, greaterThan(ticksAfterStart));
   });
 
@@ -133,12 +133,12 @@ void main() {
     final ctrl = await _makeCtrl(matrix);
     addTearDown(ctrl.dispose);
 
-    await ctrl.selectRoom('!dm:example.com');
+    await ctrl.selectRoom('!dm:example.org');
     matrix.typingCalls.clear();
 
-    ctrl.updateDraft('!dm:example.com', 'hello world');
+    ctrl.updateDraft('!dm:example.org', 'hello world');
     expect(
-      matrix.typingCalls.any((c) => c.roomId == '!dm:example.com' && c.typing == true),
+      matrix.typingCalls.any((c) => c.roomId == '!dm:example.org' && c.typing == true),
       isTrue,
     );
 
@@ -146,34 +146,34 @@ void main() {
     matrix.typingCalls.clear();
     await ctrl.sendMessage('hello world');
     expect(
-      matrix.typingCalls.any((c) => c.roomId == '!dm:example.com' && c.typing == false),
+      matrix.typingCalls.any((c) => c.roomId == '!dm:example.org' && c.typing == false),
       isTrue,
     );
 
     // Switching room while typing emits typing: false for previous room.
-    ctrl.updateDraft('!dm:example.com', 'typing again');
+    ctrl.updateDraft('!dm:example.org', 'typing again');
     matrix.typingCalls.clear();
-    await ctrl.selectRoom('!other:example.com');
+    await ctrl.selectRoom('!other:example.org');
     expect(
-      matrix.typingCalls.any((c) => c.roomId == '!dm:example.com' && c.typing == false),
+      matrix.typingCalls.any((c) => c.roomId == '!dm:example.org' && c.typing == false),
       isTrue,
     );
 
     // Deselect room while typing emits typing: false.
-    ctrl.updateDraft('!other:example.com', 'draft');
+    ctrl.updateDraft('!other:example.org', 'draft');
     matrix.typingCalls.clear();
     ctrl.deselectRoom();
     expect(
-      matrix.typingCalls.any((c) => c.roomId == '!other:example.com' && c.typing == false),
+      matrix.typingCalls.any((c) => c.roomId == '!other:example.org' && c.typing == false),
       isTrue,
     );
 
     // Window blur while typing emits typing: false.
-    ctrl.updateDraft('!other:example.com', 'focused draft');
+    ctrl.updateDraft('!other:example.org', 'focused draft');
     matrix.typingCalls.clear();
     ctrl.setWindowFocused(false);
     expect(
-      matrix.typingCalls.any((c) => c.roomId == '!other:example.com' && c.typing == false),
+      matrix.typingCalls.any((c) => c.roomId == '!other:example.org' && c.typing == false),
       isTrue,
     );
   });
@@ -209,35 +209,35 @@ void main() {
     addTearDown(ctrl.dispose);
 
     matrix.emitPresence(const PresenceUpdateEvent(
-      userId: '@bob:example.com',
+      userId: '@bob:example.org',
       state: 'online',
       statusMsg: 'busy',
       currentlyActive: true,
     ));
     await Future<void>.delayed(Duration.zero);
-    expect(store.profileFor('@bob:example.com')?.statusText, 'busy');
-    expect(store.profileFor('@bob:example.com')?.state, OnlineState.online);
+    expect(store.profileFor('@bob:example.org')?.statusText, 'busy');
+    expect(store.profileFor('@bob:example.org')?.state, OnlineState.online);
 
     // Empty / null statusMsg from server clears previous statusText.
     matrix.emitPresence(const PresenceUpdateEvent(
-      userId: '@bob:example.com',
+      userId: '@bob:example.org',
       state: 'online',
       statusMsg: null,
       currentlyActive: false,
     ));
     await Future<void>.delayed(Duration.zero);
-    expect(store.profileFor('@bob:example.com')?.statusText, isEmpty);
+    expect(store.profileFor('@bob:example.org')?.statusText, isEmpty);
 
     // Wait past onlineStaleTtl — must NOT stay green forever!
     await Future<void>.delayed(const Duration(milliseconds: 110));
-    expect(store.profileFor('@bob:example.com')?.state, OnlineState.offline);
+    expect(store.profileFor('@bob:example.org')?.state, OnlineState.offline);
   });
 
   testWidgets('BUG-007: UserProfileModal updates live when PresenceStore updates after open',
       (tester) async {
     final store = PresenceStore();
     addTearDown(store.dispose);
-    store.updatePresence(userId: '@bob:example.com', state: OnlineState.offline);
+    store.updatePresence(userId: '@bob:example.org', state: OnlineState.offline);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -248,10 +248,10 @@ void main() {
         ),
         home: Scaffold(
           body: UserProfileModal(
-            userId: '@bob:example.com',
+            userId: '@bob:example.org',
             displayName: 'Bob',
             strings: const AppStrings(AppLanguage.en),
-            presence: store.profileFor('@bob:example.com'),
+            presence: store.profileFor('@bob:example.org'),
             presenceStore: store,
           ),
         ),
@@ -260,7 +260,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining('online'), findsNothing);
 
-    store.updatePresence(userId: '@bob:example.com', state: OnlineState.online);
+    store.updatePresence(userId: '@bob:example.org', state: OnlineState.online);
     await tester.pump();
     expect(find.textContaining('online'), findsOneWidget);
   });

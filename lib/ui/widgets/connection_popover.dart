@@ -337,13 +337,16 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
   }
 
   String _friendlyError(String? rawError, bool isRtl) {
-    final lower = (rawError ?? '').toLowerCase();
-    if (lower.contains('timeout') || lower.contains('timed out')) {
+    final lower = (rawError ?? '').trim().toLowerCase();
+    if (lower == 'timeout' ||
+        lower.contains('timeout') ||
+        lower.contains('timed out')) {
       return isRtl
           ? 'پاسخ سرور طول کشید. اتصال مجدد را امتحان کنید.'
           : 'The server took too long to respond. Try reconnecting.';
     }
-    if (lower.contains('tls') ||
+    if (lower == 'tls' ||
+        lower.contains('tls') ||
         lower.contains('ssl') ||
         lower.contains('cert') ||
         lower.contains('handshake')) {
@@ -351,14 +354,16 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
           ? 'اعتبار اتصال امن تأیید نشد.'
           : 'Secure connection could not be verified.';
     }
-    if (lower.contains('401') ||
+    if (lower == 'auth' ||
+        lower.contains('401') ||
         lower.contains('unauthorized') ||
         lower.contains('token')) {
       return isRtl
           ? 'نشست شما منقضی شده است. دوباره وارد شوید.'
           : 'Your session needs attention. Please sign in again.';
     }
-    if (lower.contains('500') ||
+    if (lower == 'server' ||
+        lower.contains('500') ||
         lower.contains('502') ||
         lower.contains('503') ||
         lower.contains('504')) {
@@ -366,7 +371,10 @@ class _ConnectionPopoverCardState extends State<_ConnectionPopoverCard> {
           ? 'سرور موقتاً شلوغ است. کمی بعد دوباره تلاش کنید.'
           : 'The server is temporarily busy. Try again shortly.';
     }
-    if (lower.contains('socket') ||
+    if (lower == 'offline' ||
+        lower == 'dns' ||
+        lower == 'connection' ||
+        lower.contains('socket') ||
         lower.contains('network') ||
         lower.contains('unreachable') ||
         lower.contains('dns') ||

@@ -5,22 +5,22 @@ void main() {
   group('AdminCommands', () {
     test('formats bare commands with @conduit:<server_name>: prefix', () {
       expect(
-        AdminCommands.formatCommand('help', 'example.com'),
-        '@conduit:example.com: help',
+        AdminCommands.formatCommand('help', 'example.org'),
+        '@conduit:example.org: help',
       );
       expect(
-        AdminCommands.formatCommand('@conduit:example.com: server uptime', 'example.com'),
-        '@conduit:example.com: server uptime',
+        AdminCommands.formatCommand('@conduit:example.org: server uptime', 'example.org'),
+        '@conduit:example.org: server uptime',
       );
     });
 
     test('warns on destructive admin commands', () {
       expect(
-        AdminCommands.destructiveWarning('@conduit:example.com: users deactivate @bob:example.com'),
+        AdminCommands.destructiveWarning('@conduit:example.org: users deactivate @bob:example.org'),
         isNotNull,
       );
       expect(
-        AdminCommands.destructiveWarning('rooms ban !abc:example.com'),
+        AdminCommands.destructiveWarning('rooms ban !abc:example.org'),
         isNotNull,
       );
       expect(
@@ -39,16 +39,16 @@ void main() {
       expect(
         AdminCommands.isAdminRoom(
           roomName: 'Ops',
-          memberIds: const ['@me:example.com', '@conduit:example.com'],
-          serverName: 'example.com',
+          memberIds: const ['@me:example.org', '@conduit:example.org'],
+          serverName: 'example.org',
         ),
         isTrue,
       );
       expect(
         AdminCommands.isAdminRoom(
           roomName: 'Friends',
-          memberIds: const ['@me:example.com', '@alice:example.com'],
-          serverName: 'example.com',
+          memberIds: const ['@me:example.org', '@alice:example.org'],
+          serverName: 'example.org',
         ),
         isFalse,
       );

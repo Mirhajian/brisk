@@ -1019,7 +1019,7 @@ class _TimelinePaneState extends State<TimelinePane> {
     final sendAsBot = room.isAdminRoom && (c.adminBotThread || explicitBot);
 
     if (sendAsBot && c.editingMessage == null) {
-      final server = c.session?.serverName ?? 'example.com';
+      final server = c.session?.serverName ?? 'example.org';
       final formatted = AdminCommands.formatCommand(raw, server);
       final warning = AdminCommands.destructiveWarning(formatted, serverName: server);
       if (warning != null) {
@@ -1276,7 +1276,7 @@ class _TimelinePaneState extends State<TimelinePane> {
     _syncEditingText();
     final isConsoleOpen = room.isAdminRoom && c.adminConsoleMode;
     final isBotThread = room.isAdminRoom && c.adminBotThread;
-    final serverName = c.session?.serverName ?? 'example.com';
+    final serverName = c.session?.serverName ?? 'example.org';
     final allRoomMessages = c.currentMessages;
     _syncDerivedRoomMessages(
       roomId: room.id,
@@ -1830,7 +1830,7 @@ class _TimelinePaneState extends State<TimelinePane> {
             Expanded(
               child: AdminConsoleView(
                 key: ValueKey('admin-console-${room.id}'),
-                serverName: c.session?.serverName ?? 'example.com',
+                serverName: c.session?.serverName ?? 'example.org',
                 messages: c.currentMessages,
                 strings: s,
                 animationsEnabled: animate,
@@ -2606,7 +2606,7 @@ class _TimelinePaneState extends State<TimelinePane> {
             ),
           if (room.isAdminRoom && isBotThread)
             AdminShortcutsBar(
-              serverName: c.session?.serverName ?? 'example.com',
+              serverName: c.session?.serverName ?? 'example.org',
               onSelectCommand: (cmd) {
                 c.setAdminBotThread(true);
                 _composer.text = cmd;

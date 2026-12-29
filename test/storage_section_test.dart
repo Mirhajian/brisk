@@ -29,7 +29,7 @@ class _FakeCacheMatrixService extends FakeMatrixService {
     expiryDays: 30,
     byRoom: [
       RoomCacheUsage(
-        roomId: '!dm:example.com',
+        roomId: '!dm:example.org',
         totalBytes: 8 * 1024 * 1024,
         itemCount: 4,
       ),
@@ -143,7 +143,7 @@ void main() {
     addTearDown(ctrl.dispose);
 
     // Put a draft in a room and confirm clearing cache leaves it untouched.
-    ctrl.updateDraft('!dm:example.com', 'Keep this draft safe');
+    ctrl.updateDraft('!dm:example.org', 'Keep this draft safe');
 
     final toasts = <String>[];
     await tester.pumpWidget(
@@ -195,7 +195,7 @@ void main() {
 
     expect(matrix.lastClear?.clearMedia, isTrue);
     expect(matrix.lastClear?.clearMessages, isTrue);
-    expect(ctrl.draftFor('!dm:example.com'), 'Keep this draft safe');
+    expect(ctrl.draftFor('!dm:example.org'), 'Keep this draft safe');
   });
 
   testWidgets('StorageSettingsSection renders cleanly in Persian RTL dark mode',

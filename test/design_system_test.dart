@@ -522,7 +522,7 @@ void main() {
       expect(BriskAvatarHelper.initialsFor('   '), '?');
 
       for (final colors in [BriskColors.light, BriskColors.dark]) {
-        final seed = '@sara:example.com';
+        final seed = '@sara:example.org';
         final tone1 = BriskAvatarHelper.toneFor(seed, colors);
         final tone2 = BriskAvatarHelper.toneFor(seed, colors);
         expect(tone1, equals(tone2));

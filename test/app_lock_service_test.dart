@@ -448,7 +448,7 @@ void main() {
         addTearDown(ctrl.dispose);
 
         await ctrl.login(
-          homeserverUrl: 'https://example.com',
+          homeserverUrl: 'https://example.org',
           username: 'alice',
           password: 'password123',
         );

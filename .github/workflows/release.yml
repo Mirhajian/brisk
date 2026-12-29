@@ -297,7 +297,7 @@ jobs:
             dist/Brisk-Android-arm64-v*.apk.sha256
 
   windows-installer:
-    name: Build Windows Installer (x64 EXE & ZIP)
+    name: Build Windows Installer (x64 EXE)
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
@@ -391,28 +391,17 @@ jobs:
           cp "$DLL" "$RELEASE_DIR/brisk_matrix_core.dll"
           ls -lh "$RELEASE_DIR/brisk_matrix_core.dll"
 
-      - name: Package portable ZIP and Inno Setup installer
+      - name: Package Inno Setup installer (EXE)
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
           $version = $env:VERSION
-          $releaseDir = "build\windows\x64\runner\Release"
           $distDir = "dist"
           New-Item -ItemType Directory -Force -Path $distDir | Out-Null
           $distFull = (Resolve-Path $distDir).Path
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-
-          # Portable ZIP
-          $zipName = "Brisk-Windows-x64-v${version}.zip"
-          $zipPath = Join-Path $distFull $zipName
-          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipPath -Force
-          $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
-          $zipShaPath = "$zipPath.sha256"
-          [System.IO.File]::WriteAllText($zipShaPath, "$zipHash  $zipName`n", $utf8NoBom)
-          Get-Content $zipShaPath
 
           # Inno Setup installer (.exe)
           $exeBase = "Brisk-Windows-x64-Setup-v${version}"
@@ -494,8 +483,6 @@ jobs:
           path: |
             dist/Brisk-Windows-x64-Setup-v*.exe
             dist/Brisk-Windows-x64-Setup-v*.exe.sha256
-            dist/Brisk-Windows-x64-v*.zip
-            dist/Brisk-Windows-x64-v*.zip.sha256
 
   release:
     name: Publish GitHub Release
@@ -533,5 +520,3 @@ jobs:
             release-assets/Brisk-Android-arm64-v*.apk.sha256
             release-assets/Brisk-Windows-x64-Setup-v*.exe
             release-assets/Brisk-Windows-x64-Setup-v*.exe.sha256
-            release-assets/Brisk-Windows-x64-v*.zip
-            release-assets/Brisk-Windows-x64-v*.zip.sha256

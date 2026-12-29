@@ -296,7 +296,13 @@ async fn summarize_room(
     let is_direct = room.is_direct().await.unwrap_or(false);
     let (encryption_state, is_encrypted) =
         map_encryption_state(room.latest_encryption_state().await);
-    let unread_count = room.unread_notification_counts().notification_count;
+    let room_id_str = room.room_id().to_string();
+    let raw_unread_count = room.unread_notification_counts().notification_count;
+    let unread_count = if !is_invite && engine::is_room_locally_read(my_user_id, &room_id_str) {
+        0
+    } else {
+        raw_unread_count
+    };
     let member_count = room.joined_members_count();
 
     let mut avatar_url = room.avatar_url().map(|u| u.to_string());
@@ -352,7 +358,7 @@ async fn summarize_room(
     };
 
     RoomSummaryDto {
-        id: room.room_id().to_string(),
+        id: room_id_str,
         display_name,
         last_message,
         unread_count: if is_invite { 1 } else { unread_count },

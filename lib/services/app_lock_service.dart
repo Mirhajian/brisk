@@ -77,7 +77,15 @@ class AppLockService extends ChangeNotifier {
   int _passcodeLength = 4;
   DateTime? _lastActivityAt;
   Timer? _autoLockTimer;
+  bool _biometricPromptInFlight = false;
+  bool _autoPromptedForCurrentLock = false;
   bool _disposed = false;
+
+  /// Optional predicate that defers auto-lock while true (e.g. while an active
+  /// call screen is visible). While deferred, neither [checkAutoLock] locks the
+  /// app nor [recordActivity] resets the idle timestamp, so leaving the call
+  /// screen after the timeout has elapsed locks immediately.
+  bool Function()? shouldDeferAutoLock;
 
   /// Whether a passcode is currently configured.
   bool get isEnabled => _isEnabled;
@@ -99,6 +107,13 @@ class AppLockService extends ChangeNotifier {
 
   /// Character length of the currently configured passcode (defaults to 4).
   int get passcodeLength => _passcodeLength;
+
+  /// Whether a native biometric prompt is currently in flight.
+  bool get isBiometricPromptInFlight => _biometricPromptInFlight;
+
+  /// Whether an automatic biometric prompt has already fired during the
+  /// current lock cycle (reset only on unlock or a new lock cycle).
+  bool get hasAutoPromptedForCurrentLock => _autoPromptedForCurrentLock;
 
   /// Returns whether [value] is a valid 4- to 6-digit numeric PIN.
   static bool isValidPin(String value) => RegExp(r'^\d{4,6}$').hasMatch(value);
@@ -126,6 +141,7 @@ class AppLockService extends ChangeNotifier {
 
     _biometricsAvailable = await _checkBiometricsAvailable();
     _isLocked = _isEnabled;
+    _autoPromptedForCurrentLock = false;
     _lastActivityAt = _now();
     _scheduleAutoLockTimer();
     _safeNotify();
@@ -140,6 +156,7 @@ class AppLockService extends ChangeNotifier {
     _passcodeLength = passcode.length;
     _isEnabled = true;
     _isLocked = false;
+    _autoPromptedForCurrentLock = false;
     _lastActivityAt = _now();
     _scheduleAutoLockTimer();
     _safeNotify();
@@ -151,6 +168,7 @@ class AppLockService extends ChangeNotifier {
     _passcodeLength = 4;
     _isEnabled = false;
     _isLocked = false;
+    _autoPromptedForCurrentLock = false;
     _lastActivityAt = null;
     _cancelAutoLockTimer();
     _safeNotify();
@@ -169,15 +187,31 @@ class AppLockService extends ChangeNotifier {
     final valid = await verifyPasscode(attempt);
     if (!valid) return false;
     _isLocked = false;
+    _autoPromptedForCurrentLock = false;
     _lastActivityAt = _now();
     _scheduleAutoLockTimer();
     _safeNotify();
     return true;
   }
 
-  /// Prompts Touch ID via `io.github.mirhajian.brisk/native` and unlocks on success.
-  Future<bool> unlockWithTouchId({String reason = 'Unlock Brisk'}) async {
-    if (!_isEnabled || !_useTouchId || !_biometricsAvailable) return false;
+  /// Prompts Touch ID / biometrics via `io.github.mirhajian.brisk/native` and unlocks on
+  /// success.
+  ///
+  /// Enforces an in-flight guard so overlapping requests cannot stack prompts,
+  /// and when [isAutoPrompt] is `true`, fires at most once per lock cycle until
+  /// unlocked or explicitly triggered by the user.
+  Future<bool> unlockWithTouchId({
+    String reason = 'Unlock Brisk',
+    bool isAutoPrompt = false,
+  }) async {
+    if (!_isEnabled || !_useTouchId || !_biometricsAvailable || !_isLocked) {
+      return false;
+    }
+    if (_biometricPromptInFlight) return false;
+    if (isAutoPrompt && _autoPromptedForCurrentLock) return false;
+
+    _biometricPromptInFlight = true;
+    _autoPromptedForCurrentLock = true;
     bool ok = false;
     try {
       final authCallback = _authenticateBiometricsCallback;
@@ -192,33 +226,51 @@ class AppLockService extends ChangeNotifier {
       }
     } catch (_) {
       ok = false;
+    } finally {
+      _biometricPromptInFlight = false;
     }
     if (!ok) return false;
     _isLocked = false;
+    _autoPromptedForCurrentLock = false;
     _lastActivityAt = _now();
     _scheduleAutoLockTimer();
     _safeNotify();
     return true;
   }
 
-  /// Immediately locks the app if a passcode is enabled.
+  /// Immediately locks the app silently if a passcode is enabled.
+  /// Never prompts biometrics directly from the lock transition.
   void lockNow() {
     _cancelAutoLockTimer();
     if (!_isEnabled || _isLocked) return;
     _isLocked = true;
+    _autoPromptedForCurrentLock = false;
     _safeNotify();
   }
 
   /// Records user activity to reset the auto-lock idle timer.
+  ///
+  /// Ignored while locked or while [shouldDeferAutoLock] is active (e.g. on an
+  /// active call screen) so call interactions cannot extend the chat lock
+  /// timeout.
   void recordActivity() {
     if (_isLocked) return;
+    if (shouldDeferAutoLock?.call() == true) return;
     _lastActivityAt = _now();
     _scheduleAutoLockTimer();
   }
 
-  /// Locks the app if idle time has reached [autoLockMinutes].
+  /// Locks the app silently if idle time has reached [autoLockMinutes].
+  ///
+  /// When [shouldDeferAutoLock] returns `true`, locking is deferred without
+  /// resetting [_lastActivityAt]; call [checkAutoLock] again once deferral ends
+  /// to lock immediately if the timeout has already elapsed.
   void checkAutoLock() {
     if (!_isEnabled || _isLocked || _autoLockMinutes <= 0) {
+      _cancelAutoLockTimer();
+      return;
+    }
+    if (shouldDeferAutoLock?.call() == true) {
       _cancelAutoLockTimer();
       return;
     }

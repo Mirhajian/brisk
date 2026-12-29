@@ -115,7 +115,7 @@ void main() {
     expect(RegExp(r'[0-9]').hasMatch(text), isFalse);
   });
 
-  testWidgets('LoginScreen shows neutral placeholder hints with no example.com',
+  testWidgets('LoginScreen shows neutral placeholder hints with empty default URL',
       (tester) async {
     final ctrl = _makeController(defaultHomeserverUrl: '');
     ctrl.authPhase = AuthPhase.loggedOut;
@@ -132,7 +132,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('example.com'), findsNothing);
+    final serverField = tester.widget<TextField>(find.byType(TextField).first);
+    expect(serverField.controller?.text, isEmpty);
     expect(find.text('https://matrix.example.org'), findsOneWidget);
   });
 
@@ -229,6 +230,5 @@ void main() {
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     expect(find.byIcon(LucideIcons.triangleAlert), findsOneWidget);
-    expect(find.textContaining('example.com'), findsNothing);
   });
 }

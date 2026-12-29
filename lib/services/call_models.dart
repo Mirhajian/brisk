@@ -60,13 +60,39 @@ class CallSignalEvent {
     required this.senderId,
     required this.eventType,
     required this.content,
+    this.eventId,
+    this.originServerTs,
   });
 
   final String roomId;
   final String senderId;
   final String eventType;
   final Map<String, dynamic> content;
+  final String? eventId;
+  final int? originServerTs;
 
   String? get callId => content['call_id'] as String?;
   String? get partyId => content['party_id'] as String?;
+  int? get lifetimeMs => (content['lifetime'] as num?)?.toInt();
+}
+
+@immutable
+class CallAudioDiagnostics {
+  const CallAudioDiagnostics({
+    this.rxKbps = 0,
+    this.txKbps = 0,
+    this.packetsLost = 0,
+    this.jitterMs = 0,
+    this.audioLevel,
+    this.concealedSamples,
+    this.totalSamplesReceived,
+  });
+
+  final double rxKbps;
+  final double txKbps;
+  final int packetsLost;
+  final double jitterMs;
+  final double? audioLevel;
+  final int? concealedSamples;
+  final int? totalSamplesReceived;
 }

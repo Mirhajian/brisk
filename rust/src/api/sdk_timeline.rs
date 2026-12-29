@@ -327,6 +327,18 @@ pub(crate) async fn load_sdk_timeline_messages(
     Ok(msgs)
 }
 
+pub(crate) async fn latest_cached_event_id(room_id: &str) -> Option<String> {
+    let (_, _, user_id, epoch) = engine::current_client_with_account().ok()?;
+    let timeline = engine::cached_timeline(&user_id, epoch, room_id)?;
+    let items = timeline.items().await;
+    items
+        .iter()
+        .rev()
+        .filter_map(|item| item.as_event().and_then(|ev| ev.event_id()))
+        .map(|id| id.to_string())
+        .next()
+}
+
 pub(crate) async fn paginate_sdk_timeline_backwards(room_id: String, limit: u32) -> Result<bool> {
     let (client, _, user_id, epoch) = engine::current_client_with_account()?;
     let rid: &RoomId = room_id.as_str().try_into().context("invalid room_id")?;

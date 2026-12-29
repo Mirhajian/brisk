@@ -9,12 +9,22 @@ use tokio::sync::watch;
 
 use crate::api::matrix_api::RoomSummaryDto;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncJoinedRoomUpdate {
+    pub room_id: String,
+    pub has_content_change: bool,
+    pub has_other_timeline_event: bool,
+    pub notification_count: u64,
+    pub highlight_count: u64,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct RoomListCache {
     pub summaries: HashMap<String, RoomSummaryDto>,
     pub dirty_rooms: HashSet<String>,
     pub seeded: bool,
     pub highlight_counts: HashMap<String, u64>,
+    pub locally_read_rooms: HashSet<String>,
 }
 
 impl RoomListCache {
@@ -35,11 +45,72 @@ impl RoomListCache {
         }
     }
 
+    pub fn mark_room_locally_read(&mut self, room_id: &str) {
+        if room_id.is_empty() {
+            return;
+        }
+        self.locally_read_rooms.insert(room_id.to_string());
+        if let Some(summary) = self.summaries.get_mut(room_id) {
+            if !summary.is_invite {
+                summary.unread_count = 0;
+            }
+        }
+        self.highlight_counts.remove(room_id);
+        self.dirty_rooms.insert(room_id.to_string());
+    }
+
+    pub fn is_room_locally_read(&self, room_id: &str) -> bool {
+        self.locally_read_rooms.contains(room_id)
+    }
+
+    pub fn clear_room_locally_read(&mut self, room_id: &str) -> bool {
+        self.locally_read_rooms.remove(room_id)
+    }
+
     pub fn remove_room(&mut self, room_id: &str) -> bool {
         let removed_summary = self.summaries.remove(room_id).is_some();
         let removed_dirty = self.dirty_rooms.remove(room_id);
         let removed_hl = self.highlight_counts.remove(room_id).is_some();
-        removed_summary || removed_dirty || removed_hl
+        let removed_local_read = self.locally_read_rooms.remove(room_id);
+        removed_summary || removed_dirty || removed_hl || removed_local_read
+    }
+
+    /// Processes joined room updates from `/v3/sync`, clearing any local-read
+    /// latch when either another user sent a new timeline event or the server's
+    /// `notification_count` has caught up to `0`.
+    pub fn apply_sync_room_updates(
+        &mut self,
+        joined_updates: &[SyncJoinedRoomUpdate],
+        invited_ids: &[String],
+        left_ids: &[String],
+    ) -> bool {
+        let mut joined_dirty = Vec::new();
+        for upd in joined_updates {
+            if upd.has_other_timeline_event || upd.notification_count == 0 {
+                self.clear_room_locally_read(&upd.room_id);
+            }
+            let locally_read = self.is_room_locally_read(&upd.room_id);
+            let effective_notif = if locally_read {
+                0
+            } else {
+                upd.notification_count
+            };
+            let effective_hl = if locally_read {
+                0
+            } else {
+                upd.highlight_count
+            };
+            let unread_changed = self.is_joined_room_unread_changed(
+                &upd.room_id,
+                effective_notif,
+                effective_hl,
+            );
+            self.set_highlight_count(&upd.room_id, effective_hl);
+            if upd.has_content_change || unread_changed {
+                joined_dirty.push(upd.room_id.clone());
+            }
+        }
+        self.apply_sync_room_delta(&joined_dirty, invited_ids, left_ids)
     }
 
     /// Applies room deltas from a classic `/v3/sync` response.
@@ -142,9 +213,12 @@ impl RoomListCache {
         for id in stale_ids {
             self.remove_room(&id);
         }
-        for summary in updated {
+        for mut summary in updated {
             let id = summary.id.clone();
             if present_ids.contains(&id) {
+                if !summary.is_invite && self.locally_read_rooms.contains(&id) {
+                    summary.unread_count = 0;
+                }
                 self.dirty_rooms.remove(&id);
                 self.summaries.insert(id, summary);
             }
@@ -400,6 +474,11 @@ pub fn remove_account_client(user_id: &str) -> Result<Option<Client>> {
     Ok(None)
 }
 
+#[allow(dead_code)]
+pub(crate) fn evict_client_slot(user_id: &str) {
+    let _ = remove_account_client(user_id);
+}
+
 pub fn current_store_path() -> Result<String> {
     let state = ENGINE.lock().map_err(|_| anyhow!("engine lock poisoned"))?;
     let active_uid = state
@@ -440,6 +519,38 @@ pub fn mark_room_dirty(room_id: &str) {
     };
     if let Some(slot) = state.slots.get_mut(&active_uid) {
         slot.room_cache.mark_room_dirty(room_id);
+    }
+}
+
+pub fn mark_room_locally_read(room_id: &str) {
+    let Ok(mut state) = ENGINE.lock() else {
+        return;
+    };
+    let Some(active_uid) = state.active_user_id.clone() else {
+        return;
+    };
+    if let Some(slot) = state.slots.get_mut(&active_uid) {
+        slot.room_cache.mark_room_locally_read(room_id);
+    }
+}
+
+pub fn is_room_locally_read(user_id: &str, room_id: &str) -> bool {
+    let Ok(state) = ENGINE.lock() else {
+        return false;
+    };
+    state
+        .slots
+        .get(user_id)
+        .is_some_and(|slot| slot.room_cache.is_room_locally_read(room_id))
+}
+
+#[allow(dead_code)]
+pub fn clear_room_locally_read(user_id: &str, room_id: &str) {
+    let Ok(mut state) = ENGINE.lock() else {
+        return;
+    };
+    if let Some(slot) = state.slots.get_mut(user_id) {
+        slot.room_cache.clear_room_locally_read(room_id);
     }
 }
 
@@ -503,12 +614,11 @@ pub fn insert_timeline(user_id: &str, epoch: u64, room_id: &str, timeline: Arc<T
 }
 
 /// Applies joined/invited/left room deltas from a `/v3/sync` response to the
-/// active account's `RoomListCache`. Each joined entry is
-/// `(room_id, has_content_change, notification_count, highlight_count)`.
+/// active account's `RoomListCache`.
 pub fn apply_sync_room_delta(
     user_id: &str,
     epoch: u64,
-    joined_updates: &[(String, bool, u64, u64)],
+    joined_updates: &[SyncJoinedRoomUpdate],
     invited_ids: &[String],
     left_ids: &[String],
 ) -> bool {
@@ -525,19 +635,8 @@ pub fn apply_sync_room_delta(
         return false;
     }
 
-    let mut joined_dirty = Vec::new();
-    for (room_id, has_content_change, notif_count, hl_count) in joined_updates {
-        let unread_changed =
-            slot.room_cache
-                .is_joined_room_unread_changed(room_id, *notif_count, *hl_count);
-        slot.room_cache.set_highlight_count(room_id, *hl_count);
-        if *has_content_change || unread_changed {
-            joined_dirty.push(room_id.clone());
-        }
-    }
-
     slot.room_cache
-        .apply_sync_room_delta(&joined_dirty, invited_ids, left_ids)
+        .apply_sync_room_updates(joined_updates, invited_ids, left_ids)
 }
 
 pub fn plan_room_cache_refresh(
@@ -668,5 +767,109 @@ mod tests {
         assert_eq!(alice.sorted_summaries()[0].unread_count, 5);
         assert_eq!(bob.sorted_summaries()[0].unread_count, 1);
         assert!(bob.sorted_summaries()[0].is_invite);
+    }
+
+    #[test]
+    fn item9_locally_read_latch_zeroes_unread_until_sync_catches_up_or_new_message_arrives() {
+        let mut cache = RoomListCache::default();
+        let present: HashSet<String> = ["!dm:example.org"].into_iter().map(String::from).collect();
+        cache.commit_refreshed(
+            &present,
+            vec![sample_room("!dm:example.org", Some(1000), 4, false)],
+        );
+        assert_eq!(cache.summaries["!dm:example.org"].unread_count, 4);
+
+        // User reads room: latch immediately zeroes cached unread and marks dirty.
+        cache.mark_room_locally_read("!dm:example.org");
+        assert!(cache.is_room_locally_read("!dm:example.org"));
+        assert_eq!(cache.summaries["!dm:example.org"].unread_count, 0);
+        assert!(cache.dirty_rooms.contains("!dm:example.org"));
+
+        // Immediate loadRooms() before /v3/sync returns still sees stale count 4 from SDK;
+        // commit_refreshed clamps it to 0 while latch is active.
+        let after_immediate_refresh = cache.commit_refreshed(
+            &present,
+            vec![sample_room("!dm:example.org", Some(1000), 4, false)],
+        );
+        assert_eq!(after_immediate_refresh[0].unread_count, 0);
+        assert!(cache.is_room_locally_read("!dm:example.org"));
+
+        // Stale pre-receipt /v3/sync echo (no other-user timeline events, notif still 4)
+        // keeps latch active and does not resurrect unread count.
+        let stale_changed = cache.apply_sync_room_updates(
+            &[SyncJoinedRoomUpdate {
+                room_id: "!dm:example.org".to_string(),
+                has_content_change: false,
+                has_other_timeline_event: false,
+                notification_count: 4,
+                highlight_count: 0,
+            }],
+            &[],
+            &[],
+        );
+        assert!(!stale_changed);
+        assert!(cache.is_room_locally_read("!dm:example.org"));
+
+        // New message arrives from another sender in /v3/sync: latch MUST clear and
+        // room must refresh with real unread_count = 1.
+        let incoming_changed = cache.apply_sync_room_updates(
+            &[SyncJoinedRoomUpdate {
+                room_id: "!dm:example.org".to_string(),
+                has_content_change: true,
+                has_other_timeline_event: true,
+                notification_count: 1,
+                highlight_count: 0,
+            }],
+            &[],
+            &[],
+        );
+        assert!(incoming_changed);
+        assert!(!cache.is_room_locally_read("!dm:example.org"));
+        assert_eq!(cache.plan_refresh(&present), vec!["!dm:example.org".to_string()]);
+        let after_incoming = cache.commit_refreshed(
+            &present,
+            vec![sample_room("!dm:example.org", Some(2000), 1, false)],
+        );
+        assert_eq!(after_incoming[0].unread_count, 1);
+
+        // Mark locally read again, then server catches up with notification_count == 0.
+        cache.mark_room_locally_read("!dm:example.org");
+        assert!(cache.is_room_locally_read("!dm:example.org"));
+        let _ = cache.apply_sync_room_updates(
+            &[SyncJoinedRoomUpdate {
+                room_id: "!dm:example.org".to_string(),
+                has_content_change: false,
+                has_other_timeline_event: false,
+                notification_count: 0,
+                highlight_count: 0,
+            }],
+            &[],
+            &[],
+        );
+        assert!(!cache.is_room_locally_read("!dm:example.org"));
+    }
+
+    #[test]
+    fn item9_locally_read_rooms_are_strictly_isolated_per_account() {
+        let mut alice = RoomListCache::default();
+        let mut bob = RoomListCache::default();
+        let present: HashSet<String> = ["!shared:example.org"].into_iter().map(String::from).collect();
+
+        alice.commit_refreshed(
+            &present,
+            vec![sample_room("!shared:example.org", Some(1000), 3, false)],
+        );
+        bob.commit_refreshed(
+            &present,
+            vec![sample_room("!shared:example.org", Some(1000), 3, false)],
+        );
+
+        alice.mark_room_locally_read("!shared:example.org");
+        assert!(alice.is_room_locally_read("!shared:example.org"));
+        assert_eq!(alice.summaries["!shared:example.org"].unread_count, 0);
+
+        // Bob's account slot/cache is completely unaffected.
+        assert!(!bob.is_room_locally_read("!shared:example.org"));
+        assert_eq!(bob.summaries["!shared:example.org"].unread_count, 3);
     }
 }

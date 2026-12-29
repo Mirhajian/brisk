@@ -38,25 +38,33 @@ class BriskBadge extends StatelessWidget {
     return Semantics(
       label: semanticsLabel ?? (muted ? '$label muted unread' : '$label unread'),
       excludeSemantics: true,
-      child: Container(
-        constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BriskRadius.full,
-        ),
+      child: Align(
         alignment: Alignment.center,
-        child: Text(
-          label,
-          maxLines: 1,
-          softWrap: false,
-          textAlign: TextAlign.center,
-          style: BriskType.micro(
-            isPersian: isPersian,
-            color: fg,
-            weight: FontWeight.w600,
-            tabular: true,
-          ).copyWith(height: 1.0),
+        widthFactor: 1.0,
+        heightFactor: 1.0,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BriskRadius.full,
+          ),
+          child: Center(
+            widthFactor: 1.0,
+            heightFactor: 1.0,
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              textAlign: TextAlign.center,
+              style: BriskType.micro(
+                isPersian: isPersian,
+                color: fg,
+                weight: FontWeight.w600,
+                tabular: true,
+              ).copyWith(height: 1.0),
+            ),
+          ),
         ),
       ),
     );

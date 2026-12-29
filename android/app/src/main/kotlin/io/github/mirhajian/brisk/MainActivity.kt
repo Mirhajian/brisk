@@ -28,6 +28,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Rational
@@ -40,6 +41,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import io.flutter.FlutterInjector
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -58,6 +60,8 @@ class MainActivity : FlutterFragmentActivity() {
     private var isActivityResumed = false
     private var callPlayer: MediaPlayer? = null
     private val oneShotPlayers = mutableSetOf<MediaPlayer>()
+    private var proximityWakeLock: PowerManager.WakeLock? = null
+    private val activeCallNotificationIds = mutableSetOf<Int>()
 
     private var pendingNotificationPayload: Map<String, Any?>? = null
     private var pendingNotifPermissionResult: MethodChannel.Result? = null
@@ -108,6 +112,8 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         pendingMediaProjectionResult = null
         pendingNotifPermissionResult = null
+        setKeepScreenAwake(false)
+        releaseProximityWakeLock()
         stopCallAudio()
         val players = oneShotPlayers.toList()
         oneShotPlayers.clear()
@@ -200,6 +206,22 @@ class MainActivity : FlutterFragmentActivity() {
             "showNotification" -> {
                 showNotification(call)
                 result.success(true)
+            }
+
+            "cancelNotification", "cancelCallNotifications" -> {
+                cancelNotification(call.argument<String>("id"))
+                result.success(true)
+            }
+
+            "setKeepScreenAwake" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                setKeepScreenAwake(enabled)
+                result.success(true)
+            }
+
+            "setProximityScreenOff" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                result.success(setProximityScreenOff(enabled))
             }
 
             "requestNotificationPermission" -> {
@@ -509,7 +531,9 @@ class MainActivity : FlutterFragmentActivity() {
         val accountUserId = call.argument<String>("accountUserId")
 
         val tapIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             putExtra(EXTRA_FROM_NOTIFICATION, true)
             if (!roomId.isNullOrEmpty()) putExtra(EXTRA_ROOM_ID, roomId)
             if (!accountUserId.isNullOrEmpty()) putExtra(EXTRA_ACCOUNT_USER_ID, accountUserId)
@@ -553,9 +577,12 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         if (isCall) {
+            activeCallNotificationIds.add(notificationId)
             builder.setCategory(NotificationCompat.CATEGORY_CALL)
                 .setFullScreenIntent(pendingIntent, true)
                 .setOngoing(true)
+                .setTimeoutAfter(60_000L)
+                .addAction(0, "Answer", pendingIntent)
         } else {
             builder.setCategory(NotificationCompat.CATEGORY_MESSAGE)
         }
@@ -563,6 +590,93 @@ class MainActivity : FlutterFragmentActivity() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(notificationId, builder.build())
     }
+
+    private fun cancelNotification(rawId: String?) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!rawId.isNullOrBlank()) {
+            val hashed = rawId.hashCode()
+            val notificationId = if (hashed == BriskCallService.NOTIFICATION_ID) hashed + 1 else hashed
+            manager.cancel(notificationId)
+            activeCallNotificationIds.remove(notificationId)
+            return
+        }
+
+        val tracked = activeCallNotificationIds.toList()
+        activeCallNotificationIds.clear()
+        for (nid in tracked) {
+            manager.cancel(nid)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                for (active in manager.activeNotifications) {
+                    if (active.id == BriskCallService.NOTIFICATION_ID) continue
+                    val isCallCategory = active.notification.category == Notification.CATEGORY_CALL
+                    val isCallChannel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        active.notification.channelId == BriskCallService.CHANNEL_ID
+                    if (isCallCategory || isCallChannel) {
+                        manager.cancel(active.tag, active.id)
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore if system denies active notification query.
+            }
+        }
+    }
+
+    // region Call Power Management (Wakelock & Proximity)
+
+    private fun setKeepScreenAwake(enabled: Boolean) {
+        runOnUiThread {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    private fun setProximityScreenOff(enabled: Boolean): Boolean {
+        if (!enabled) {
+            releaseProximityWakeLock()
+            return true
+        }
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        if (!powerManager.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+            return false
+        }
+        return try {
+            val wakeLock = proximityWakeLock ?: powerManager.newWakeLock(
+                PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
+                "$packageName:BriskProximity",
+            ).apply {
+                setReferenceCounted(false)
+                proximityWakeLock = this
+            }
+            if (!wakeLock.isHeld) {
+                // Guarded with a generous safety timeout so the lock cannot leak permanently.
+                wakeLock.acquire(2L * 60L * 60L * 1000L)
+            }
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun releaseProximityWakeLock() {
+        val wakeLock = proximityWakeLock ?: return
+        try {
+            if (wakeLock.isHeld) {
+                wakeLock.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+            }
+        } catch (_: Exception) {
+            // Ignore release errors during teardown.
+        }
+    }
+
+    // endregion
 
     private fun buildLargeIcon(avatarBytes: ByteArray?, isLocked: Boolean): Bitmap? {
         if (!isLocked && avatarBytes != null && avatarBytes.isNotEmpty()) {
@@ -633,6 +747,10 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun authenticateBiometric(reason: String, result: MethodChannel.Result) {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !isActivityResumed) {
+            result.success(false)
+            return
+        }
         if (!canUseBiometric()) {
             result.success(false)
             return

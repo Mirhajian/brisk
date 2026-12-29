@@ -580,9 +580,9 @@ class _ChatListPaneState extends State<ChatListPane> {
                       thickness: 1,
                       color: colors.borderSubtle,
                     ),
-                    if (c.syncState == SyncConnectionState.error)
+                    if (c.isSyncErrorBannerVisible)
                       BriskStatusBanner(
-                        message: c.syncError ?? s.syncError,
+                        message: s.friendlySyncError(c.syncError),
                         variant: BriskStatusBannerVariant.error,
                         actionLabel: s.retry,
                         onAction: () => unawaited(c.matrixService.startSync()),
@@ -590,9 +590,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                       )
                     else if (c.syncState == SyncConnectionState.disconnected)
                       BriskStatusBanner(
-                        message: isPersian
-                            ? 'اتصال قطع شده است'
-                            : 'You are offline',
+                        message: s.syncOffline,
                         variant: BriskStatusBannerVariant.offline,
                         actionLabel: s.retry,
                         onAction: () => unawaited(c.matrixService.startSync()),

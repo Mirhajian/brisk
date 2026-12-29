@@ -550,11 +550,11 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                         color: colors.borderSubtle,
                       ),
                     ),
-                    // Connectivity banner ONLY when offline or error.
-                    if (c.syncState == SyncConnectionState.error)
+                    // Connectivity banner ONLY when offline or stalled error (>8s).
+                    if (c.isSyncErrorBannerVisible)
                       SliverToBoxAdapter(
                         child: BriskStatusBanner(
-                          message: c.syncError ?? s.syncError,
+                          message: s.friendlySyncError(c.syncError),
                           variant: BriskStatusBannerVariant.error,
                           actionLabel: s.retry,
                           onAction: () =>
@@ -565,9 +565,7 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                     else if (c.syncState == SyncConnectionState.disconnected)
                       SliverToBoxAdapter(
                         child: BriskStatusBanner(
-                          message: isPersian
-                              ? 'اتصال قطع شده است'
-                              : 'You are offline',
+                          message: s.syncOffline,
                           variant: BriskStatusBannerVariant.offline,
                           actionLabel: s.retry,
                           onAction: () =>

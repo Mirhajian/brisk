@@ -13,10 +13,10 @@ typedef _RecordedRequest = ({
 
 void main() {
   const testSession = SessionInfo(
-    userId: '@alice:example.com',
+    userId: '@alice:example.org',
     deviceId: 'CURRENT_DEV',
-    homeserverUrl: 'https://example.com/',
-    serverName: 'example.com',
+    homeserverUrl: 'https://example.org/',
+    serverName: 'example.org',
     accessToken: 'syt_test_token',
   );
 
@@ -68,7 +68,7 @@ void main() {
       expect(requests.first.method, 'GET');
       expect(
         requests.first.uri.toString(),
-        'https://example.com/_matrix/client/v3/devices',
+        'https://example.org/_matrix/client/v3/devices',
       );
       expect(
         requests.first.headers['Authorization'],
@@ -110,7 +110,7 @@ void main() {
       expect(requests.first.method, 'POST');
       expect(
         requests.first.uri.toString(),
-        'https://example.com/_matrix/client/v3/delete_devices',
+        'https://example.org/_matrix/client/v3/delete_devices',
       );
       expect(
         requests.first.headers['Authorization'],
@@ -264,7 +264,7 @@ void main() {
             'type': 'm.login.password',
             'identifier': {
               'type': 'm.id.user',
-              'user': '@alice:example.com',
+              'user': '@alice:example.org',
             },
             'password': 'correct-horse-battery',
             'session': 'uiaa-sess-42',
@@ -345,7 +345,7 @@ void main() {
       expect(requests.first.method, 'PUT');
       expect(
         requests.first.uri.toString(),
-        'https://example.com/_matrix/client/v3/devices/DEV%2FWITH%20SPACE',
+        'https://example.org/_matrix/client/v3/devices/DEV%2FWITH%20SPACE',
       );
       expect(
         requests.first.headers['Authorization'],

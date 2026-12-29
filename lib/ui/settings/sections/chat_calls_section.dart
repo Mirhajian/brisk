@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../../services/call_diagnostics_service.dart';
 import '../../../services/group_call_layout.dart';
 import '../../../state/app_controller.dart';
 import '../../design/design_system.dart';
@@ -17,9 +18,12 @@ class ChatCallsSettingsSection extends StatefulWidget {
   const ChatCallsSettingsSection({
     super.key,
     required this.controller,
+    this.exportDiagnosticsOverride,
   });
 
   final AppController controller;
+  final Future<CallDiagnosticsExportResult> Function()?
+      exportDiagnosticsOverride;
 
   @override
   State<ChatCallsSettingsSection> createState() =>
@@ -34,6 +38,10 @@ class _ChatCallsSettingsSectionState extends State<ChatCallsSettingsSection> {
   bool _checkingRtc = false;
   MatrixRtcDiscovery? _rtcResult;
   String? _rtcError;
+
+  bool _exportingDiagnostics = false;
+  String? _diagnosticsStatusText;
+  SettingsIconTone _diagnosticsTone = SettingsIconTone.neutral;
 
   bool get _isDesktop =>
       !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
@@ -100,6 +108,50 @@ class _ChatCallsSettingsSectionState extends State<ChatCallsSettingsSection> {
       }
     } finally {
       if (mounted) setState(() => _checkingRtc = false);
+    }
+  }
+
+  Future<void> _exportCallDiagnostics() async {
+    if (_exportingDiagnostics) return;
+    final s = widget.controller.strings;
+    setState(() {
+      _exportingDiagnostics = true;
+      _diagnosticsStatusText = null;
+    });
+    try {
+      final result = widget.exportDiagnosticsOverride != null
+          ? await widget.exportDiagnosticsOverride!()
+          : await CallDiagnosticsService.exportToFile();
+      if (!mounted) return;
+      setState(() {
+        if (result.cancelled) {
+          _diagnosticsTone = SettingsIconTone.neutral;
+          _diagnosticsStatusText = null;
+        } else if (result.saved) {
+          final fileName = result.path == null
+              ? 'diagnostics.json'
+              : result.path!.split(RegExp(r'[/\\]')).last;
+          _diagnosticsTone = SettingsIconTone.success;
+          _diagnosticsStatusText = s.isRtl
+              ? 'فایل تشخیصی ذخیره شد: $fileName'
+              : 'Saved diagnostics file: $fileName';
+        } else {
+          _diagnosticsTone = SettingsIconTone.danger;
+          _diagnosticsStatusText = s.isRtl
+              ? 'ذخیره فایل تشخیصی تماس ناموفق بود.'
+              : 'Could not export call diagnostics.';
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _diagnosticsTone = SettingsIconTone.danger;
+        _diagnosticsStatusText = s.isRtl
+            ? 'ذخیره فایل تشخیصی تماس ناموفق بود.'
+            : 'Could not export call diagnostics.';
+      });
+    } finally {
+      if (mounted) setState(() => _exportingDiagnostics = false);
     }
   }
 
@@ -261,6 +313,28 @@ class _ChatCallsSettingsSectionState extends State<ChatCallsSettingsSection> {
                 compact: true,
                 isPersian: s.isRtl,
                 onPressed: _checkingRtc ? null : _checkRtc,
+              ),
+            ),
+            const SettingsDivider(indent: 58),
+            SettingsActionRow(
+              icon: LucideIcons.fileDown,
+              title: s.isRtl ? 'خروجی گزارش تشخیصی تماس' : 'Call diagnostics',
+              subtitle: _diagnosticsStatusText ??
+                  (s.isRtl
+                      ? 'ذخیره آمار صدا، کدک و اتصال در فایل؛ بدون متن پیام، توکن یا نشانی IP.'
+                      : 'Export audio, codec, and connection metrics to a file. Excludes messages, tokens, and IP addresses.'),
+              tone: _diagnosticsTone,
+              isPersian: s.isRtl,
+              trailing: BriskButton(
+                key: const ValueKey('export-call-diagnostics-btn'),
+                label: _exportingDiagnostics
+                    ? (s.isRtl ? 'در حال ذخیره…' : 'Saving…')
+                    : (s.isRtl ? 'خروجی فایل' : 'Export'),
+                variant: BriskButtonVariant.secondary,
+                compact: true,
+                isPersian: s.isRtl,
+                onPressed:
+                    _exportingDiagnostics ? null : _exportCallDiagnostics,
               ),
             ),
           ],

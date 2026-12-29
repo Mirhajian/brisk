@@ -25,7 +25,7 @@ void main() {
 
     test('formats online in English and Persian', () {
       const info = UserPresenceInfo(
-        userId: '@alice:example.com',
+        userId: '@alice:example.org',
         state: OnlineState.online,
       );
       expect(formatLastSeen(info, isRtl: false, now: now), 'online');
@@ -283,26 +283,26 @@ void main() {
     test('updates presence and merges fields cleanly', () async {
       final store = PresenceStore();
       addTearDown(store.dispose);
-      await store.switchAccount('@alice:example.com');
+      await store.switchAccount('@alice:example.org');
 
       final t = DateTime(2026, 12, 26, 10, 0);
       store.updatePresence(
-        userId: '@bob:example.com',
+        userId: '@bob:example.org',
         state: OnlineState.online,
         lastActiveAt: t,
         bio: 'Rust & Flutter',
       );
 
-      expect(store.isUserOnline('@bob:example.com'), isTrue);
-      expect(store.profileFor('@bob:example.com')?.bio, 'Rust & Flutter');
-      expect(store.profileFor('@bob:example.com')?.lastActiveAt, t);
+      expect(store.isUserOnline('@bob:example.org'), isTrue);
+      expect(store.profileFor('@bob:example.org')?.bio, 'Rust & Flutter');
+      expect(store.profileFor('@bob:example.org')?.lastActiveAt, t);
 
       store.updatePresence(
-        userId: '@bob:example.com',
+        userId: '@bob:example.org',
         state: OnlineState.offline,
       );
-      expect(store.isUserOnline('@bob:example.com'), isFalse);
-      expect(store.profileFor('@bob:example.com')?.bio, 'Rust & Flutter');
+      expect(store.isUserOnline('@bob:example.org'), isFalse);
+      expect(store.profileFor('@bob:example.org')?.bio, 'Rust & Flutter');
     });
 
     test('typing indicators deduplicate and auto-expire', () async {
@@ -321,7 +321,7 @@ void main() {
       final store = PresenceStore(clock: () => fixedTime);
       addTearDown(store.dispose);
 
-      await store.switchAccount('@alice:example.com');
+      await store.switchAccount('@alice:example.org');
       await store.setMyBio('Designing Brisk');
       await store.setMyStatus('🎧', 'Focusing');
       await store.setMyActivity(
@@ -330,17 +330,17 @@ void main() {
         detail: 'Night session',
       );
       await store.setLastSeenPrivacy(LastSeenPrivacy.contacts);
-      store.updatePresence(userId: '@friend:example.com', state: OnlineState.online);
-      store.setTypingUsers('!r:x', ['@friend:example.com']);
+      store.updatePresence(userId: '@friend:example.org', state: OnlineState.online);
+      store.setTypingUsers('!r:x', ['@friend:example.org']);
 
       // Switch to Bob: Alice's data MUST clear immediately and never leak.
-      await store.switchAccount('@bob:example.com');
+      await store.switchAccount('@bob:example.org');
       expect(store.myBio, isEmpty);
       expect(store.myStatusEmoji, isEmpty);
       expect(store.myStatusText, isEmpty);
       expect(store.myActivityKind, ActivityKind.none);
       expect(store.lastSeenPrivacy, LastSeenPrivacy.everybody);
-      expect(store.isUserOnline('@friend:example.com'), isFalse);
+      expect(store.isUserOnline('@friend:example.org'), isFalse);
       expect(store.typingUsersForRoom('!r:x'), isEmpty);
 
       await store.setMyBio('Bob bio');
@@ -349,7 +349,7 @@ void main() {
       // Fresh store restores Alice's exact state.
       final reloaded = PresenceStore();
       addTearDown(reloaded.dispose);
-      await reloaded.switchAccount('@alice:example.com');
+      await reloaded.switchAccount('@alice:example.org');
       expect(reloaded.myBio, 'Designing Brisk');
       expect(reloaded.myStatusEmoji, '🎧');
       expect(reloaded.myStatusText, 'Focusing');
@@ -365,7 +365,7 @@ void main() {
       expect(reloaded.myActivityStartedAt, isNull);
 
       // Switching to Bob restores Bob's state.
-      await reloaded.switchAccount('@bob:example.com');
+      await reloaded.switchAccount('@bob:example.org');
       expect(reloaded.myBio, 'Bob bio');
       expect(reloaded.lastSeenPrivacy, LastSeenPrivacy.nobody);
 
@@ -390,12 +390,12 @@ void main() {
         _wrapApp(
           Center(
             child: UserProfileModal(
-              userId: '@alice:example.com',
+              userId: '@alice:example.org',
               displayName: 'Alice',
               strings: const AppStrings(AppLanguage.en),
               isOwnProfile: true,
               presence: UserPresenceInfo(
-                userId: '@alice:example.com',
+                userId: '@alice:example.org',
                 state: OnlineState.online,
                 bio: 'Hello world',
                 statusEmoji: '🎧',
@@ -424,7 +424,7 @@ void main() {
       );
 
       expect(find.text('Alice'), findsOneWidget);
-      expect(find.text('@alice:example.com'), findsOneWidget);
+      expect(find.text('@alice:example.org'), findsOneWidget);
       expect(find.text('online'), findsOneWidget);
       expect(find.text('Hello world'), findsOneWidget);
       expect(find.text('Deep work'), findsOneWidget);
@@ -455,7 +455,7 @@ void main() {
         _wrapApp(
           PeerProfileView(
             room: const RoomSummary(
-              id: '!team:example.com',
+              id: '!team:example.org',
               displayName: 'Core Team',
               lastMessage: 'Hi',
               unreadCount: 0,
@@ -467,28 +467,28 @@ void main() {
             ),
             members: const [
               RoomMember(
-                userId: '@alice:example.com',
+                userId: '@alice:example.org',
                 displayName: 'Alice',
                 powerLevel: 100,
                 role: 'Admin',
               ),
               RoomMember(
-                userId: '@bob:example.com',
+                userId: '@bob:example.org',
                 displayName: 'Bob',
                 powerLevel: 0,
                 role: 'Member',
               ),
             ],
             memberPresences: const {
-              '@alice:example.com': UserPresenceInfo(
-                userId: '@alice:example.com',
+              '@alice:example.org': UserPresenceInfo(
+                userId: '@alice:example.org',
                 state: OnlineState.online,
                 activityKind: ActivityKind.playing,
                 activityTitle: 'Elden Ring',
               ),
             },
             peerPresence: const UserPresenceInfo(
-              userId: '@alice:example.com',
+              userId: '@alice:example.org',
               state: OnlineState.online,
               bio: 'Building fast encrypted chat',
               statusEmoji: '🚀',
@@ -519,7 +519,7 @@ void main() {
 
       await tester.tap(find.text('Alice'));
       await tester.pump();
-      expect(tappedMemberId, '@alice:example.com');
+      expect(tappedMemberId, '@alice:example.org');
     });
   });
 }
