@@ -1,9 +1,67 @@
 import java.io.File
+import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keyProperties = Properties()
+val keyPropertiesFile = rootProject.file("key.properties")
+if (keyPropertiesFile.isFile) {
+    FileInputStream(keyPropertiesFile).use { keyProperties.load(it) }
+}
+
+fun resolveSigningValue(envName: String, propName: String): String? {
+    val fromEnv = System.getenv(envName)?.trim()
+    if (!fromEnv.isNullOrEmpty()) return fromEnv
+    val fromProp = keyProperties.getProperty(propName)?.trim()
+    if (!fromProp.isNullOrEmpty()) return fromProp
+    return null
+}
+
+val releaseStorePath = resolveSigningValue("BRISK_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = resolveSigningValue("BRISK_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = resolveSigningValue("BRISK_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = resolveSigningValue("BRISK_KEY_PASSWORD", "keyPassword")
+val releaseStoreFile = releaseStorePath?.let { File(it) }
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStoreFile.isFile &&
+    !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
+
+val isReleaseTaskRequested = gradle.startParameter.taskNames.any { task ->
+    task.contains("Release", ignoreCase = true)
+}
+
+if (isReleaseTaskRequested && !hasReleaseSigning) {
+    val missing = mutableListOf<String>()
+    if (releaseStorePath.isNullOrEmpty()) {
+        missing += "BRISK_KEYSTORE_PATH (or key.properties storeFile)"
+    } else if (releaseStoreFile == null || !releaseStoreFile.isFile) {
+        missing += "keystore file not found at BRISK_KEYSTORE_PATH"
+    }
+    if (releaseStorePassword.isNullOrEmpty()) missing += "BRISK_KEYSTORE_PASSWORD"
+    if (releaseKeyAlias.isNullOrEmpty()) missing += "BRISK_KEY_ALIAS"
+    if (releaseKeyPassword.isNullOrEmpty()) missing += "BRISK_KEY_PASSWORD"
+    throw GradleException(
+        "Android release signing credentials are missing (${missing.joinToString(", ")}). " +
+            "Refusing to fall back to debug signing."
+    )
+}
+
+gradle.taskGraph.whenReady {
+    val runsRelease = allTasks.any { task ->
+        task.project == project && task.name.contains("Release", ignoreCase = true)
+    }
+    if (runsRelease && !hasReleaseSigning) {
+        throw GradleException(
+            "Android release signing credentials are missing. Refusing to fall back to debug signing."
+        )
+    }
 }
 
 android {
@@ -41,11 +99,21 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Release builds require a persistent release keystore; no debug fallback.
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

@@ -22,8 +22,8 @@ permissions:
 jobs:
   macos-installer:
     name: Build macOS Installer (arm64 DMG)
-    # Pinned to macos-15 (arm64) to avoid macos-latest queue starvation/timeouts.
-    runs-on: macos-15
+    # Uses macos-26 (arm64, Xcode 26 / Swift 6.2) required by video_player_avfoundation 2.12+.
+    runs-on: macos-26
     timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -191,11 +191,11 @@ jobs:
           echo "build_number=$BUILD_NUM" >> "$GITHUB_OUTPUT"
           echo "Resolved version=$VERSION build_number=$BUILD_NUM"
 
-      - name: Set up Java 17
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK and install NDKs
         run: |
@@ -266,10 +266,48 @@ jobs:
             )
           fi
 
+      - name: Decode Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!var:-}" ]]; then
+              echo "::error::Missing required GitHub Actions secret: $var. Refusing to build an unsigned or debug-signed release APK."
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="${RUNNER_TEMP}/brisk-release.jks"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::Decoded keystore is empty."
+            exit 1
+          fi
+          EXPECTED_SHA256="$(
+            keytool -list -v -keystore "$KEYSTORE_PATH" -alias "$ANDROID_KEY_ALIAS" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD \
+              | awk '/SHA256:/ { gsub(/:/, "", $2); print tolower($2); exit }'
+          )"
+          if [[ -z "$EXPECTED_SHA256" ]]; then
+            echo "::error::Unable to read certificate SHA-256 from release keystore."
+            exit 1
+          fi
+          echo "Release keystore certificate SHA-256: $EXPECTED_SHA256"
+          echo "BRISK_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "EXPECTED_APK_CERT_SHA256=$EXPECTED_SHA256" >> "$GITHUB_ENV"
+
       - name: Build Flutter Android release APK
         env:
           VERSION: ${{ steps.version.outputs.version }}
           BUILD_NUM: ${{ steps.version.outputs.build_number }}
+          BRISK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          BRISK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          BRISK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           APK_NAME="Brisk-Android-arm64-v${VERSION}.apk"
@@ -284,6 +322,21 @@ jobs:
             exit 1
           fi
 
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          if [[ -z "${APKSIGNER:-}" || ! -x "$APKSIGNER" ]]; then
+            echo "::error::apksigner not found under ${ANDROID_HOME}/build-tools"
+            exit 1
+          fi
+          ACTUAL_SHA256="$(
+            "$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk \
+              | awk '/certificate SHA-256 digest:/ { print tolower($NF); exit }'
+          )"
+          echo "Built APK certificate SHA-256: $ACTUAL_SHA256"
+          if [[ "$ACTUAL_SHA256" != "$EXPECTED_APK_CERT_SHA256" ]]; then
+            echo "::error::APK signing certificate mismatch! Expected $EXPECTED_APK_CERT_SHA256, got ${ACTUAL_SHA256:-none}."
+            exit 1
+          fi
+
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk "dist/${APK_NAME}"
           (
@@ -291,6 +344,10 @@ jobs:
             sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
             cat "${APK_NAME}.sha256"
           )
+
+      - name: Clean up Android release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/brisk-release.jks"
 
       - name: Upload Android installer artifact
         uses: actions/upload-artifact@v4
@@ -520,6 +577,8 @@ jobs:
           draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
           prerelease: false
           generate_release_notes: true
+          body: |
+            > **Android upgrade note (important):** Starting with v1.5.0, Brisk Android APKs are signed with a persistent release signing key so future updates can install in place. If you are updating from v1.4.0 or earlier, you must **uninstall the old version once** before installing v1.5.0. **Make sure you have your Matrix recovery key saved first** so you can restore your encrypted message history after signing back in.
           files: |
             release-assets/Brisk-macOS-arm64-v*.dmg
             release-assets/Brisk-macOS-arm64-v*.dmg.sha256
