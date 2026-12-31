@@ -86,6 +86,15 @@ void main() {
       );
       expect(iosVideo.containsKey('mandatory'), isFalse);
       expect(iosVideo['facingMode'], 'user');
+
+      final winVideo = CallAudioConfig.buildVideoConstraints(
+        deviceId: 'cam-usb-logitech',
+        platform: CallAudioPlatform.windows,
+      );
+      expect(winVideo.containsKey('deviceId'), isFalse);
+      expect(winVideo['optional'], [
+        {'sourceId': 'cam-usb-logitech'},
+      ]);
     });
   });
 

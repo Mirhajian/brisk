@@ -215,7 +215,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('در حال دانلود Brisk v۱.۴.۰'), findsOneWidget);
+      expect(find.text('در حال دانلود بی‌ریسک v۱.۴.۰'), findsOneWidget);
       expect(find.text('۲۶% · ۱۲.۴ / ۴۸.۰ MB'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       expect(find.text('لغو'), findsOneWidget);

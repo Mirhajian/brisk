@@ -28,7 +28,7 @@ class MobileCallsView extends StatefulWidget {
 }
 
 class _MobileCallsViewState extends State<MobileCallsView> {
-  static const double _kRowHeight = 64.0;
+  static const double _kRowHeight = 76.0;
   static const double _kCollapseDistance = 36.0;
   static const double _kMaxScrollEffectOffset = _kCollapseDistance + 24.0;
 
@@ -164,6 +164,7 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                                       child: _ActiveCallBanner(
                                         call: callController,
+                                        controller: controller,
                                         isRtl: isRtl,
                                         onReturn: () {
                                           MobileHaptics.tap();
@@ -226,10 +227,18 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                               itemCount: recentCalls.length,
                               itemBuilder: (context, index) {
                                 final entry = recentCalls[index];
+                                final room = controller.roomById(entry.roomId);
+                                final resolvedPeerId = _resolveHistoryPeerUserId(
+                                  entry,
+                                  room,
+                                  controller,
+                                );
                                 return RepaintBoundary(
                                   key: ValueKey('recent-call-${entry.id}'),
                                   child: _RecentCallRow(
                                     entry: entry,
+                                    room: room,
+                                    resolvedPeerUserId: resolvedPeerId,
                                     palette: p,
                                     fgColor: fg,
                                     dividerColor: dividerColor,
@@ -243,6 +252,7 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                                             callController.startCall(
                                               targetRoomId: entry.roomId,
                                               targetPeerName: entry.peerName,
+                                              targetPeerUserId: resolvedPeerId,
                                               video: entry.isVideo,
                                             );
                                           },
@@ -253,6 +263,7 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                                             callController.startCall(
                                               targetRoomId: entry.roomId,
                                               targetPeerName: entry.peerName,
+                                              targetPeerUserId: resolvedPeerId,
                                               video: false,
                                             );
                                           },
@@ -263,6 +274,7 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                                             callController.startCall(
                                               targetRoomId: entry.roomId,
                                               targetPeerName: entry.peerName,
+                                              targetPeerUserId: resolvedPeerId,
                                               video: true,
                                             );
                                           },
@@ -323,6 +335,7 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                                             callController.startCall(
                                               targetRoomId: room.id,
                                               targetPeerName: room.displayName,
+                                              targetPeerUserId: peerId,
                                               video: false,
                                             );
                                           },
@@ -333,6 +346,7 @@ class _MobileCallsViewState extends State<MobileCallsView> {
                                             callController.startCall(
                                               targetRoomId: room.id,
                                               targetPeerName: room.displayName,
+                                              targetPeerUserId: peerId,
                                               video: true,
                                             );
                                           },
@@ -389,14 +403,36 @@ class _MobileCallsViewState extends State<MobileCallsView> {
   }
 }
 
+bool _looksLikeMxid(String value) {
+  final trimmed = value.trim();
+  return trimmed.startsWith('@') && trimmed.contains(':');
+}
+
+String? _resolveHistoryPeerUserId(
+  CallHistoryEntry entry,
+  RoomSummary? room,
+  AppController controller,
+) {
+  final raw = entry.peerUserId.trim();
+  if (_looksLikeMxid(raw)) return raw;
+  if (room != null && room.isDirect) {
+    final direct = controller.directPeerUserId(room)?.trim() ??
+        room.directPeerUserId?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+  }
+  return null;
+}
+
 class _ActiveCallBanner extends StatelessWidget {
   const _ActiveCallBanner({
     required this.call,
+    required this.controller,
     required this.isRtl,
     required this.onReturn,
   });
 
   final CallController call;
+  final AppController controller;
   final bool isRtl;
   final VoidCallback onReturn;
 
@@ -413,6 +449,24 @@ class _ActiveCallBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.briskColors;
+    final room = call.roomId != null ? controller.roomById(call.roomId!) : null;
+    final rawPeer = call.peerName?.trim() ?? '';
+    final rawRoom = room?.displayName.trim() ?? '';
+    final displayName = (rawRoom.isNotEmpty &&
+            (rawPeer.isEmpty || (_looksLikeMxid(rawPeer) && !_looksLikeMxid(rawRoom))))
+        ? rawRoom
+        : (rawPeer.isNotEmpty
+            ? rawPeer
+            : (isRtl ? 'تماس فعال' : 'Active call'));
+    final resolvedPeerId = room != null && room.isDirect
+        ? (controller.directPeerUserId(room)?.trim() ?? room.directPeerUserId?.trim())
+        : (_looksLikeMxid(rawPeer) ? rawPeer : null);
+    final secondaryMxid = (resolvedPeerId != null &&
+            resolvedPeerId.isNotEmpty &&
+            resolvedPeerId.toLowerCase() != displayName.toLowerCase())
+        ? resolvedPeerId
+        : null;
+
     return MobileScaleTap(
       onTap: onReturn,
       child: Container(
@@ -443,14 +497,28 @@ class _ActiveCallBanner extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    call.peerName ?? (isRtl ? 'تماس فعال' : 'Active call'),
+                    displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: BriskType.labelStrong(
-                      isPersian: isRtl,
+                      isPersian: isRtl && !_looksLikeMxid(displayName),
                       color: Colors.white,
                     ),
                   ),
+                  if (secondaryMxid != null) ...[
+                    const SizedBox(height: 1),
+                    Text(
+                      secondaryMxid,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection: TextDirection.ltr,
+                      style: BriskType.micro(
+                        isPersian: false,
+                        color: Colors.white.withValues(alpha: 0.82),
+                        tabular: true,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 1),
                   Text(
                     isRtl
@@ -488,12 +556,16 @@ class _RecentCallRow extends StatelessWidget {
     required this.showDivider,
     required this.isRtl,
     required this.isDark,
+    this.room,
+    this.resolvedPeerUserId,
     this.onRedial,
     this.onRedialVoice,
     this.onRedialVideo,
   });
 
   final CallHistoryEntry entry;
+  final RoomSummary? room;
+  final String? resolvedPeerUserId;
   final BriskPalette palette;
   final Color fgColor;
   final Color dividerColor;
@@ -559,9 +631,20 @@ class _RecentCallRow extends StatelessWidget {
         (entry.outcome == CallOutcome.answered && entry.durationSeconds > 0)
             ? ' · ${_formatDuration(entry.durationSeconds, isRtl: isRtl)}'
             : '';
-    final peerLabel = entry.peerName.trim().isNotEmpty
-        ? entry.peerName.trim()
-        : entry.peerUserId;
+    final rawEntryName = entry.peerName.trim();
+    final rawRoomName = room?.displayName.trim() ?? '';
+    final peerLabel = (rawRoomName.isNotEmpty &&
+            (rawEntryName.isEmpty ||
+                (_looksLikeMxid(rawEntryName) && !_looksLikeMxid(rawRoomName))))
+        ? rawRoomName
+        : (rawEntryName.isNotEmpty
+            ? rawEntryName
+            : (resolvedPeerUserId ?? entry.peerUserId));
+    final secondaryMxid = (resolvedPeerUserId != null &&
+            resolvedPeerUserId!.isNotEmpty &&
+            resolvedPeerUserId!.toLowerCase() != peerLabel.toLowerCase())
+        ? resolvedPeerUserId
+        : null;
 
     return Stack(
       children: [
@@ -597,8 +680,11 @@ class _RecentCallRow extends StatelessWidget {
                                 peerLabel,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
+                                textDirection: _looksLikeMxid(peerLabel)
+                                    ? TextDirection.ltr
+                                    : null,
                                 style: BriskType.sectionTitle(
-                                  isPersian: isRtl,
+                                  isPersian: isRtl && !_looksLikeMxid(peerLabel),
                                   color: isMissed ? arrowColor : c.textPrimary,
                                 ),
                               ),
@@ -614,7 +700,21 @@ class _RecentCallRow extends StatelessWidget {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 2.5),
+                        if (secondaryMxid != null) ...[
+                          const SizedBox(height: 1),
+                          Text(
+                            secondaryMxid,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textDirection: TextDirection.ltr,
+                            style: BriskType.micro(
+                              isPersian: false,
+                              color: c.textMuted,
+                              tabular: true,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 2),
                         Row(
                           children: [
                             Icon(
@@ -728,6 +828,11 @@ class _CallContactRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.briskColors;
     final isOnline = presence?.isOnline ?? false;
+    final peerId = controller.directPeerUserId(room)?.trim() ??
+        room.directPeerUserId?.trim();
+    final showPeerId = peerId != null &&
+        peerId.isNotEmpty &&
+        peerId.toLowerCase() != room.displayName.trim().toLowerCase();
     final subtitle = presence != null
         ? formatLastSeen(
             presence!,
@@ -771,7 +876,21 @@ class _CallContactRow extends StatelessWidget {
                           color: c.textPrimary,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      if (showPeerId) ...[
+                        const SizedBox(height: 1),
+                        Text(
+                          peerId,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textDirection: TextDirection.ltr,
+                          style: BriskType.micro(
+                            isPersian: false,
+                            color: c.textMuted,
+                            tabular: true,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 1.5),
                       Text(
                         subtitle,
                         maxLines: 1,

@@ -9,7 +9,10 @@ use matrix_sdk::sync::{RoomUpdates, State};
 use crate::engine;
 use crate::frb_generated::StreamSink;
 
+use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
+use matrix_sdk::ruma::events::key::verification::start::ToDeviceKeyVerificationStartEvent;
 use matrix_sdk::ruma::events::presence::PresenceEvent;
+use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
 use matrix_sdk::ruma::events::typing::SyncTypingEvent;
 use matrix_sdk::ruma::presence::PresenceState;
 
@@ -143,7 +146,8 @@ pub(crate) fn build_call_signal_payload(
         .get("sender")
         .and_then(|v| v.as_str())
         .unwrap_or_default();
-    if sender == my_uid {
+    let is_own_sender = sender == my_uid;
+    if is_own_sender && !super::call_events::is_cross_device_own_call_event_type(ev_type) {
         return None;
     }
     let mut payload = serde_json::json!({
@@ -153,6 +157,9 @@ pub(crate) fn build_call_signal_payload(
         "content": value.get("content").cloned().unwrap_or(serde_json::Value::Null),
     });
     if let Some(obj) = payload.as_object_mut() {
+        if is_own_sender {
+            obj.insert("is_own_sender".to_string(), serde_json::Value::Bool(true));
+        }
         if let Some(event_id) = value.get("event_id").and_then(|v| v.as_str()) {
             obj.insert(
                 "event_id".to_string(),
@@ -169,14 +176,55 @@ pub(crate) fn build_call_signal_payload(
     Some(payload)
 }
 
-pub(crate) fn is_timeline_event_from_other_user_json(raw_json: &str, my_uid: &str) -> bool {
+pub(crate) fn is_call_timeline_event_json(raw_json: &str) -> bool {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_json) else {
         return false;
     };
+    val.get("type")
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| t.starts_with("m.call."))
+}
+
+/// Returns `true` ONLY for real user messages from another user that may
+/// legitimately clear a local-read latch and raise unread counts:
+/// - `m.room.message` (excluding `m.replace` edits)
+/// - `m.sticker`
+/// - undecrypted `m.room.encrypted`
+///
+/// Explicitly returns `false` for `m.call.*`, `m.reaction`, `m.room.redaction`,
+/// state events (`state_key` present), own-sender events, and malformed JSON.
+pub(crate) fn is_notifiable_message_event_from_other_user_json(
+    raw_json: &str,
+    my_uid: &str,
+) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return false;
+    };
+    if val.get("state_key").is_some() {
+        return false;
+    }
     let Some(sender) = val.get("sender").and_then(|v| v.as_str()) else {
         return false;
     };
-    !sender.is_empty() && sender != my_uid
+    if sender.is_empty() || sender == my_uid {
+        return false;
+    }
+    let Some(ev_type) = val.get("type").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    match ev_type {
+        "m.room.message" => {
+            let is_replace = val
+                .get("content")
+                .and_then(|c| c.get("m.relates_to"))
+                .and_then(|r| r.get("rel_type"))
+                .and_then(|t| t.as_str())
+                == Some("m.replace");
+            !is_replace
+        }
+        "m.sticker" | "m.room.encrypted" => true,
+        _ => false,
+    }
 }
 
 fn collect_sync_room_updates(
@@ -192,19 +240,23 @@ fn collect_sync_room_updates(
             .ephemeral
             .iter()
             .any(|ev| is_ephemeral_receipt_json(ev.json().get()));
-        let has_other_timeline_event = upd
+        let has_other_message_event = upd.timeline.events.iter().any(|ev| {
+            is_notifiable_message_event_from_other_user_json(ev.raw().json().get(), my_uid)
+        });
+        let has_non_call_timeline_event = upd
             .timeline
             .events
             .iter()
-            .any(|ev| is_timeline_event_from_other_user_json(ev.raw().json().get(), my_uid));
-        let has_content = !upd.timeline.events.is_empty()
+            .any(|ev| !is_call_timeline_event_json(ev.raw().json().get()));
+        let has_content = has_non_call_timeline_event
             || has_state
             || !upd.account_data.is_empty()
             || has_receipt;
         joined.push(engine::SyncJoinedRoomUpdate {
             room_id: rid.to_string(),
             has_content_change: has_content,
-            has_other_timeline_event,
+            has_other_message_event,
+            is_limited: upd.timeline.limited,
             notification_count: upd.unread_notifications.notification_count,
             highlight_count: upd.unread_notifications.highlight_count,
         });
@@ -274,13 +326,6 @@ pub(crate) async fn start_sync(sink: StreamSink<String>) -> Result<()> {
                 // dispatch is never delayed.
                 let ev_type = value.get("type").and_then(|v| v.as_str()).unwrap_or_default();
                 if super::call_events::is_encrypted_event_type(ev_type) {
-                    let sender = value
-                        .get("sender")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    if sender == my_uid {
-                        return;
-                    }
                     let origin_ts = value.get("origin_server_ts").and_then(|v| v.as_i64());
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -358,10 +403,70 @@ pub(crate) async fn start_sync(sink: StreamSink<String>) -> Result<()> {
         }
     });
 
+    // Track incoming to-device & in-room verification requests so
+    // `list_pending_verifications()` surfaces them cleanly for receiving devices.
+    let verif_req_uid = active_uid.clone();
+    let verif_req_handle =
+        client.add_event_handler(move |ev: ToDeviceKeyVerificationRequestEvent| {
+            let active_uid = verif_req_uid.clone();
+            async move {
+                if !engine::is_active(&active_uid, my_epoch) {
+                    return;
+                }
+                super::crypto::record_tracked_verification(
+                    &active_uid,
+                    ev.sender.as_str(),
+                    ev.content.transaction_id.as_str(),
+                );
+            }
+        });
+
+    let verif_start_uid = active_uid.clone();
+    let verif_start_handle =
+        client.add_event_handler(move |ev: ToDeviceKeyVerificationStartEvent| {
+            let active_uid = verif_start_uid.clone();
+            async move {
+                if !engine::is_active(&active_uid, my_epoch) {
+                    return;
+                }
+                super::crypto::record_tracked_verification(
+                    &active_uid,
+                    ev.sender.as_str(),
+                    ev.content.transaction_id.as_str(),
+                );
+            }
+        });
+
+    let verif_room_uid = active_uid.clone();
+    let verif_room_my_uid = my_user_id.clone();
+    let verif_room_handle =
+        client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent| {
+            let active_uid = verif_room_uid.clone();
+            let my_uid = verif_room_my_uid.clone();
+            async move {
+                if !engine::is_active(&active_uid, my_epoch) {
+                    return;
+                }
+                if ev.sender.as_str() == my_uid {
+                    return;
+                }
+                if matches!(ev.content.msgtype, MessageType::VerificationRequest(_)) {
+                    super::crypto::record_tracked_verification(
+                        &active_uid,
+                        ev.sender.as_str(),
+                        ev.event_id.as_str(),
+                    );
+                }
+            }
+        });
+
     if !engine::is_active(&active_uid, my_epoch) {
         client.remove_event_handler(call_handle);
         client.remove_event_handler(typing_handle);
         client.remove_event_handler(presence_handle);
+        client.remove_event_handler(verif_req_handle);
+        client.remove_event_handler(verif_start_handle);
+        client.remove_event_handler(verif_room_handle);
         return Ok(());
     }
     let _ = sink.add("connecting".to_string());
@@ -409,6 +514,9 @@ pub(crate) async fn start_sync(sink: StreamSink<String>) -> Result<()> {
                 client.remove_event_handler(call_handle);
                 client.remove_event_handler(typing_handle);
                 client.remove_event_handler(presence_handle);
+                client.remove_event_handler(verif_req_handle);
+                client.remove_event_handler(verif_start_handle);
+                client.remove_event_handler(verif_room_handle);
                 return Ok(());
             }
             first_error_at = None;
@@ -435,6 +543,9 @@ pub(crate) async fn start_sync(sink: StreamSink<String>) -> Result<()> {
                 client.remove_event_handler(call_handle);
                 client.remove_event_handler(typing_handle);
                 client.remove_event_handler(presence_handle);
+                client.remove_event_handler(verif_req_handle);
+                client.remove_event_handler(verif_start_handle);
+                client.remove_event_handler(verif_room_handle);
                 return Ok(());
             }
             let err_str = e.to_string();
@@ -531,6 +642,9 @@ pub(crate) async fn start_sync(sink: StreamSink<String>) -> Result<()> {
     client.remove_event_handler(call_handle);
     client.remove_event_handler(typing_handle);
     client.remove_event_handler(presence_handle);
+    client.remove_event_handler(verif_req_handle);
+    client.remove_event_handler(verif_start_handle);
+    client.remove_event_handler(verif_room_handle);
     Ok(())
 }
 
@@ -856,6 +970,11 @@ mod tests {
                 pinned_event_ids: Vec::new(),
                 avatar_url: None,
                 direct_peer_user_id: Some("@bob:example.org".to_string()),
+                can_pin_messages: true,
+                can_redact_others: false,
+                own_last_read_event_id: None,
+                is_marked_unread: false,
+                is_archived: false,
             }],
         );
 
@@ -899,18 +1018,89 @@ mod tests {
     fn item9_timeline_sender_check_distinguishes_other_user_from_self() {
         let from_other = r#"{"type":"m.room.message","sender":"@bob:example.org","event_id":"$e1"}"#;
         let from_self = r#"{"type":"m.room.message","sender":"@alice:example.org","event_id":"$e2"}"#;
-        assert!(is_timeline_event_from_other_user_json(
+        assert!(is_notifiable_message_event_from_other_user_json(
             from_other,
             "@alice:example.org"
         ));
-        assert!(!is_timeline_event_from_other_user_json(
+        assert!(!is_notifiable_message_event_from_other_user_json(
             from_self,
             "@alice:example.org"
         ));
-        assert!(!is_timeline_event_from_other_user_json(
+        assert!(!is_notifiable_message_event_from_other_user_json(
             "not-json",
             "@alice:example.org"
         ));
+    }
+
+    #[test]
+    fn call_and_non_message_events_are_never_notifiable_messages() {
+        let my_uid = "@alice:example.org";
+        let notifiable = [
+            r#"{"type":"m.room.message","sender":"@bob:example.org","content":{"msgtype":"m.text","body":"hi"}}"#,
+            r#"{"type":"m.sticker","sender":"@bob:example.org","content":{"body":"wave"}}"#,
+            r#"{"type":"m.room.encrypted","sender":"@bob:example.org","content":{"ciphertext":"xyz"}}"#,
+        ];
+        for raw in notifiable {
+            assert!(
+                is_notifiable_message_event_from_other_user_json(raw, my_uid),
+                "expected notifiable: {raw}"
+            );
+        }
+
+        let non_notifiable = [
+            r#"{"type":"m.call.hangup","sender":"@bob:example.org","content":{"call_id":"c1"}}"#,
+            r#"{"type":"m.call.invite","sender":"@bob:example.org","content":{"call_id":"c1"}}"#,
+            r#"{"type":"m.call.sdp_stream_metadata_changed","sender":"@bob:example.org","content":{"call_id":"c1"}}"#,
+            r#"{"type":"m.call.reaction","sender":"@bob:example.org","content":{"call_id":"c1","emoji":"👍"}}"#,
+            r#"{"type":"m.call.candidates","sender":"@bob:example.org","content":{"call_id":"c1"}}"#,
+            r#"{"type":"m.reaction","sender":"@bob:example.org","content":{}}"#,
+            r#"{"type":"m.room.redaction","sender":"@bob:example.org","content":{}}"#,
+            r#"{"type":"m.room.message","sender":"@bob:example.org","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$e1"},"body":"* edit"}}"#,
+            r#"{"type":"m.room.member","sender":"@bob:example.org","state_key":"@bob:example.org","content":{"membership":"join"}}"#,
+            r#"{"type":"m.room.message","sender":"@bob:example.org","state_key":"","content":{"body":"spoofed state"}}"#,
+        ];
+        for raw in non_notifiable {
+            assert!(
+                !is_notifiable_message_event_from_other_user_json(raw, my_uid),
+                "expected non-notifiable: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_call_signal_payload_forwards_own_termination_and_answer_signals() {
+        for allowed in [
+            "m.call.hangup",
+            "m.call.reject",
+            "m.call.answer",
+            "m.call.select_answer",
+        ] {
+            let ev = serde_json::json!({
+                "type": allowed,
+                "event_id": "$own_call_1",
+                "origin_server_ts": 1735400000555i64,
+                "sender": "@alice:example.org",
+                "content": { "call_id": "c1", "party_id": "p-other" }
+            });
+            let payload = build_call_signal_payload("!dm:example.org", &ev, "@alice:example.org")
+                .unwrap_or_else(|| panic!("own {allowed} must be emitted"));
+            assert_eq!(payload["event_type"], allowed);
+            assert_eq!(payload["is_own_sender"], serde_json::json!(true));
+        }
+
+        for filtered in ["m.call.invite", "m.call.candidates", "m.call.negotiate"] {
+            let ev = serde_json::json!({
+                "type": filtered,
+                "event_id": "$own_call_2",
+                "origin_server_ts": 1735400000555i64,
+                "sender": "@alice:example.org",
+                "content": { "call_id": "c1", "party_id": "p-other" }
+            });
+            assert!(
+                build_call_signal_payload("!dm:example.org", &ev, "@alice:example.org").is_none(),
+                "own {filtered} must stay filtered"
+            );
+        }
     }
 
     #[test]
@@ -942,6 +1132,11 @@ mod tests {
                 pinned_event_ids: Vec::new(),
                 avatar_url: None,
                 direct_peer_user_id: Some("@bob:example.org".to_string()),
+                can_pin_messages: true,
+                can_redact_others: false,
+                own_last_read_event_id: None,
+                is_marked_unread: false,
+                is_archived: false,
             }],
         );
 
@@ -954,10 +1149,11 @@ mod tests {
             &[SyncJoinedRoomUpdate {
                 room_id: "!dm:example.org".to_string(),
                 has_content_change: true,
-                has_other_timeline_event: is_timeline_event_from_other_user_json(
+                has_other_message_event: is_notifiable_message_event_from_other_user_json(
                     own_ev,
                     "@alice:example.org",
                 ),
+                is_limited: false,
                 notification_count: 2,
                 highlight_count: 0,
             }],
@@ -966,16 +1162,36 @@ mod tests {
         );
         assert!(cache.is_room_locally_read("!dm:example.org"));
 
-        // Incoming event from @bob:example.org clears latch and surfaces real unread_count=1.
+        // Peer m.call.hangup with server .m.rule.encrypted bump keeps latch intact.
+        let call_hangup = r#"{"type":"m.call.hangup","sender":"@bob:example.org","event_id":"$h1","content":{"call_id":"c1"}}"#;
+        let _ = cache.apply_sync_room_updates(
+            &[SyncJoinedRoomUpdate {
+                room_id: "!dm:example.org".to_string(),
+                has_content_change: false,
+                has_other_message_event: is_notifiable_message_event_from_other_user_json(
+                    call_hangup,
+                    "@alice:example.org",
+                ),
+                is_limited: false,
+                notification_count: 3,
+                highlight_count: 0,
+            }],
+            &[],
+            &[],
+        );
+        assert!(cache.is_room_locally_read("!dm:example.org"));
+
+        // Incoming real message from @bob:example.org clears latch and surfaces real unread_count=1.
         let other_ev = r#"{"type":"m.room.message","sender":"@bob:example.org","event_id":"$e3"}"#;
         let changed = cache.apply_sync_room_updates(
             &[SyncJoinedRoomUpdate {
                 room_id: "!dm:example.org".to_string(),
                 has_content_change: true,
-                has_other_timeline_event: is_timeline_event_from_other_user_json(
+                has_other_message_event: is_notifiable_message_event_from_other_user_json(
                     other_ev,
                     "@alice:example.org",
                 ),
+                is_limited: false,
                 notification_count: 1,
                 highlight_count: 0,
             }],

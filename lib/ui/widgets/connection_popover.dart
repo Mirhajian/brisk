@@ -79,7 +79,10 @@ Future<void> showConnectionStatusPopover({
   required Offset anchor,
   required AppController controller,
 }) {
-  final animate = controller.animationsEnabled;
+  final animate = BriskMotion.isEnabled(
+    context,
+    settingEnabled: controller.animationsEnabled,
+  );
   final media = MediaQuery.of(context);
   final openBelow = anchor.dy < media.size.height * 0.58;
 
@@ -100,16 +103,12 @@ Future<void> showConnectionStatusPopover({
     },
     transitionBuilder: (dialogContext, animation, _, child) {
       if (!animate) return child;
-      final fadeCurve = CurvedAnimation(
-        parent: animation,
-        curve: BriskCurves.easeOut,
-        reverseCurve: Curves.easeInCubic,
-      );
-      final springCurve = CurvedAnimation(
-        parent: animation,
-        curve: const Cubic(0.22, 1.08, 0.36, 1.0),
-        reverseCurve: Curves.easeInCubic,
-      );
+      final isReversing = animation.status == AnimationStatus.reverse;
+      final fadeCurve =
+          isReversing ? Curves.easeInCubic.flipped : BriskCurves.easeOut;
+      final springCurve = isReversing
+          ? Curves.easeInCubic.flipped
+          : const Cubic(0.22, 1.08, 0.36, 1.0);
 
       final screen = MediaQuery.of(dialogContext).size;
       final pad = MediaQuery.of(dialogContext).padding;
@@ -118,14 +117,20 @@ Future<void> showConnectionStatusPopover({
       final relX = (((anchor.dx - left) / cardW) * 2.0 - 1.0).clamp(-0.92, 0.92);
 
       return FadeTransition(
-        opacity: fadeCurve,
+        opacity: animation.drive(CurveTween(curve: fadeCurve)),
         child: SlideTransition(
-          position: Tween<Offset>(
-            begin: Offset(0, openBelow ? -0.045 : 0.045),
-            end: Offset.zero,
-          ).animate(springCurve),
+          position: animation.drive(
+            Tween<Offset>(
+              begin: Offset(0, openBelow ? -0.045 : 0.045),
+              end: Offset.zero,
+            ).chain(CurveTween(curve: springCurve)),
+          ),
           child: ScaleTransition(
-            scale: Tween<double>(begin: 0.93, end: 1.0).animate(springCurve),
+            scale: animation.drive(
+              Tween<double>(begin: 0.93, end: 1.0).chain(
+                CurveTween(curve: springCurve),
+              ),
+            ),
             alignment: Alignment(relX, openBelow ? -1.0 : 1.0),
             child: child,
           ),

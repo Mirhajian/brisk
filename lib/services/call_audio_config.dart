@@ -123,6 +123,18 @@ class CallAudioConfig {
       };
     }
 
+    if (target == CallAudioPlatform.windows || target == CallAudioPlatform.linux) {
+      return <String, dynamic>{
+        'width': {'ideal': 1280},
+        'height': {'ideal': 720},
+        'frameRate': {'ideal': 30},
+        if (id != null)
+          'optional': <Map<String, dynamic>>[
+            <String, dynamic>{'sourceId': id},
+          ],
+      };
+    }
+
     return <String, dynamic>{
       'width': {'ideal': 1280},
       'height': {'ideal': 720},

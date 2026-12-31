@@ -115,7 +115,7 @@ void main() {
     expect(RegExp(r'[0-9]').hasMatch(text), isFalse);
   });
 
-  testWidgets('LoginScreen shows neutral placeholder hints with empty default URL',
+  testWidgets('LoginScreen shows neutral placeholder hints with empty server field',
       (tester) async {
     final ctrl = _makeController(defaultHomeserverUrl: '');
     ctrl.authPhase = AuthPhase.loggedOut;
@@ -230,5 +230,6 @@ void main() {
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     expect(find.byIcon(LucideIcons.triangleAlert), findsOneWidget);
+    expect(find.text('@alice:example.org, bob'), findsOneWidget);
   });
 }

@@ -3,17 +3,22 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, anyhow};
 use matrix_sdk::latest_events::LatestEventValue;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::client::room::create_room::v3::{
     Request as CreateRoomRequest, RoomPreset,
 };
 use matrix_sdk::ruma::events::AnySyncMessageLikeEvent;
 use matrix_sdk::ruma::events::InitialStateEvent;
+use matrix_sdk::ruma::events::StateEventType;
+use matrix_sdk::ruma::events::fully_read::FullyReadEventContent;
+use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
 use matrix_sdk::ruma::events::room::message::{MessageType, Relation};
+use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
-use matrix_sdk::ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, UInt};
+use matrix_sdk::ruma::{OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId, UInt, UserId};
 use matrix_sdk::{Room, RoomMemberships};
 
 use crate::admin::is_admin_room;
@@ -36,6 +41,14 @@ fn format_preview_from_msgtype(msgtype: &MessageType) -> String {
         MessageType::Video(_) => "🎬 Video".to_string(),
         MessageType::Audio(_) => "🎤 Voice message".to_string(),
         MessageType::File(f) => format!("📎 {}", f.filename()),
+        MessageType::Location(l) => {
+            let label = l.body.replace('\n', " ").trim().to_string();
+            if label.is_empty() {
+                "📍 Location".to_string()
+            } else {
+                format!("📍 {label}")
+            }
+        }
         _ => msgtype.body().replace('\n', " ").trim().to_string(),
     }
 }
@@ -177,6 +190,24 @@ fn preview_candidate_from_raw(
                 is_encrypted_fallback: false,
             })
         }
+        AnySyncMessageLikeEvent::Sticker(sticker) => {
+            let orig = sticker.as_original()?;
+            let label = orig.content.body.replace('\n', " ").trim().to_string();
+            let preview = if label.is_empty() {
+                "Sticker".to_string()
+            } else {
+                label
+            };
+            Some(PreviewCandidate {
+                event_id: orig.event_id.to_string(),
+                relates_to_event_id: None,
+                is_replacement: false,
+                preview,
+                timestamp_ms: orig.origin_server_ts.0.into(),
+                sender_id: orig.sender.to_string(),
+                is_encrypted_fallback: false,
+            })
+        }
         AnySyncMessageLikeEvent::RoomEncrypted(enc) => {
             let orig = enc.as_original()?;
             Some(PreviewCandidate {
@@ -279,6 +310,72 @@ pub(crate) fn extract_pin_from_tags(tags: Option<&Tags>) -> (bool, Option<f64>) 
     }
 }
 
+pub(crate) fn extract_archived_from_tags(tags: Option<&Tags>) -> bool {
+    tags.is_some_and(|map| map.contains_key(&TagName::LowPriority))
+}
+
+pub(crate) fn can_user_pin_messages(
+    is_invite: bool,
+    power_levels: &RoomPowerLevels,
+    user_id: &UserId,
+) -> bool {
+    !is_invite && power_levels.user_can_send_state(user_id, StateEventType::RoomPinnedEvents)
+}
+
+pub(crate) fn can_user_redact_others(
+    is_invite: bool,
+    power_levels: &RoomPowerLevels,
+    user_id: &UserId,
+) -> bool {
+    !is_invite && power_levels.user_can_redact_event_of_other(user_id)
+}
+
+pub(crate) fn select_own_last_read_event_id(
+    receipt_candidates: &[(String, Option<i64>)],
+    fully_read_event_id: Option<&str>,
+) -> Option<String> {
+    let best_receipt = receipt_candidates
+        .iter()
+        .filter(|(id, _)| !id.trim().is_empty())
+        .max_by(|a, b| match (a.1, b.1) {
+            (Some(at), Some(bt)) => at.cmp(&bt),
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (None, None) => std::cmp::Ordering::Equal,
+        })
+        .map(|(id, _)| id.clone());
+    if best_receipt.is_some() {
+        return best_receipt;
+    }
+    fully_read_event_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+async fn resolve_own_last_read_event_id(room: &Room, my_user_id: &str) -> Option<String> {
+    let uid = my_user_id.parse::<OwnedUserId>().ok()?;
+    let mut candidates: Vec<(String, Option<i64>)> = Vec::new();
+    for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+            if let Ok(Some((ev_id, receipt))) =
+                room.load_user_receipt(receipt_type.clone(), &thread, &uid).await
+            {
+                let ts_ms = receipt.ts.map(|t| i64::from(t.0));
+                candidates.push((ev_id.to_string(), ts_ms));
+            }
+        }
+    }
+    let fully_read = room
+        .account_data_static::<FullyReadEventContent>()
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.deserialize().ok())
+        .map(|ev| ev.content.event_id.to_string());
+    select_own_last_read_event_id(&candidates, fully_read.as_deref())
+}
+
 async fn summarize_room(
     room: &Room,
     server_name: &str,
@@ -298,10 +395,10 @@ async fn summarize_room(
         map_encryption_state(room.latest_encryption_state().await);
     let room_id_str = room.room_id().to_string();
     let raw_unread_count = room.unread_notification_counts().notification_count;
-    let unread_count = if !is_invite && engine::is_room_locally_read(my_user_id, &room_id_str) {
-        0
+    let unread_count = if is_invite {
+        1
     } else {
-        raw_unread_count
+        engine::effective_unread_count(my_user_id, &room_id_str, raw_unread_count)
     };
     let member_count = room.joined_members_count();
 
@@ -352,9 +449,27 @@ async fn summarize_room(
         .map(|e| e.to_string())
         .collect();
 
-    let (is_pinned, pin_order) = match room.tags().await {
-        Ok(tags) => extract_pin_from_tags(tags.as_ref()),
-        Err(_) => (false, None),
+    let tags = room.tags().await.ok().flatten();
+    let (is_pinned, pin_order) = extract_pin_from_tags(tags.as_ref());
+    let is_archived = !is_invite && extract_archived_from_tags(tags.as_ref());
+    let is_marked_unread = !is_invite && room.is_marked_unread();
+
+    let (can_pin_messages, can_redact_others) = if is_invite {
+        (false, false)
+    } else if let Ok(uid) = my_user_id.parse::<OwnedUserId>() {
+        let power_levels = room.power_levels_or_default().await;
+        (
+            can_user_pin_messages(false, &power_levels, &uid),
+            can_user_redact_others(false, &power_levels, &uid),
+        )
+    } else {
+        (false, false)
+    };
+
+    let own_last_read_event_id = if is_invite {
+        None
+    } else {
+        resolve_own_last_read_event_id(room, my_user_id).await
     };
 
     RoomSummaryDto {
@@ -376,6 +491,11 @@ async fn summarize_room(
         pinned_event_ids,
         avatar_url,
         direct_peer_user_id,
+        can_pin_messages,
+        can_redact_others,
+        own_last_read_event_id,
+        is_marked_unread,
+        is_archived,
     }
 }
 
@@ -399,6 +519,38 @@ pub(crate) async fn set_room_pinned(
         room.remove_tag(TagName::Favorite)
             .await
             .context("failed to remove m.favourite tag")?;
+    }
+    engine::mark_room_dirty(&room_id);
+    Ok(())
+}
+
+pub(crate) async fn set_room_marked_unread(room_id: String, unread: bool) -> Result<()> {
+    let (client, _) = engine::current_client()?;
+    let rid: &RoomId = room_id.as_str().try_into().context("invalid room_id")?;
+    let room = client
+        .get_room(rid)
+        .ok_or_else(|| anyhow!("room not found: {room_id}"))?;
+    room.set_unread_flag(unread)
+        .await
+        .context("failed to update m.marked_unread flag")?;
+    engine::mark_room_dirty(&room_id);
+    Ok(())
+}
+
+pub(crate) async fn set_room_archived(room_id: String, archived: bool) -> Result<()> {
+    let (client, _) = engine::current_client()?;
+    let rid: &RoomId = room_id.as_str().try_into().context("invalid room_id")?;
+    let room = client
+        .get_room(rid)
+        .ok_or_else(|| anyhow!("room not found: {room_id}"))?;
+    if archived {
+        room.set_tag(TagName::LowPriority, TagInfo::new())
+            .await
+            .context("failed to set m.lowpriority tag")?;
+    } else {
+        room.remove_tag(TagName::LowPriority)
+            .await
+            .context("failed to remove m.lowpriority tag")?;
     }
     engine::mark_room_dirty(&room_id);
     Ok(())
@@ -630,6 +782,34 @@ pub(crate) async fn download_avatar_bytes(mxc_url: String, room_id: Option<Strin
     Ok(bytes)
 }
 
+pub(crate) fn parse_room_notification_mode(mode: &str) -> Result<RoomNotificationMode> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "all" | "all_messages" => Ok(RoomNotificationMode::AllMessages),
+        "mentions_only" | "mentions" | "mentions_and_keywords" => {
+            Ok(RoomNotificationMode::MentionsAndKeywordsOnly)
+        }
+        "muted" | "mute" => Ok(RoomNotificationMode::Mute),
+        other => Err(anyhow!("Unsupported notification mode: '{other}'")),
+    }
+}
+
+pub(crate) async fn set_room_notification_mode(room_id: String, mode: String) -> Result<()> {
+    let rid: matrix_sdk::ruma::OwnedRoomId = room_id
+        .trim()
+        .parse()
+        .context("invalid room_id")?;
+    let parsed_mode = parse_room_notification_mode(&mode)?;
+    let (client, _) = engine::current_client()?;
+    client
+        .notification_settings()
+        .await
+        .set_room_notification_mode(&rid, parsed_mode)
+        .await
+        .context("failed to update room notification mode")?;
+    engine::mark_room_dirty(rid.as_str());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,5 +1025,154 @@ mod tests {
         let mut tags = Tags::new();
         tags.insert(TagName::LowPriority, TagInfo::new());
         assert_eq!(extract_pin_from_tags(Some(&tags)), (false, None));
+    }
+
+    #[test]
+    fn stage_d_14a_extract_archived_from_tags_detects_low_priority_only() {
+        assert!(!extract_archived_from_tags(None));
+
+        let empty = Tags::new();
+        assert!(!extract_archived_from_tags(Some(&empty)));
+
+        let mut fav_only = Tags::new();
+        fav_only.insert(TagName::Favorite, TagInfo::new());
+        assert!(!extract_archived_from_tags(Some(&fav_only)));
+
+        let mut archived = Tags::new();
+        archived.insert(TagName::LowPriority, TagInfo::new());
+        assert!(extract_archived_from_tags(Some(&archived)));
+
+        // Both tags present: archived and pinned remain independently readable.
+        let mut both = Tags::new();
+        both.insert(TagName::Favorite, TagInfo::new());
+        both.insert(TagName::LowPriority, TagInfo::new());
+        assert!(extract_archived_from_tags(Some(&both)));
+        assert!(extract_pin_from_tags(Some(&both)).0);
+    }
+
+    #[test]
+    fn f7_select_own_last_read_prefers_latest_ts_and_falls_back_to_fully_read() {
+        let candidates = vec![
+            ("$ev1".to_string(), Some(1000)),
+            ("$ev2".to_string(), Some(2500)),
+            ("$ev3".to_string(), None),
+        ];
+        assert_eq!(
+            select_own_last_read_event_id(&candidates, Some("$fully")),
+            Some("$ev2".to_string())
+        );
+        assert_eq!(
+            select_own_last_read_event_id(&[], Some("$fully")),
+            Some("$fully".to_string())
+        );
+        assert_eq!(select_own_last_read_event_id(&[], None), None);
+    }
+
+    #[test]
+    fn f13_can_user_pin_messages_respects_power_levels_and_invite() {
+        use matrix_sdk::ruma::events::room::power_levels::{
+            RoomPowerLevelsEventContent, RoomPowerLevelsSource,
+        };
+        use matrix_sdk::ruma::room_version_rules::AuthorizationRules;
+        use matrix_sdk::ruma::Int;
+
+        let admin: OwnedUserId = "@admin:example.com".parse().unwrap();
+        let mod_user: OwnedUserId = "@mod:example.com".parse().unwrap();
+        let member: OwnedUserId = "@member:example.com".parse().unwrap();
+
+        let mut content = RoomPowerLevelsEventContent::new(&AuthorizationRules::V11);
+        content.users.insert(admin.clone(), Int::from(100));
+        content.users.insert(mod_user.clone(), Int::from(50));
+        content.users.insert(member.clone(), Int::from(0));
+        // Default state_default is 50 -> admin & mod can pin, member cannot.
+        let pl = RoomPowerLevels::new(
+            RoomPowerLevelsSource::Original(content.clone()),
+            &AuthorizationRules::V11,
+            [admin.clone()],
+        );
+
+        assert!(can_user_pin_messages(false, &pl, &admin));
+        assert!(can_user_pin_messages(false, &pl, &mod_user));
+        assert!(!can_user_pin_messages(false, &pl, &member));
+        assert!(!can_user_pin_messages(true, &pl, &admin), "invite room must not allow pinning");
+
+        // Explicit events["m.room.pinned_events"] = 0 allows regular members to pin.
+        content
+            .events
+            .insert(matrix_sdk::ruma::events::TimelineEventType::RoomPinnedEvents, Int::from(0));
+        let pl_open = RoomPowerLevels::new(
+            RoomPowerLevelsSource::Original(content),
+            &AuthorizationRules::V11,
+            [admin.clone()],
+        );
+        assert!(can_user_pin_messages(false, &pl_open, &member));
+    }
+
+    #[test]
+    fn bug_a2_20_can_user_redact_others_respects_power_levels_and_invite() {
+        use matrix_sdk::ruma::events::room::power_levels::{
+            RoomPowerLevelsEventContent, RoomPowerLevelsSource,
+        };
+        use matrix_sdk::ruma::room_version_rules::AuthorizationRules;
+        use matrix_sdk::ruma::Int;
+
+        let admin: OwnedUserId = "@admin:example.com".parse().unwrap();
+        let mod_user: OwnedUserId = "@mod:example.com".parse().unwrap();
+        let member: OwnedUserId = "@member:example.com".parse().unwrap();
+
+        let mut content = RoomPowerLevelsEventContent::new(&AuthorizationRules::V11);
+        content.users.insert(admin.clone(), Int::from(100));
+        content.users.insert(mod_user.clone(), Int::from(50));
+        content.users.insert(member.clone(), Int::from(0));
+        // Default redact level is 50 -> admin & mod can redact others, regular PL 0 member cannot.
+        let pl = RoomPowerLevels::new(
+            RoomPowerLevelsSource::Original(content.clone()),
+            &AuthorizationRules::V11,
+            [admin.clone()],
+        );
+
+        assert!(can_user_redact_others(false, &pl, &admin));
+        assert!(can_user_redact_others(false, &pl, &mod_user));
+        assert!(!can_user_redact_others(false, &pl, &member));
+        assert!(
+            !can_user_redact_others(true, &pl, &admin),
+            "invite room must not allow redacting others"
+        );
+
+        // Raised redact threshold (75) excludes PL 50 moderators.
+        content.redact = Int::from(75);
+        let pl_strict = RoomPowerLevels::new(
+            RoomPowerLevelsSource::Original(content),
+            &AuthorizationRules::V11,
+            [admin.clone()],
+        );
+        assert!(can_user_redact_others(false, &pl_strict, &admin));
+        assert!(!can_user_redact_others(false, &pl_strict, &mod_user));
+    }
+
+    #[test]
+    fn notification_mode_mapping_handles_all_mentions_muted_and_rejects_invalid() {
+        assert_eq!(
+            parse_room_notification_mode("all").unwrap(),
+            RoomNotificationMode::AllMessages
+        );
+        assert_eq!(
+            parse_room_notification_mode("ALL_MESSAGES").unwrap(),
+            RoomNotificationMode::AllMessages
+        );
+        assert_eq!(
+            parse_room_notification_mode("mentions_only").unwrap(),
+            RoomNotificationMode::MentionsAndKeywordsOnly
+        );
+        assert_eq!(
+            parse_room_notification_mode("muted").unwrap(),
+            RoomNotificationMode::Mute
+        );
+        assert_eq!(
+            parse_room_notification_mode("mute").unwrap(),
+            RoomNotificationMode::Mute
+        );
+        assert!(parse_room_notification_mode("").is_err());
+        assert!(parse_room_notification_mode("unknown_mode").is_err());
     }
 }

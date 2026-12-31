@@ -24,6 +24,7 @@
 | `serde_json` | `1.0.157` | `MIT OR Apache-2.0` | local cache |
 | `once_cell` | `1.21.4` | `MIT OR Apache-2.0` | local cache |
 | `mime` | `0.3.18` | `MIT OR Apache-2.0` | local cache |
+| `rusqlite` *(+ bundled SQLite 3 with FTS5)* | `0.43.0` | `MIT` *(wrapper)* / `Public Domain` *(SQLite)* | local cache (already transitive via `matrix-sdk-sqlite`) |
 | `rustls` *(Android target)* | `0.23.49` | `Apache-2.0 OR ISC OR MIT` | local cache |
 | `webpki-roots` *(Android target)* | `1.0.12` | `CDLA-Permissive-2.0` | local cache |
 
@@ -65,6 +66,18 @@
 | `shared_preferences` | `2.5.6` | `BSD-3-Clause` | `pub.dev` |
 | `flutter_webrtc` | `1.8.0` | `MIT` | `pub.dev` |
 | `crypto` | `3.0.8` (`^3.0.8`) | `BSD-3-Clause` | `pub.dev` (Google Dart package) |
+| `url_launcher` | `6.3.3` | `BSD-3-Clause` | `pub.dev` (Flutter team) |
+| `record` *(+ `record_android`, `record_darwin`, `record_windows`)* | `7.2.0` | `BSD-3-Clause` | `pub.dev` (OS-native audio capture; zero GPL) |
+| `audioplayers` *(+ `audioplayers_android`, `audioplayers_darwin`, `audioplayers_windows`)* | `6.8.1` | `MIT` | `pub.dev` (Blue Fire; OS-native playback) |
+| `video_player` *(+ `video_player_android`, `video_player_avfoundation`)* | `2.14.1` | `BSD-3-Clause` | `pub.dev` (Flutter team; Android Media3 `Apache-2.0` / macOS AVFoundation) |
+| `video_player_win` | `3.3.2` | `BSD-3-Clause` | `pub.dev` (Windows Media Foundation native plugin; zero FFmpeg/GPL) |
+| `open_filex` | `5.0.0` | `BSD-3-Clause` | `pub.dev` (native OS document/file viewer bridge) |
+| `image_picker` | `1.2.4` | `Apache-2.0` | `pub.dev` (Flutter team; Android camera/gallery, desktop delegates to `file_selector`) |
+| `blurhash_dart` *(+ `image` `4.15.1`)* | `1.2.1` | `MIT` | `pub.dev` (pure Dart) |
+| `markdown` | `7.4.0` | `BSD-3-Clause` | `pub.dev` (Dart team; pure Dart) |
+| `html` | `0.15.8` | `MIT` | `pub.dev` (Dart team; pure Dart) |
+| `flutter_map` | `8.4.0` | `BSD-3-Clause` | `pub.dev` (pure Flutter/Dart OSM map widget; zero native GPL) |
+| `latlong2` | `0.10.1` | `Apache-2.0` | `pub.dev` (pure Dart coordinates math) |
 | `flutter_lints` *(dev)* | `6.0.0` | `BSD-3-Clause` | `pub.dev` |
 | `flutter_test` *(dev)* | SDK | `BSD-3-Clause` | Flutter SDK |
 

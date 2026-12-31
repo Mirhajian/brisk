@@ -1,6 +1,7 @@
 pub(crate) mod auth;
 pub(crate) mod call_events;
 pub(crate) mod crypto;
+pub(crate) mod group_admin;
 pub mod matrix_api;
 pub(crate) mod rooms;
 pub(crate) mod saved_messages;

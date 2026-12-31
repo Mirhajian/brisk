@@ -39,14 +39,18 @@ class BriskCallService : Service() {
 
         when (intent?.action) {
             ACTION_STOP -> {
+                isServiceActive.set(false)
                 isScreenSharing = false
                 notifyScreenShareCallbacks(false)
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.cancel(NOTIFICATION_ID)
                 stopSelf()
                 return START_NOT_STICKY
             }
 
             ACTION_START_SCREEN_SHARE -> {
+                isServiceActive.set(true)
                 intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let {
                     currentTitle = it
                 }
@@ -65,6 +69,10 @@ class BriskCallService : Service() {
             }
 
             ACTION_STOP_SCREEN_SHARE -> {
+                if (!isServiceActive.get()) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let {
                     currentTitle = it
                 }
@@ -82,6 +90,11 @@ class BriskCallService : Service() {
             }
 
             ACTION_UPDATE -> {
+                // Never resurrect a foreground notification after ACTION_STOP / hangup.
+                if (!isServiceActive.get()) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val previousCameraOn = currentCameraOn
                 val previousScreenSharing = isScreenSharing
                 intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }?.let {
@@ -108,6 +121,7 @@ class BriskCallService : Service() {
             }
 
             else -> {
+                isServiceActive.set(true)
                 currentTitle = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: DEFAULT_TITLE
                 currentCameraOn = intent?.getBooleanExtra(EXTRA_CAMERA_ON, false) ?: false
                 currentMicMuted = intent?.getBooleanExtra(EXTRA_MIC_MUTED, false) ?: false
@@ -122,6 +136,7 @@ class BriskCallService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceActive.set(false)
         isScreenSharing = false
         notifyScreenShareCallbacks(false)
         super.onDestroy()
@@ -230,12 +245,13 @@ class BriskCallService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, ONGOING_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -246,6 +262,7 @@ class BriskCallService : Service() {
 
     companion object {
         const val CHANNEL_ID = "brisk_calls"
+        const val ONGOING_CHANNEL_ID = "brisk_calls_ongoing"
         const val NOTIFICATION_ID = 4201
 
         const val DEFAULT_TITLE = "Brisk Call"
@@ -264,6 +281,7 @@ class BriskCallService : Service() {
         const val EXTRA_MIC_MUTED = "micMuted"
         const val EXTRA_SCREEN_SHARE = "screenShare"
 
+        private val isServiceActive = AtomicBoolean(false)
         private val mainHandler = Handler(Looper.getMainLooper())
         private val pendingScreenShareCallbacks = mutableListOf<(Boolean) -> Unit>()
 
@@ -282,18 +300,33 @@ class BriskCallService : Service() {
         fun ensureCallChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Calls",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "Ongoing and incoming Brisk calls"
-                setSound(null, null)
-                enableVibration(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Calls",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Incoming Brisk calls"
+                    setSound(null, null)
+                    enableVibration(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                manager.createNotificationChannel(channel)
             }
-            manager.createNotificationChannel(channel)
+            if (manager.getNotificationChannel(ONGOING_CHANNEL_ID) == null) {
+                val ongoingChannel = NotificationChannel(
+                    ONGOING_CHANNEL_ID,
+                    "Ongoing Calls",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Silent ongoing Brisk call status"
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                manager.createNotificationChannel(ongoingChannel)
+            }
         }
 
         fun start(
@@ -304,6 +337,7 @@ class BriskCallService : Service() {
             micMuted: Boolean,
             screenShare: Boolean = false,
         ) {
+            isServiceActive.set(true)
             val intent = Intent(context, BriskCallService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TITLE, title)
@@ -315,8 +349,10 @@ class BriskCallService : Service() {
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (_: IllegalStateException) {
+                isServiceActive.set(false)
                 // App may be restricted from starting a foreground service in rare OS states.
             } catch (_: SecurityException) {
+                isServiceActive.set(false)
                 // Runtime permissions may not be granted yet.
             }
         }
@@ -329,6 +365,7 @@ class BriskCallService : Service() {
             micMuted: Boolean,
             screenShare: Boolean? = null,
         ) {
+            if (!isServiceActive.get()) return
             val intent = Intent(context, BriskCallService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_TITLE, title)
@@ -442,6 +479,7 @@ class BriskCallService : Service() {
         }
 
         fun stop(context: Context) {
+            isServiceActive.set(false)
             val intent = Intent(context, BriskCallService::class.java).apply {
                 action = ACTION_STOP
             }

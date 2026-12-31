@@ -105,6 +105,9 @@ class FlutterWindow : public Win32Window {
   bool keep_screen_awake_ = false;
 
   // Floating mini call HUD state.
+  class MiniVideoSink;
+  void AttachMiniVideoTracks(const flutter::EncodableMap* args);
+  void DetachMiniVideoTracks() noexcept;
   HWND mini_hwnd_ = nullptr;
   bool mini_class_registered_ = false;
   bool mini_has_positioned_ = false;
@@ -123,6 +126,8 @@ class FlutterWindow : public Win32Window {
   RECT mini_btn_mute_{};
   RECT mini_btn_camera_{};
   RECT mini_btn_hangup_{};
+  std::unique_ptr<MiniVideoSink> mini_remote_sink_;
+  std::unique_ptr<MiniVideoSink> mini_local_sink_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

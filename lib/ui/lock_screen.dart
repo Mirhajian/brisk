@@ -85,7 +85,7 @@ class _BriskLockScreenState extends State<BriskLockScreen>
 
   int get _pinTargetLength => widget.service.passcodeLength.clamp(4, 6);
 
-  String get _desktopTitle => _isRtl ? 'بریسک قفل است' : 'Brisk is locked';
+  String get _desktopTitle => _isRtl ? 'بی\u200cریسک قفل است' : 'Brisk is locked';
   String get _lockedBadgeLabel => _isRtl ? 'قفل شده' : 'Locked';
   String get _enterPasscodeHint =>
       _isRtl ? 'رمز عبور را وارد کنید' : 'Enter your passcode';
@@ -115,7 +115,7 @@ class _BriskLockScreenState extends State<BriskLockScreen>
   String get _logoutLabel => _isRtl ? 'خروج' : 'Log out';
   String get _submitTooltip => _isRtl ? 'باز کردن قفل' : 'Unlock';
   String get _biometricReason =>
-      _isRtl ? 'برای باز کردن قفل Brisk احراز هویت کنید' : 'Unlock Brisk';
+      _isRtl ? 'برای باز کردن قفل بی\u200cریسک احراز هویت کنید' : 'Unlock Brisk';
 
   bool get _isLifecycleResumed {
     final state = WidgetsBinding.instance.lifecycleState;
@@ -820,18 +820,23 @@ class _BriskLockScreenState extends State<BriskLockScreen>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Directionality(
-                      textDirection: _direction,
-                      child: Text(
-                        _formatClockText(_now),
-                        key: const ValueKey('lock-screen-clock'),
-                        style: BriskType.caption(
-                          isPersian: _isRtl,
-                          color: c.textMuted,
-                          tabular: true,
+                    Flexible(
+                      child: Directionality(
+                        textDirection: _direction,
+                        child: Text(
+                          _formatClockText(_now),
+                          key: const ValueKey('lock-screen-clock'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: BriskType.caption(
+                            isPersian: _isRtl,
+                            color: c.textMuted,
+                            tabular: true,
+                          ),
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,

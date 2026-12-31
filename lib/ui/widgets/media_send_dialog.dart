@@ -205,9 +205,11 @@ Future<MediaSendResult?> showMediaSendDialog(
         animate ? const Duration(milliseconds: 200) : Duration.zero,
     transitionBuilder: (_, anim, _, child) {
       if (!animate) return child;
-      final fade = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
-      final scale = Tween<double>(begin: 0.94, end: 1.0).animate(
-        CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+      final fade = anim.drive(CurveTween(curve: Curves.easeOutCubic));
+      final scale = anim.drive(
+        Tween<double>(begin: 0.94, end: 1.0).chain(
+          CurveTween(curve: Curves.easeOutCubic),
+        ),
       );
       return FadeTransition(
         opacity: fade,
@@ -291,6 +293,10 @@ class _MediaSendDialogState extends State<_MediaSendDialog> {
     if (event is KeyDownEvent &&
         (event.logicalKey == LogicalKeyboardKey.enter ||
             event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      final composing = _captionController.value.composing;
+      if (composing.isValid && !composing.isCollapsed) {
+        return KeyEventResult.ignored;
+      }
       final shiftPressed = HardwareKeyboard.instance.isShiftPressed;
       if (!shiftPressed) {
         _submit();

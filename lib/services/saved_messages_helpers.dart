@@ -1,3 +1,4 @@
+import '../core/link_launcher.dart';
 import 'models.dart';
 
 /// Maximum characters allowed in a single normalized Saved Messages tag.
@@ -6,8 +7,6 @@ const int maxSavedTagChars = 48;
 /// Maximum tags attached to a single saved message.
 const int maxSavedTagsPerMessage = 20;
 
-final RegExp _urlRegex = RegExp(r'https?://[^\s<>()\]"`]+');
-final RegExp _trailingUrlPunct = RegExp(r'[.,;:!?]+$');
 // Matches Latin, digits, underscores, Persian/Arabic letters, ZWNJ, and hyphens
 // preceded by start-of-string or whitespace (so URL fragments & words like `foo#bar`
 // are ignored).
@@ -50,7 +49,25 @@ List<String> normalizeSavedTags(Iterable<String> rawTags) {
 /// ignoring URL `#fragments`.
 List<String> extractSavedHashtags(String text) {
   if (text.isEmpty || !text.contains('#')) return const [];
-  final withoutUrls = text.replaceAll(_urlRegex, ' ');
+  final linkMatches = BriskLinkLauncher.findLinkMatches(text);
+  final String withoutUrls;
+  if (linkMatches.isEmpty) {
+    withoutUrls = text;
+  } else {
+    final buf = StringBuffer();
+    var cursor = 0;
+    for (final m in linkMatches) {
+      if (m.start > cursor) {
+        buf.write(text.substring(cursor, m.start));
+      }
+      buf.write(' ');
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      buf.write(text.substring(cursor));
+    }
+    withoutUrls = buf.toString();
+  }
   final tags = <String>[];
   final seen = <String>{};
   for (final match in _hashtagRegex.allMatches(withoutUrls)) {
@@ -65,18 +82,17 @@ List<String> extractSavedHashtags(String text) {
   return tags;
 }
 
-/// Extracts unique `http://` or `https://` URLs from [text] with trailing
-/// sentence punctuation removed.
+/// Extracts unique safe `http://` or `https://` URLs from [text] using
+/// [BriskLinkLauncher.findLinkMatches] (preserving balanced parentheses and
+/// stripping trailing sentence punctuation).
 List<String> extractSavedUrls(String text) {
-  if (text.isEmpty || (!text.contains('http://') && !text.contains('https://'))) {
+  if (text.isEmpty || !BriskLinkLauncher.mightContainUrl(text)) {
     return const [];
   }
   final urls = <String>[];
   final seen = <String>{};
-  for (final match in _urlRegex.allMatches(text)) {
-    final raw = match.group(0);
-    if (raw == null) continue;
-    final cleaned = raw.replaceAll(_trailingUrlPunct, '');
+  for (final match in BriskLinkLauncher.findLinkMatches(text)) {
+    final cleaned = match.normalizedUrl;
     if (cleaned.isNotEmpty && seen.add(cleaned)) {
       urls.add(cleaned);
     }

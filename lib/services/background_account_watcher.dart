@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -21,6 +22,8 @@ class BackgroundMessageAlert {
     required this.isGroup,
     required this.eventId,
     this.avatarBytes,
+    this.isEncrypted = false,
+    this.msgtype,
   });
 
   final String accountUserId;
@@ -33,6 +36,8 @@ class BackgroundMessageAlert {
   final bool isGroup;
   final String eventId;
   final Uint8List? avatarBytes;
+  final bool isEncrypted;
+  final String? msgtype;
 }
 
 /// Manages lightweight Matrix `/_matrix/client/v3/sync` long-poll loops for
@@ -57,6 +62,12 @@ class BackgroundAccountWatcher {
   final Map<String, _AccountLoop> _loops = {};
   bool _disposed = false;
 
+  static final RegExp _callEndedNoticeRegex = RegExp(
+    r'^(?:[\p{So}\p{Sk}\s]*)(?:(?:audio|voice|video|group)\s+)?(?:call\s+(?:ended|finished|declined|rejected|cancelled|canceled|disconnected|missed|has\s+ended)|ended\s+(?:the\s+)?(?:audio|voice|video|group\s+)?call|missed\s+(?:an?\s+)?(?:audio|voice|video|group\s+)?call)(?:[\s.!…·:\-\d\w()]*)$',
+    caseSensitive: false,
+    unicode: true,
+  );
+
   /// Returns true if [type]/[content] is a Matrix `m.replace` edit event that
   /// must be ignored by raw notification watchers without sender verification.
   @visibleForTesting
@@ -64,6 +75,18 @@ class BackgroundAccountWatcher {
     if (type != 'm.room.message' || content is! Map) return false;
     final relatesTo = content['m.relates_to'];
     return relatesTo is Map && relatesTo['rel_type'] == 'm.replace';
+  }
+
+  /// Returns true if [type]/[content] is a call-ended / call-state `m.notice`
+  /// event that must never trigger a background message alert.
+  @visibleForTesting
+  static bool isCallEndedNoticeEvent(String type, Object? content) {
+    if (type != 'm.room.message' || content is! Map) return false;
+    final msgtype = content['msgtype'] as String?;
+    if (msgtype != 'm.notice') return false;
+    final body = (content['body'] as String?)?.trim() ?? '';
+    if (body.isEmpty) return false;
+    return _callEndedNoticeRegex.hasMatch(body);
   }
 
   /// Extracts a safe notification preview string from a raw `/sync` event.
@@ -232,6 +255,8 @@ class _AccountLoop {
   final Map<String, String> _roomAvatars = {};
   final Map<String, Map<String, String>> _memberNames = {};
   final Map<String, Map<String, String>> _memberAvatars = {};
+  final Map<String, int> _roomNotificationCounts = {};
+  final Map<String, int> _roomHighlightCounts = {};
   final Set<String> _seenEventIds = {};
   final Map<String, Uint8List> _avatarCache = {};
 
@@ -348,6 +373,8 @@ class _AccountLoop {
             isGroup: pending.isGroup,
             eventId: pending.eventId,
             avatarBytes: avatarBytes,
+            isEncrypted: pending.isEncrypted,
+            msgtype: pending.msgtype,
           ),
         );
       }
@@ -374,6 +401,13 @@ class _AccountLoop {
     final pending = <_PendingAlert>[];
     final rooms = payload['rooms'];
     if (rooms is! Map<String, dynamic>) return pending;
+    final left = rooms['leave'];
+    if (left is Map<String, dynamic>) {
+      for (final roomId in left.keys) {
+        _roomNotificationCounts.remove(roomId);
+        _roomHighlightCounts.remove(roomId);
+      }
+    }
     final joined = rooms['join'];
     if (joined is! Map<String, dynamic>) return pending;
 
@@ -381,6 +415,34 @@ class _AccountLoop {
       final roomId = entry.key;
       final roomData = entry.value;
       if (roomData is! Map<String, dynamic>) continue;
+
+      final unreadNotifs = roomData['unread_notifications'];
+      final rawNotifCount = unreadNotifs is Map<String, dynamic>
+          ? (unreadNotifs['notification_count'] as num?)?.toInt()
+          : null;
+      final rawHighlightCount = unreadNotifs is Map<String, dynamic>
+          ? (unreadNotifs['highlight_count'] as num?)?.toInt()
+          : null;
+
+      final prevNotifCount = _roomNotificationCounts[roomId] ?? 0;
+      final prevHighlightCount = _roomHighlightCounts[roomId] ?? 0;
+
+      final currNotifCount =
+          rawNotifCount != null ? math.max(0, rawNotifCount) : prevNotifCount;
+      final currHighlightCount = rawHighlightCount != null
+          ? math.max(0, rawHighlightCount)
+          : prevHighlightCount;
+
+      if (rawNotifCount != null) {
+        _roomNotificationCounts[roomId] = currNotifCount;
+      }
+      if (rawHighlightCount != null) {
+        _roomHighlightCounts[roomId] = currHighlightCount;
+      }
+
+      final notifDelta = math.max(0, currNotifCount - prevNotifCount);
+      final highlightDelta = math.max(0, currHighlightCount - prevHighlightCount);
+      var remainingEncryptedAlerts = math.max(notifDelta, highlightDelta);
 
       final state = roomData['state'];
       if (state is Map<String, dynamic>) {
@@ -431,10 +493,23 @@ class _AccountLoop {
         if (BackgroundAccountWatcher.isReplacementEvent(type, content)) {
           continue;
         }
+        if (BackgroundAccountWatcher.isCallEndedNoticeEvent(type, content)) {
+          continue;
+        }
 
         final body = _extractBody(type, content);
         if (body == null || body.isEmpty) continue;
 
+        final isEncrypted = type == 'm.room.encrypted';
+        if (isEncrypted) {
+          if (remainingEncryptedAlerts <= 0) {
+            continue;
+          }
+          remainingEncryptedAlerts--;
+        }
+        final msgtype = (!isEncrypted && content is Map)
+            ? content['msgtype'] as String?
+            : null;
         final senderName = _resolveMemberName(roomId, sender);
         final roomName = _resolveRoomName(roomId, summary, senderName);
         final avatarMxc = _memberAvatars[roomId]?[sender] ?? _roomAvatars[roomId];
@@ -448,6 +523,8 @@ class _AccountLoop {
             isGroup: isGroup,
             eventId: eventId,
             avatarMxc: avatarMxc,
+            isEncrypted: isEncrypted,
+            msgtype: msgtype,
           ),
         );
       }
@@ -620,6 +697,8 @@ class _PendingAlert {
     required this.isGroup,
     required this.eventId,
     this.avatarMxc,
+    this.isEncrypted = false,
+    this.msgtype,
   });
 
   final String roomId;
@@ -629,4 +708,6 @@ class _PendingAlert {
   final bool isGroup;
   final String eventId;
   final String? avatarMxc;
+  final bool isEncrypted;
+  final String? msgtype;
 }

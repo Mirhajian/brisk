@@ -72,7 +72,7 @@ void main() {
         username: '17000000:user',
         password: 'ephemeral-hmac-password',
         uris: [
-          'stun:example.com:3478',
+          'stun:example.org:3478',
           'turn:example.org:3478?transport=udp',
           'turn:example.org:3478?transport=tcp',
         ],
@@ -80,7 +80,7 @@ void main() {
       );
       final servers = info.toIceServers();
       expect(servers.length, 2);
-      expect(servers[0]['urls'], ['stun:example.com:3478']);
+      expect(servers[0]['urls'], ['stun:example.org:3478']);
       expect(servers[1]['username'], '17000000:user');
       expect(servers[1]['credential'], 'ephemeral-hmac-password');
     });

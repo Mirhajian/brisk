@@ -417,15 +417,17 @@ Future<void> showUserProfileModal({
     },
     transitionBuilder: (_, animation, _, child) {
       if (reducedMotion) return child;
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      );
+      final curve = animation.status == AnimationStatus.reverse
+          ? Curves.easeInCubic.flipped
+          : Curves.easeOutCubic;
       return FadeTransition(
-        opacity: curved,
+        opacity: animation.drive(CurveTween(curve: curve)),
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+          scale: animation.drive(
+            Tween<double>(begin: 0.96, end: 1.0).chain(
+              CurveTween(curve: curve),
+            ),
+          ),
           child: child,
         ),
       );

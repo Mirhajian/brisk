@@ -24,6 +24,12 @@ abstract class SecureStorage {
   Future<void> setActiveAccount(String userId) async {}
 
   Future<String> getOrCreateStorePassphrase(String Function() generator);
+
+  /// Encrypted per-account drafts fallback (OS Keychain / Keystore / in-memory
+  /// test store) used only when the active [MatrixService] does not implement
+  /// encrypted SQLite draft persistence. Never uses plaintext SharedPreferences.
+  Future<String?> readAccountDrafts(String userId) async => null;
+  Future<void> writeAccountDrafts(String userId, String? draftsJson) async {}
 }
 
 class KeychainSecureStorage implements SecureStorage {
@@ -44,6 +50,9 @@ class KeychainSecureStorage implements SecureStorage {
   static const _kAccountsKey = 'io.github.mirhajian.brisk.accounts.v1';
   static const _kActiveUserKey = 'io.github.mirhajian.brisk.active_user.v1';
   static const _kDbPassphraseKey = 'io.github.mirhajian.brisk.store_passphrase.v1';
+  static const _kDraftsKeyPrefix = 'io.github.mirhajian.brisk.drafts.v1:';
+
+  String _draftsKeyFor(String userId) => '$_kDraftsKeyPrefix$userId';
 
   @override
   Future<void> saveSession(SessionInfo session) async {
@@ -124,6 +133,7 @@ class KeychainSecureStorage implements SecureStorage {
     existing.removeWhere((s) => s.userId == userId);
     final nextActive = existing.isNotEmpty ? existing.first.userId : null;
     await _persistAccounts(existing, activeUserId: nextActive);
+    await _storage.delete(key: _draftsKeyFor(userId));
   }
 
   @override
@@ -169,11 +179,26 @@ class KeychainSecureStorage implements SecureStorage {
     await _storage.write(key: _kDbPassphraseKey, value: generated);
     return generated;
   }
+
+  @override
+  Future<String?> readAccountDrafts(String userId) =>
+      _storage.read(key: _draftsKeyFor(userId));
+
+  @override
+  Future<void> writeAccountDrafts(String userId, String? draftsJson) async {
+    final key = _draftsKeyFor(userId);
+    if (draftsJson == null || draftsJson.trim().isEmpty || draftsJson.trim() == '{}') {
+      await _storage.delete(key: key);
+    } else {
+      await _storage.write(key: key, value: draftsJson);
+    }
+  }
 }
 
 /// In-memory implementation for unit/widget tests.
 class InMemorySecureStorage implements SecureStorage {
   final List<SessionInfo> _accounts = [];
+  final Map<String, String> _draftsByUser = {};
   String? _activeUserId;
   String? _passphrase;
 
@@ -199,6 +224,7 @@ class InMemorySecureStorage implements SecureStorage {
   @override
   Future<void> removeAccount(String userId) async {
     _accounts.removeWhere((a) => a.userId == userId);
+    _draftsByUser.remove(userId);
     if (_activeUserId == userId) {
       _activeUserId = _accounts.isNotEmpty ? _accounts.first.userId : null;
     }
@@ -226,4 +252,17 @@ class InMemorySecureStorage implements SecureStorage {
 
   @override
   Future<void> saveSession(SessionInfo session) => saveAccount(session);
+
+  @override
+  Future<String?> readAccountDrafts(String userId) async =>
+      _draftsByUser[userId];
+
+  @override
+  Future<void> writeAccountDrafts(String userId, String? draftsJson) async {
+    if (draftsJson == null || draftsJson.trim().isEmpty || draftsJson.trim() == '{}') {
+      _draftsByUser.remove(userId);
+    } else {
+      _draftsByUser[userId] = draftsJson;
+    }
+  }
 }

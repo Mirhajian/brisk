@@ -33,10 +33,12 @@ Future<String?> showMediaEditorDialog(
     transitionBuilder: (_, anim, _, child) {
       if (reducedMotion) return child;
       return FadeTransition(
-        opacity: CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+        opacity: anim.drive(CurveTween(curve: Curves.easeOutCubic)),
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.96, end: 1.0).animate(
-            CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+          scale: anim.drive(
+            Tween<double>(begin: 0.96, end: 1.0).chain(
+              CurveTween(curve: Curves.easeOutCubic),
+            ),
           ),
           child: child,
         ),

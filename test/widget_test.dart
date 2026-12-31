@@ -116,6 +116,88 @@ class FakeMatrixService implements MatrixService {
   @override
   Stream<List<ChatMessage>> roomMessagesStream(String roomId) => _msgCtrl.stream;
 
+  String? activeRoomId;
+
+  @override
+  void setActiveRoom(String? roomId) {
+    activeRoomId = roomId;
+  }
+
+  @override
+  void clearActiveRoom() => setActiveRoom(null);
+
+  final Set<String> ignoredUsers = <String>{};
+
+  @override
+  Future<void> setRoomMarkedUnread({
+    required String roomId,
+    required bool unread,
+  }) async {}
+
+  @override
+  Future<void> setRoomArchived({
+    required String roomId,
+    required bool archived,
+  }) async {}
+
+  @override
+  Future<List<String>> getIgnoredUsers() async =>
+      ignoredUsers.toList(growable: false);
+
+  @override
+  Future<void> ignoreUser(String userId) async {
+    ignoredUsers.add(userId);
+  }
+
+  @override
+  Future<void> unignoreUser(String userId) async {
+    ignoredUsers.remove(userId);
+  }
+
+  @override
+  Future<String> sendSilentTextMessage({
+    required String roomId,
+    required String body,
+    String? replyToEventId,
+  }) =>
+      sendTextMessage(roomId: roomId, body: body);
+
+  @override
+  Future<String> sendLocationMessage({
+    required String roomId,
+    required double latitude,
+    required double longitude,
+    required String label,
+  }) =>
+      sendTextMessage(roomId: roomId, body: label);
+
+  @override
+  Future<String> sendContactCard({
+    required String roomId,
+    required String contactUserId,
+    required String displayName,
+  }) =>
+      sendTextMessage(
+        roomId: roomId,
+        body: 'Contact: $displayName ($contactUserId)',
+      );
+
+  @override
+  Future<String> sendStickerAttachment({
+    required String roomId,
+    required String filePath,
+    required String body,
+    required String mimeType,
+    int? width,
+    int? height,
+  }) =>
+      sendFileAttachment(
+        roomId: roomId,
+        filePath: filePath,
+        filename: body,
+        mimeType: mimeType,
+      );
+
   @override
   Future<SessionInfo> loginPassword({
     required String homeserverUrl,
@@ -180,6 +262,153 @@ class FakeMatrixService implements MatrixService {
 
   @override
   Future<void> stopSync() async => _syncCtrl.add(SyncConnectionState.disconnected);
+
+  @override
+  Future<bool> saveDraftsJson(String draftsJson) async => false;
+
+  @override
+  Future<String?> loadDraftsJson() async => null;
+
+  @override
+  Future<void> indexMessagesForSearch({
+    required String roomId,
+    required List<ChatMessage> messages,
+  }) async {}
+
+  @override
+  Future<List<GlobalSearchHit>> searchGlobalMessages(
+    String query, {
+    String? roomId,
+    int limit = 50,
+  }) async =>
+      const [];
+
+  @override
+  Future<void> clearGlobalSearchIndex() async {}
+
+  @override
+  Future<void> setRoomName({
+    required String roomId,
+    required String name,
+  }) async {}
+
+  @override
+  Future<void> setRoomTopic({
+    required String roomId,
+    required String topic,
+  }) async {}
+
+  @override
+  Future<void> setRoomAvatar({
+    required String roomId,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {}
+
+  @override
+  Future<void> inviteUserToRoom({
+    required String roomId,
+    required String userId,
+  }) async {}
+
+  @override
+  Future<void> kickUserFromRoom({
+    required String roomId,
+    required String userId,
+    String? reason,
+  }) async {}
+
+  @override
+  Future<void> banUserFromRoom({
+    required String roomId,
+    required String userId,
+    String? reason,
+  }) async {}
+
+  @override
+  Future<void> setMemberPowerLevel({
+    required String roomId,
+    required String userId,
+    required int powerLevel,
+  }) async {}
+
+  @override
+  Future<String> getRoomInviteLink(String roomId) async =>
+      'https://matrix.to/#/$roomId';
+
+  @override
+  Future<RoomPermissions> getRoomPermissions(String roomId) async =>
+      RoomPermissions.none;
+
+  @override
+  Future<String> sendMediaAttachment({
+    required String roomId,
+    required String filePath,
+    required String filename,
+    required String mimeType,
+    String? caption,
+    int? width,
+    int? height,
+    String? blurhash,
+    int? durationMs,
+    bool isVoice = false,
+    List<int>? waveform,
+  }) =>
+      sendFileAttachment(
+        roomId: roomId,
+        filePath: filePath,
+        filename: filename,
+        mimeType: mimeType,
+        caption: caption,
+      );
+
+  @override
+  Future<String> sendFormattedMessage({
+    required String roomId,
+    required String body,
+    required String formattedBody,
+    String? replyToEventId,
+  }) =>
+      sendTextMessage(roomId: roomId, body: body);
+
+  @override
+  Future<void> setRoomNotificationMode({
+    required String roomId,
+    required String mode,
+  }) async {}
+
+  @override
+  Future<String> sendPollStart({
+    required String roomId,
+    required String question,
+    required List<String> options,
+    bool disclosed = true,
+  }) =>
+      sendTextMessage(roomId: roomId, body: question);
+
+  @override
+  Future<String> sendPollResponse({
+    required String roomId,
+    required String pollStartEventId,
+    required List<String> optionIds,
+  }) async =>
+      'poll-vote-txn';
+
+  @override
+  Future<String> sendPollEnd({
+    required String roomId,
+    required String pollStartEventId,
+    required String fallbackText,
+  }) async =>
+      'poll-end-txn';
+
+  @override
+  Future<ChatMessage?> fetchRoomEvent(String roomId, String eventId) async {
+    for (final m in _msgs[roomId] ?? const <ChatMessage>[]) {
+      if (m.id == eventId) return m;
+    }
+    return null;
+  }
 
   @override
   Future<List<RoomSummary>> loadRooms() async => _rooms;
@@ -259,11 +488,16 @@ class FakeMatrixService implements MatrixService {
   Future<void> markRead({required String roomId, required String eventId}) async {}
 
   @override
+  Future<void> markReadUpTo({required String roomId, required String eventId}) =>
+      markRead(roomId: roomId, eventId: eventId);
+
+  @override
   Future<String> sendFileAttachment({
     required String roomId,
     required String filePath,
     required String filename,
     required String mimeType,
+    String? caption,
   }) async =>
       'file-txn-1';
 
@@ -456,6 +690,59 @@ class FakeMatrixService implements MatrixService {
   Future<void> downloadRoomKeys(String roomId) async {}
 
   @override
+  Future<SasVerificationState> startSasVerification({
+    required String userId,
+    String? deviceId,
+  }) async =>
+      SasVerificationState(
+        flowId: 'fake-flow-1',
+        otherUserId: userId,
+        otherDeviceId: deviceId,
+        phase: 'requested',
+      );
+
+  @override
+  Future<SasVerificationState?> getSasVerificationState({
+    required String userId,
+    required String flowId,
+  }) async =>
+      null;
+
+  @override
+  Future<SasVerificationState> acceptSasVerification({
+    required String userId,
+    required String flowId,
+  }) async =>
+      SasVerificationState(
+        flowId: flowId,
+        otherUserId: userId,
+        phase: 'started',
+        isIncoming: true,
+      );
+
+  @override
+  Future<SasVerificationState> confirmSasVerification({
+    required String userId,
+    required String flowId,
+  }) async =>
+      SasVerificationState(
+        flowId: flowId,
+        otherUserId: userId,
+        phase: 'confirmed',
+      );
+
+  @override
+  Future<void> cancelSasVerification({
+    required String userId,
+    required String flowId,
+    bool mismatch = false,
+  }) async {}
+
+  @override
+  Future<List<SasVerificationState>> listPendingVerifications() async =>
+      const [];
+
+  @override
   Future<EncryptionStatus> getEncryptionStatus() async => const EncryptionStatus(
         userId: '@me:example.org',
         deviceId: 'TESTDEV',
@@ -468,7 +755,7 @@ class FakeMatrixService implements MatrixService {
   Future<TurnServerInfo> fetchTurnServer() async => const TurnServerInfo(
         username: 'test',
         password: 'pw',
-        uris: ['turn:example.org:3478?transport=udp', 'stun:example.com:3478'],
+        uris: ['turn:example.org:3478?transport=udp', 'stun:example.org:3478'],
         ttlSeconds: 3600,
       );
 
@@ -585,7 +872,7 @@ void main() {
     await tester.tap(find.text('Conduit Admin').last);
     await tester.pumpAndSettle();
     expect(find.text('Admin'), findsWidgets);
-    expect(find.text('Mod'), findsOneWidget);
+    expect(find.text('Moderator'), findsOneWidget);
 
     // Switch to Profile Security tab and confirm E2EE metadata renders
     await tester.tap(find.text('Security'));
@@ -1449,6 +1736,7 @@ class _ControlledMatrixService extends FakeMatrixService {
     required String filePath,
     required String filename,
     required String mimeType,
+    String? caption,
   }) async {
     if (pendingFileSend != null) {
       await pendingFileSend;

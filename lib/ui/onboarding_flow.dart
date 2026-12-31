@@ -42,7 +42,7 @@ const List<_OnboardingChapter> _kOnboardingChapters = <_OnboardingChapter>[
   _OnboardingChapter(
     kind: _OnboardingChapterKind.brand,
     titleEn: 'Brisk',
-    titleFa: 'بریسک',
+    titleFa: 'بی\u200cریسک',
     bodyEn: 'A fast, quiet Matrix messenger built for everyday conversations.',
     bodyFa: 'پیام‌رسان سریع و آرام ماتریکس برای گفتگوهای روزمره.',
   ),

@@ -147,6 +147,9 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
         unawaited(
           widget.controller.nudgeSilentReconnect(fromWakeOrResume: true),
         );
+        unawaited(
+          widget.callController?.onSystemWakeOrNetworkChange() ?? Future.value(),
+        );
       case 'openNotification':
         final args = call.arguments as Map?;
         final accountUserId = args?['accountUserId'] as String?;
@@ -265,6 +268,7 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
           home: BriskLaunchLogoOverlay(
             isReady: controller.authPhase != AuthPhase.checking,
             enabled: controller.animationsEnabled,
+            isPersian: controller.strings.isRtl,
             child: Listener(
               behavior: HitTestBehavior.translucent,
               onPointerDown: (_) => controller.appLockService.recordActivity(),

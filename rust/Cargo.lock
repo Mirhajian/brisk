@@ -351,6 +351,7 @@ dependencies = [
  "mime",
  "once_cell",
  "reqwest",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

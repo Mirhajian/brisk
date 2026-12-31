@@ -1,6 +1,6 @@
 /// Application version constants for Brisk.
 ///
-/// Keep in sync with `version` in `app/pubspec.yaml`.
-const String kBriskAppVersion = '1.3.1+6';
-const String kBriskAppVersionName = '1.3.1';
+/// Keep in sync with `version` in `pubspec.yaml`.
+const String kBriskAppVersion = '1.5.0+8';
+const String kBriskAppVersionName = '1.5.0';
 const String kBriskGithubRepo = 'Mirhajian/brisk';

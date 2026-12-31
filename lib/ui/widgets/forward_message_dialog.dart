@@ -47,20 +47,27 @@ Future<ForwardDialogResult?> showForwardMessageDialog({
   Future<Uint8List?> Function(RoomSummary room)? avatarLoaderForRoom,
   Color? Function(RoomSummary room)? avatarColorForRoom,
 }) {
+  final effectiveAnimate = BriskMotion.isEnabled(
+    context,
+    settingEnabled: animate,
+  );
   return showGeneralDialog<ForwardDialogResult>(
     context: context,
     barrierDismissible: true,
     barrierLabel: isRtl ? 'بستن پنجره ارسال به' : 'Close forward dialog',
     barrierColor: Colors.black.withValues(alpha: 0.42),
     transitionDuration:
-        animate ? const Duration(milliseconds: 210) : Duration.zero,
+        effectiveAnimate ? const Duration(milliseconds: 210) : Duration.zero,
     transitionBuilder: (_, anim, _, child) {
-      if (!animate) return child;
-      final curved = CurvedAnimation(parent: anim, curve: BriskCurves.snappy);
+      if (!effectiveAnimate) return child;
       return FadeTransition(
         opacity: anim,
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+          scale: anim.drive(
+            Tween<double>(begin: 0.94, end: 1.0).chain(
+              CurveTween(curve: BriskCurves.snappy),
+            ),
+          ),
           child: child,
         ),
       );
@@ -74,7 +81,7 @@ Future<ForwardDialogResult?> showForwardMessageDialog({
             rooms: rooms,
             message: message,
             isRtl: isRtl,
-            animate: animate,
+            animate: effectiveAnimate,
             currentRoomId: currentRoomId,
             avatarBytesForRoom: avatarBytesForRoom,
             avatarLoaderForRoom: avatarLoaderForRoom,

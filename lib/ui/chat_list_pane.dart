@@ -8,13 +8,17 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/emoji/brisk_emoji.dart';
 import '../core/text_direction.dart';
+import '../services/chat_notification_rules.dart';
+import '../services/custom_folders_store.dart';
 import '../services/matrix_service.dart';
 import '../services/models.dart';
 import '../state/app_controller.dart';
 import 'design/design_system.dart';
 import 'new_chat_dialog.dart';
 import 'widgets/brisk_confirm_dialog.dart';
+import 'widgets/custom_folder_dialog.dart';
 import 'widgets/motion.dart';
+import 'widgets/mute_options_sheet.dart';
 
 class ChatListPane extends StatefulWidget {
   const ChatListPane({
@@ -49,6 +53,7 @@ class ChatListPane extends StatefulWidget {
 class _ChatListPaneState extends State<ChatListPane> {
   final TextEditingController _searchCtrl = BriskEmojiTextEditingController();
   Timer? _userSearchDebounce;
+  Timer? _globalMsgSearchDebounce;
   static const MethodChannel _windowChannel =
       MethodChannel('io.github.mirhajian.brisk/mini_panel');
 
@@ -63,6 +68,7 @@ class _ChatListPaneState extends State<ChatListPane> {
   @override
   void dispose() {
     _userSearchDebounce?.cancel();
+    _globalMsgSearchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -71,12 +77,17 @@ class _ChatListPaneState extends State<ChatListPane> {
     final c = widget.controller;
     c.setSearchQuery(q);
     _userSearchDebounce?.cancel();
+    _globalMsgSearchDebounce?.cancel();
     if (q.trim().length < 2) {
       unawaited(c.searchUsersDirectory(''));
+      c.clearGlobalSearch();
       return;
     }
     _userSearchDebounce = Timer(const Duration(milliseconds: 240), () {
       if (mounted) unawaited(c.searchUsersDirectory(q));
+    });
+    _globalMsgSearchDebounce = Timer(const Duration(milliseconds: 180), () {
+      if (mounted) unawaited(c.searchGlobalMessages(q));
     });
   }
 
@@ -96,7 +107,18 @@ class _ChatListPaneState extends State<ChatListPane> {
     final colors = context.briskColors;
     final isPersian = s.isRtl;
     final isPinned = c.isRoomPinned(r);
+    final notifRule = c.notificationRuleForRoom(r.id);
     final isMuted = c.isMuted(r.id);
+    final isMentionsOnly = !isMuted &&
+        notifRule.effectiveLevel(DateTime.now()) == ChatNotifyLevel.mentionsOnly;
+
+    final overlay =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    final overlaySize = overlay?.size ?? MediaQuery.sizeOf(context);
+    final position = RelativeRect.fromRect(
+      Rect.fromPoints(globalPosition, globalPosition),
+      Offset.zero & overlaySize,
+    );
 
     final action = await showMenu<String>(
       context: context,
@@ -105,19 +127,13 @@ class _ChatListPaneState extends State<ChatListPane> {
       shadowColor: colors.isDark
           ? BriskElevation.floatingDark.first.color
           : BriskElevation.floatingLight.first.color,
-      position: RelativeRect.fromLTRB(
-        globalPosition.dx,
-        globalPosition.dy,
-        globalPosition.dx,
-        globalPosition.dy,
-      ),
+      position: position,
       shape: const RoundedRectangleBorder(
         borderRadius: BriskRadius.md,
       ),
       items: [
         PopupMenuItem(
           value: 'open',
-          height: 36,
           child: Row(
             children: [
               Icon(
@@ -126,11 +142,15 @@ class _ChatListPaneState extends State<ChatListPane> {
                 color: colors.textSecondary,
               ),
               const SizedBox(width: BriskSpacing.sp8),
-              Text(
-                isPersian ? 'باز کردن' : 'Open chat',
-                style: BriskType.bodyCompact(
-                  isPersian: isPersian,
-                  color: colors.textPrimary,
+              Flexible(
+                child: Text(
+                  isPersian ? 'باز کردن' : 'Open chat',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.bodyCompact(
+                    isPersian: isPersian,
+                    color: colors.textPrimary,
+                  ),
                 ),
               ),
             ],
@@ -139,7 +159,6 @@ class _ChatListPaneState extends State<ChatListPane> {
         if (!r.isAdminRoom)
           PopupMenuItem(
             value: 'pin',
-            height: 36,
             child: Row(
               children: [
                 Icon(
@@ -148,11 +167,15 @@ class _ChatListPaneState extends State<ChatListPane> {
                   color: colors.textSecondary,
                 ),
                 const SizedBox(width: BriskSpacing.sp8),
-                Text(
-                  isPinned ? s.unpin : s.pin,
-                  style: BriskType.bodyCompact(
-                    isPersian: isPersian,
-                    color: colors.textPrimary,
+                Flexible(
+                  child: Text(
+                    isPinned ? s.unpin : s.pin,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.bodyCompact(
+                      isPersian: isPersian,
+                      color: colors.textPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -160,44 +183,88 @@ class _ChatListPaneState extends State<ChatListPane> {
           ),
         PopupMenuItem(
           value: 'mute',
-          height: 36,
           child: Row(
             children: [
               Icon(
                 isMuted
-                    ? Icons.notifications_active_outlined
-                    : Icons.notifications_off_outlined,
+                    ? Icons.notifications_off_outlined
+                    : (isMentionsOnly
+                        ? Icons.alternate_email_rounded
+                        : Icons.notifications_outlined),
                 size: 16,
                 color: colors.textSecondary,
               ),
               const SizedBox(width: BriskSpacing.sp8),
-              Text(
-                isMuted ? s.unmute : s.mute,
-                style: BriskType.bodyCompact(
-                  isPersian: isPersian,
-                  color: colors.textPrimary,
+              Flexible(
+                child: Text(
+                  isPersian ? 'بی‌صدا / اعلان‌ها' : 'Mute / Notifications',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.bodyCompact(
+                    isPersian: isPersian,
+                    color: colors.textPrimary,
+                  ),
                 ),
               ),
             ],
           ),
         ),
-        if (r.unreadCount > 0)
-          PopupMenuItem(
-            value: 'read',
-            height: 36,
-            child: Row(
-              children: [
-                Icon(
-                  Icons.done_all_rounded,
-                  size: 16,
-                  color: colors.glacierAccent,
-                ),
-                const SizedBox(width: BriskSpacing.sp8),
-                Text(
-                  isPersian ? 'علامت به عنوان خوانده‌شده' : 'Mark as read',
+        PopupMenuItem(
+          value: (r.unreadCount > 0 || r.isMarkedUnread) ? 'read' : 'unread',
+          child: Row(
+            children: [
+              Icon(
+                (r.unreadCount > 0 || r.isMarkedUnread)
+                    ? Icons.done_all_rounded
+                    : Icons.mark_chat_unread_outlined,
+                size: 16,
+                color: colors.glacierAccent,
+              ),
+              const SizedBox(width: BriskSpacing.sp8),
+              Flexible(
+                child: Text(
+                  (r.unreadCount > 0 || r.isMarkedUnread)
+                      ? (isPersian
+                          ? 'علامت به عنوان خوانده‌شده'
+                          : 'Mark as read')
+                      : (isPersian
+                          ? 'علامت به عنوان خوانده‌نشده'
+                          : 'Mark as unread'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: BriskType.bodyCompact(
                     isPersian: isPersian,
                     color: colors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (!r.isAdminRoom && !r.isInvite)
+          PopupMenuItem(
+            value: 'archive',
+            child: Row(
+              children: [
+                Icon(
+                  r.isArchived
+                      ? LucideIcons.archiveRestore
+                      : LucideIcons.archive,
+                  size: 16,
+                  color: colors.textSecondary,
+                ),
+                const SizedBox(width: BriskSpacing.sp8),
+                Flexible(
+                  child: Text(
+                    r.isArchived
+                        ? (isPersian ? 'خارج کردن از بایگانی' : 'Unarchive')
+                        : (isPersian ? 'بایگانی' : 'Archive'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.bodyCompact(
+                      isPersian: isPersian,
+                      color: colors.textPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -207,16 +274,19 @@ class _ChatListPaneState extends State<ChatListPane> {
           const PopupMenuDivider(height: 1),
           PopupMenuItem(
             value: 'voice',
-            height: 36,
             child: Row(
               children: [
                 Icon(Icons.call_outlined, size: 16, color: colors.brandText),
                 const SizedBox(width: BriskSpacing.sp8),
-                Text(
-                  s.call,
-                  style: BriskType.bodyCompact(
-                    isPersian: isPersian,
-                    color: colors.textPrimary,
+                Flexible(
+                  child: Text(
+                    s.call,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.bodyCompact(
+                      isPersian: isPersian,
+                      color: colors.textPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -224,7 +294,6 @@ class _ChatListPaneState extends State<ChatListPane> {
           ),
           PopupMenuItem(
             value: 'video',
-            height: 36,
             child: Row(
               children: [
                 Icon(
@@ -233,11 +302,15 @@ class _ChatListPaneState extends State<ChatListPane> {
                   color: colors.brandText,
                 ),
                 const SizedBox(width: BriskSpacing.sp8),
-                Text(
-                  s.videoCall,
-                  style: BriskType.bodyCompact(
-                    isPersian: isPersian,
-                    color: colors.textPrimary,
+                Flexible(
+                  child: Text(
+                    s.videoCall,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.bodyCompact(
+                      isPersian: isPersian,
+                      color: colors.textPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -247,16 +320,19 @@ class _ChatListPaneState extends State<ChatListPane> {
         const PopupMenuDivider(height: 1),
         PopupMenuItem(
           value: 'copy',
-          height: 36,
           child: Row(
             children: [
               Icon(Icons.copy_rounded, size: 16, color: colors.textSecondary),
               const SizedBox(width: BriskSpacing.sp8),
-              Text(
-                isPersian ? 'کپی شناسه' : 'Copy ID / Alias',
-                style: BriskType.bodyCompact(
-                  isPersian: isPersian,
-                  color: colors.textPrimary,
+              Flexible(
+                child: Text(
+                  isPersian ? 'کپی شناسه' : 'Copy ID / Alias',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.bodyCompact(
+                    isPersian: isPersian,
+                    color: colors.textPrimary,
+                  ),
                 ),
               ),
             ],
@@ -265,7 +341,6 @@ class _ChatListPaneState extends State<ChatListPane> {
         if (!r.isAdminRoom)
           PopupMenuItem(
             value: 'leave',
-            height: 36,
             child: Row(
               children: [
                 Icon(
@@ -274,13 +349,17 @@ class _ChatListPaneState extends State<ChatListPane> {
                   color: colors.statusDangerText,
                 ),
                 const SizedBox(width: BriskSpacing.sp8),
-                Text(
-                  r.isInvite
-                      ? s.declineInvite
-                      : (isPersian ? 'خروج / حذف' : 'Leave chat'),
-                  style: BriskType.bodyCompact(
-                    isPersian: isPersian,
-                    color: colors.statusDangerText,
+                Flexible(
+                  child: Text(
+                    r.isInvite
+                        ? s.declineInvite
+                        : (isPersian ? 'خروج / حذف' : 'Leave chat'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.bodyCompact(
+                      isPersian: isPersian,
+                      color: colors.statusDangerText,
+                    ),
                   ),
                 ),
               ],
@@ -297,9 +376,25 @@ class _ChatListPaneState extends State<ChatListPane> {
       case 'pin':
         await c.togglePinRoom(r.id);
       case 'mute':
-        await c.toggleMute(r.id);
+        final chosen = await showChatNotificationOptionsSheet(
+          context,
+          currentRule: c.notificationRuleForRoom(r.id),
+          roomName: r.displayName,
+          isPersian: isPersian,
+        );
+        if (chosen != null) {
+          await c.setChatNotificationRule(r.id, chosen);
+        }
       case 'read':
-        await c.markRoomRead(r.id);
+        if (r.unreadCount > 0) {
+          await c.markRoomRead(r.id);
+        } else {
+          await c.toggleMarkRoomUnread(r.id);
+        }
+      case 'unread':
+        await c.toggleMarkRoomUnread(r.id);
+      case 'archive':
+        await c.toggleArchiveRoom(r.id);
       case 'voice':
         widget.onStartVoiceCall?.call(r);
       case 'video':
@@ -335,6 +430,7 @@ class _ChatListPaneState extends State<ChatListPane> {
     required List<RoomSummary> rooms,
     required bool showSavedChatRow,
     required bool showGlobalSearch,
+    required bool showMessageSearch,
     required bool hasQuery,
     required bool isPersian,
   }) {
@@ -365,6 +461,26 @@ class _ChatListPaneState extends State<ChatListPane> {
     }
     for (final r in regularRooms) {
       entries.add(_ChatListRoomItem(r));
+    }
+
+    if (showMessageSearch) {
+      final hitCount = c.globalSearchHits.length;
+      entries.add(
+        _ChatListHeaderItem(
+          title: isPersian ? 'پیام‌ها' : 'Messages',
+          isLoading: c.isSearchingGlobalMessages,
+          badgeText: !c.isSearchingGlobalMessages && hitCount > 0
+              ? BriskDigits.localize('$hitCount', isPersian: isPersian)
+              : null,
+        ),
+      );
+      if (c.isSearchingGlobalMessages && c.globalSearchHits.isEmpty) {
+        entries.add(const _ChatListGlobalLoadingItem());
+      } else {
+        for (final hit in c.globalSearchHits) {
+          entries.add(_ChatListGlobalMessageItem(hit));
+        }
+      }
     }
 
     if (showGlobalSearch) {
@@ -405,6 +521,7 @@ class _ChatListPaneState extends State<ChatListPane> {
     final lowerQuery = trimmedQuery.toLowerCase();
     final showSavedChatRow = widget.onOpenSavedMessages != null &&
         c.activeFolder == ChatFolder.all &&
+        c.activeCustomFolderId == null &&
         (trimmedQuery.isEmpty ||
             'saved messages پیام‌های ذخیره‌شده'.contains(lowerQuery));
     final totalRows = rooms.length + (showSavedChatRow ? 1 : 0);
@@ -416,33 +533,67 @@ class _ChatListPaneState extends State<ChatListPane> {
     final rowHeight = compact ? 60.0 : BriskSpacing.chatRowHeight;
     final showGlobalSearch = trimmedQuery.length >= 2 &&
         (c.isSearchingUsers || c.userSearchResults.isNotEmpty);
+    final showMessageSearch = trimmedQuery.length >= 2 &&
+        (c.isSearchingGlobalMessages || c.globalSearchHits.isNotEmpty);
 
-    final headerTitle = switch (c.activeFolder) {
-      ChatFolder.all => isPersian ? 'گفتگوها' : 'Chats',
-      ChatFolder.dms => isPersian ? 'شخصی' : 'Direct',
-      ChatFolder.groups => isPersian ? 'گروه‌ها' : 'Groups',
-      ChatFolder.unread => s.folderUnread,
-      ChatFolder.admin => s.folderAdmin,
-    };
+    final activeCustomFolder = c.activeCustomFolderId != null
+        ? c.customFoldersStore.folderById(c.activeCustomFolderId!)
+        : null;
+    final headerTitle = activeCustomFolder != null
+        ? activeCustomFolder.name
+        : switch (c.activeFolder) {
+            ChatFolder.all => isPersian ? 'گفتگوها' : 'Chats',
+            ChatFolder.dms => isPersian ? 'شخصی' : 'Direct',
+            ChatFolder.groups => isPersian ? 'گروه‌ها' : 'Groups',
+            ChatFolder.unread => s.folderUnread,
+            ChatFolder.admin => s.folderAdmin,
+            ChatFolder.archived => isPersian ? 'بایگانی' : 'Archived',
+          };
 
-    final filterFolders = const <ChatFolder>[
+    final filterFolders = <ChatFolder>[
       ChatFolder.all,
       ChatFolder.unread,
       ChatFolder.dms,
       ChatFolder.groups,
+      if (c.hasArchivedRooms || c.activeFolder == ChatFolder.archived)
+        ChatFolder.archived,
     ];
+    final customFolders = c.customFolders;
+
+    Future<void> openCustomFolderEditor([CustomChatFolder? existing]) async {
+      final result = await showCustomFolderDialog(
+        context,
+        existingFolder: existing,
+        availableRooms:
+            c.allRooms.where((r) => !r.isArchived).toList(growable: false),
+        isPersian: isPersian,
+      );
+      if (result == null || !mounted) return;
+      if (result.deleted) {
+        await c.deleteCustomFolder(result.folder.id);
+      } else {
+        await c.saveCustomFolder(
+          id: existing?.id,
+          name: result.folder.name,
+          iconKey: result.folder.iconKey,
+          roomIds: result.folder.roomIds,
+        );
+      }
+    }
 
     final entries = _buildEntries(
       c: c,
       rooms: rooms,
       showSavedChatRow: showSavedChatRow,
       showGlobalSearch: showGlobalSearch,
+      showMessageSearch: showMessageSearch,
       hasQuery: trimmedQuery.isNotEmpty,
       isPersian: isPersian,
     );
 
     final isInitialLoading = totalRows == 0 &&
         !showGlobalSearch &&
+        !showMessageSearch &&
         trimmedQuery.isEmpty &&
         (c.isUpdating || c.syncState == SyncConnectionState.connecting);
 
@@ -543,33 +694,71 @@ class _ChatListPaneState extends State<ChatListPane> {
                         padding: const EdgeInsets.symmetric(
                           horizontal: BriskSpacing.sp12,
                         ),
-                        itemCount: filterFolders.length,
+                        itemCount:
+                            filterFolders.length + customFolders.length + 1,
                         separatorBuilder: (_, _) =>
                             const SizedBox(width: BriskSpacing.sp4),
                         itemBuilder: (context, idx) {
-                          final folder = filterFolders[idx];
-                          final active = c.activeFolder == folder;
-                          final unreadCount = folder == ChatFolder.unread
-                              ? c.unreadCountForFolder(ChatFolder.unread)
-                              : 0;
-                          final baseLabel = switch (folder) {
-                            ChatFolder.all => s.folderAll,
-                            ChatFolder.unread => s.folderUnread,
-                            ChatFolder.dms =>
-                              isPersian ? 'شخصی' : 'Direct',
-                            ChatFolder.groups =>
-                              isPersian ? 'گروه‌ها' : 'Groups',
-                            ChatFolder.admin => s.folderAdmin,
-                          };
-                          final label = unreadCount > 0
-                              ? '$baseLabel ${BriskDigits.localize(unreadCount > 999 ? '999+' : '$unreadCount', isPersian: isPersian)}'
-                              : baseLabel;
+                          if (idx < filterFolders.length) {
+                            final folder = filterFolders[idx];
+                            final active = c.activeCustomFolderId == null &&
+                                c.activeFolder == folder;
+                            final unreadCount = folder == ChatFolder.unread
+                                ? c.unreadCountForFolder(ChatFolder.unread)
+                                : 0;
+                            final baseLabel = switch (folder) {
+                              ChatFolder.all => s.folderAll,
+                              ChatFolder.unread => s.folderUnread,
+                              ChatFolder.dms =>
+                                isPersian ? 'شخصی' : 'Direct',
+                              ChatFolder.groups =>
+                                isPersian ? 'گروه‌ها' : 'Groups',
+                              ChatFolder.admin => s.folderAdmin,
+                              ChatFolder.archived =>
+                                isPersian ? 'بایگانی' : 'Archived',
+                            };
+                            final label = unreadCount > 0
+                                ? '$baseLabel ${BriskDigits.localize(unreadCount > 999 ? '999+' : '$unreadCount', isPersian: isPersian)}'
+                                : baseLabel;
+                            return _DesktopFilterPill(
+                              key: ValueKey<String>(
+                                'chat-folder-chip-${folder.name}',
+                              ),
+                              label: label,
+                              active: active,
+                              isPersian: isPersian,
+                              animate: animate,
+                              onTap: () => c.setFolder(folder),
+                            );
+                          }
+                          final customIdx = idx - filterFolders.length;
+                          if (customIdx < customFolders.length) {
+                            final cf = customFolders[customIdx];
+                            final active = c.activeCustomFolderId == cf.id;
+                            return _DesktopFilterPill(
+                              key: ValueKey<String>(
+                                'custom-folder-chip-${cf.id}',
+                              ),
+                              label: cf.name,
+                              leadingIcon: customFolderIconForKey(cf.iconKey),
+                              active: active,
+                              isPersian: isPersian,
+                              animate: animate,
+                              onTap: () => c.selectCustomFolder(cf.id),
+                              onSecondaryTap: () => openCustomFolderEditor(cf),
+                            );
+                          }
                           return _DesktopFilterPill(
-                            label: label,
-                            active: active,
+                            key: const ValueKey<String>(
+                              'chat-list-add-folder-chip',
+                            ),
+                            label: '+',
+                            tooltip:
+                                isPersian ? 'ساخت پوشه جدید' : 'New folder',
+                            active: false,
                             isPersian: isPersian,
                             animate: animate,
-                            onTap: () => c.setFolder(folder),
+                            onTap: () => openCustomFolderEditor(),
                           );
                         },
                       ),
@@ -610,7 +799,9 @@ class _ChatListPaneState extends State<ChatListPane> {
                               : 'Loading chats',
                         );
                       }
-                      if (totalRows == 0 && !showGlobalSearch) {
+                      if (totalRows == 0 &&
+                          !showGlobalSearch &&
+                          !showMessageSearch) {
                         final hasQuery = trimmedQuery.isNotEmpty;
                         return BriskEmptyState(
                           icon: hasQuery
@@ -677,7 +868,41 @@ class _ChatListPaneState extends State<ChatListPane> {
                                           color: colors.brandPrimary,
                                         ),
                                       )
-                                    : null,
+                                    : (entry.badgeText != null
+                                        ? Text(
+                                            entry.badgeText!,
+                                            style: BriskType.micro(
+                                              isPersian: isPersian,
+                                              color: colors.textMuted,
+                                              weight: FontWeight.w600,
+                                              tabular: true,
+                                            ),
+                                          )
+                                        : null),
+                              );
+                            case _ChatListGlobalMessageItem():
+                              final hit = entry.hit;
+                              final roomName =
+                                  c.roomDisplayNameFor(hit.roomId);
+                              final timeText =
+                                  BriskDateFormatter.formatChatListTime(
+                                hit.timestampMs,
+                                isPersian: isPersian,
+                              );
+                              return RepaintBoundary(
+                                child: _GlobalMessageHitTile(
+                                  key: ValueKey<String>(
+                                    'global-msg-hit-${hit.roomId}-${hit.eventId}',
+                                  ),
+                                  hit: hit,
+                                  roomName: roomName,
+                                  timeText: timeText,
+                                  isPersian: isPersian,
+                                  onTap: () {
+                                    unawaited(c.openSearchHit(hit));
+                                    widget.onRoomTapped?.call();
+                                  },
+                                ),
                               );
                             case _ChatListGlobalLoadingItem():
                               return const SizedBox(
@@ -783,6 +1008,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                               final r = entry.room;
                               final selected = !widget.savedMessagesSelected &&
                                   r.id == c.selectedRoomId;
+                              final notifRule = c.notificationRuleForRoom(r.id);
                               final muted = c.isMuted(r.id);
                               final peerUid =
                                   r.isDirect ? c.directPeerUserId(r) : null;
@@ -839,6 +1065,7 @@ class _ChatListPaneState extends State<ChatListPane> {
                                   room: r,
                                   selected: selected,
                                   muted: muted,
+                                  notificationRule: notifRule,
                                   pinned: c.isRoomPinned(r),
                                   compact: compact,
                                   rowHeight: rowHeight,
@@ -914,10 +1141,17 @@ class _ChatListHeaderItem extends _ChatListItem {
   const _ChatListHeaderItem({
     required this.title,
     this.isLoading = false,
+    this.badgeText,
   });
 
   final String title;
   final bool isLoading;
+  final String? badgeText;
+}
+
+class _ChatListGlobalMessageItem extends _ChatListItem {
+  const _ChatListGlobalMessageItem(this.hit);
+  final GlobalSearchHit hit;
 }
 
 class _ChatListSavedItem extends _ChatListItem {
@@ -940,10 +1174,14 @@ class _ChatListGlobalUserItem extends _ChatListItem {
 
 class _DesktopFilterPill extends StatefulWidget {
   const _DesktopFilterPill({
+    super.key,
     required this.label,
     required this.active,
     required this.isPersian,
     required this.onTap,
+    this.onSecondaryTap,
+    this.leadingIcon,
+    this.tooltip,
     this.animate = true,
   });
 
@@ -951,6 +1189,9 @@ class _DesktopFilterPill extends StatefulWidget {
   final bool active;
   final bool isPersian;
   final VoidCallback onTap;
+  final VoidCallback? onSecondaryTap;
+  final IconData? leadingIcon;
+  final String? tooltip;
   final bool animate;
 
   @override
@@ -974,10 +1215,10 @@ class _DesktopFilterPillState extends State<_DesktopFilterPill> {
             ? null
             : Border.all(color: c.borderSubtle, width: 1.0));
 
-    return Semantics(
+    final pill = Semantics(
       button: true,
       selected: widget.active,
-      label: widget.label,
+      label: widget.tooltip ?? widget.label,
       excludeSemantics: true,
       child: FocusableActionDetector(
         mouseCursor: SystemMouseCursors.click,
@@ -994,6 +1235,8 @@ class _DesktopFilterPillState extends State<_DesktopFilterPill> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
+          onSecondaryTap: widget.onSecondaryTap,
+          onLongPress: widget.onSecondaryTap,
           child: AnimatedContainer(
             duration: BriskMotion.isEnabled(
               context,
@@ -1002,7 +1245,7 @@ class _DesktopFilterPillState extends State<_DesktopFilterPill> {
                 ? const Duration(milliseconds: 150)
                 : Duration.zero,
             curve: BriskCurves.easeOut,
-            constraints: const BoxConstraints(minHeight: 36, minWidth: 44),
+            constraints: const BoxConstraints(minHeight: 36, minWidth: 36),
             padding: const EdgeInsets.symmetric(
               horizontal: BriskSpacing.sp12,
               vertical: BriskSpacing.sp4,
@@ -1013,20 +1256,33 @@ class _DesktopFilterPillState extends State<_DesktopFilterPill> {
               border: border,
             ),
             alignment: Alignment.center,
-            child: Text(
-              widget.label,
-              maxLines: 1,
-              softWrap: false,
-              style: BriskType.caption(
-                isPersian: widget.isPersian,
-                color: fg,
-                weight: widget.active ? FontWeight.w600 : FontWeight.w500,
-              ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.leadingIcon != null) ...[
+                  Icon(widget.leadingIcon, size: 13, color: fg),
+                  const SizedBox(width: 5),
+                ],
+                Text(
+                  widget.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: BriskType.caption(
+                    isPersian: widget.isPersian,
+                    color: fg,
+                    weight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
+    if (widget.tooltip != null) {
+      return Tooltip(message: widget.tooltip!, child: pill);
+    }
+    return pill;
   }
 }
 
@@ -1307,6 +1563,7 @@ class _ChatRowTile extends StatefulWidget {
     required this.room,
     required this.selected,
     required this.muted,
+    this.notificationRule,
     required this.pinned,
     required this.compact,
     required this.rowHeight,
@@ -1331,6 +1588,7 @@ class _ChatRowTile extends StatefulWidget {
   final RoomSummary room;
   final bool selected;
   final bool muted;
+  final ChatNotificationRule? notificationRule;
   final bool pinned;
   final bool compact;
   final double rowHeight;
@@ -1382,7 +1640,8 @@ class _ChatRowTileState extends State<_ChatRowTile> {
         (widget.draftText != null && widget.draftText!.isNotEmpty) ||
         r.lastMessage.trim().isNotEmpty ||
         widget.pinned ||
-        r.unreadCount > 0;
+        r.unreadCount > 0 ||
+        r.isMarkedUnread;
 
     return Semantics(
       button: true,
@@ -1405,9 +1664,12 @@ class _ChatRowTileState extends State<_ChatRowTile> {
           onTap: widget.onTap,
           onSecondaryTapDown: (d) => widget.onSecondaryTap(d.globalPosition),
           child: Container(
-            height: widget.rowHeight,
+            constraints: BoxConstraints(minHeight: widget.rowHeight),
             margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            padding: const EdgeInsets.symmetric(horizontal: BriskSpacing.sp12),
+            padding: const EdgeInsets.symmetric(
+              horizontal: BriskSpacing.sp12,
+              vertical: 6,
+            ),
             decoration: BoxDecoration(
               color: rowBg,
               borderRadius: BriskRadius.md,
@@ -1477,10 +1739,37 @@ class _ChatRowTileState extends State<_ChatRowTile> {
                                     ],
                                     if (widget.muted) ...[
                                       const SizedBox(width: BriskSpacing.sp4),
-                                      Icon(
-                                        LucideIcons.bellOff,
-                                        size: 13,
-                                        color: c.textMuted,
+                                      () {
+                                        final rem = widget.notificationRule
+                                            ?.remainingMuteDuration(
+                                                DateTime.now());
+                                        final icon = Icon(
+                                          LucideIcons.bellOff,
+                                          size: 13,
+                                          color: c.textMuted,
+                                        );
+                                        if (rem == null) return icon;
+                                        return Tooltip(
+                                          message: formatRemainingMuteTime(
+                                            rem,
+                                            isPersian: widget.isPersian,
+                                          ),
+                                          child: icon,
+                                        );
+                                      }(),
+                                    ] else if (widget.notificationRule
+                                            ?.effectiveLevel(DateTime.now()) ==
+                                        ChatNotifyLevel.mentionsOnly) ...[
+                                      const SizedBox(width: BriskSpacing.sp4),
+                                      Tooltip(
+                                        message: widget.isPersian
+                                            ? 'فقط اشاره‌ها (منشن)'
+                                            : 'Mentions only',
+                                        child: Icon(
+                                          LucideIcons.atSign,
+                                          size: 13,
+                                          color: c.textMuted,
+                                        ),
                                       ),
                                     ],
                                     if (r.isAdminRoom) ...[
@@ -1534,14 +1823,47 @@ class _ChatRowTileState extends State<_ChatRowTile> {
                                 previewIsPersian: previewIsPersian,
                               ),
                             ),
-                            if (widget.pinned || r.unreadCount > 0) ...[
+                            if (widget.pinned ||
+                                r.unreadCount > 0 ||
+                                r.isMarkedUnread) ...[
                               const SizedBox(width: BriskSpacing.sp8),
-                              BriskChatRowTrailingBadges(
-                                isPinned: widget.pinned,
-                                unreadCount: r.unreadCount,
-                                isMuted: widget.muted,
-                                isPersian: widget.isPersian,
-                                pinLabel: widget.isPersian ? 'پین‌شده' : 'Pinned',
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (widget.pinned || r.unreadCount > 0)
+                                    BriskChatRowTrailingBadges(
+                                      isPinned: widget.pinned,
+                                      unreadCount: r.unreadCount,
+                                      isMuted: widget.muted,
+                                      isPersian: widget.isPersian,
+                                      pinLabel: widget.isPersian
+                                          ? 'پین‌شده'
+                                          : 'Pinned',
+                                    ),
+                                  if (r.isMarkedUnread &&
+                                      r.unreadCount == 0) ...[
+                                    if (widget.pinned)
+                                      const SizedBox(width: 6),
+                                    Semantics(
+                                      label: widget.isPersian
+                                          ? 'خوانده‌نشده'
+                                          : 'Marked unread',
+                                      child: Container(
+                                        key: ValueKey<String>(
+                                          'marked-unread-dot-${r.id}',
+                                        ),
+                                        width: 10,
+                                        height: 10,
+                                        decoration: BoxDecoration(
+                                          color: widget.muted
+                                              ? c.textMuted
+                                              : c.brandPrimary,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ],
                           ],
@@ -1691,6 +2013,127 @@ class _SquareHeaderButtonState extends State<_SquareHeaderButton> {
                   child: Icon(widget.icon, size: 17, color: c.textPrimary),
                 ),
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GlobalMessageHitTile extends StatelessWidget {
+  const _GlobalMessageHitTile({
+    super.key,
+    required this.hit,
+    required this.roomName,
+    required this.timeText,
+    required this.isPersian,
+    required this.onTap,
+  });
+
+  final GlobalSearchHit hit;
+  final String roomName;
+  final String timeText;
+  final bool isPersian;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final sender = hit.senderName.trim().isNotEmpty
+        ? hit.senderName.trim()
+        : hit.senderId;
+    final rawSnippet =
+        (hit.snippet.trim().isNotEmpty ? hit.snippet : hit.body)
+            .replaceAll('\n', ' ')
+            .trim();
+    final snippet = BriskDigits.localize(rawSnippet, isPersian: isPersian);
+    final localizedTime = BriskDigits.localize(timeText, isPersian: isPersian);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: BriskSpacing.sp8,
+        vertical: 2,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BriskRadius.md,
+        child: InkWell(
+          borderRadius: BriskRadius.md,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: BriskSpacing.sp8,
+              vertical: BriskSpacing.sp8,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.brandSubtle,
+                        borderRadius: BriskRadius.sm,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 120),
+                        child: Text(
+                          roomName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: BriskType.micro(
+                            isPersian: BidiDetector.containsRtl(roomName),
+                            color: c.brandText,
+                            weight: FontWeight.w600,
+                            tabular: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        sender,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: BriskType.caption(
+                          isPersian: BidiDetector.containsRtl(sender),
+                          color: c.textPrimary,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      localizedTime,
+                      style: BriskType.micro(
+                        isPersian: isPersian,
+                        color: c.textMuted,
+                        tabular: true,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  snippet,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textDirection: BidiDetector.detect(
+                    snippet,
+                    fallback: isPersian ? TextDirection.rtl : TextDirection.ltr,
+                  ),
+                  style: BriskType.caption(
+                    isPersian: BidiDetector.containsRtl(snippet),
+                    color: c.textSecondary,
+                  ),
+                ),
+              ],
             ),
           ),
         ),

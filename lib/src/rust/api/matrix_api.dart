@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `build_client`, `build_http_client`, `is_not_found_error`, `is_unsupported_or_forbidden_error`, `normalize_user_id`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<SessionDto> loginPassword({
   required String homeserverUrl,
@@ -131,6 +131,51 @@ Future<BigInt> importRoomKeys({
 Future<void> downloadRoomKeys({required String roomId}) =>
     RustLib.instance.api.crateApiMatrixApiDownloadRoomKeys(roomId: roomId);
 
+Future<SasVerificationStateDto> startSasVerification({
+  required String userId,
+  String? deviceId,
+}) => RustLib.instance.api.crateApiMatrixApiStartSasVerification(
+  userId: userId,
+  deviceId: deviceId,
+);
+
+Future<SasVerificationStateDto?> getSasVerificationState({
+  required String userId,
+  required String flowId,
+}) => RustLib.instance.api.crateApiMatrixApiGetSasVerificationState(
+  userId: userId,
+  flowId: flowId,
+);
+
+Future<SasVerificationStateDto> acceptSasVerification({
+  required String userId,
+  required String flowId,
+}) => RustLib.instance.api.crateApiMatrixApiAcceptSasVerification(
+  userId: userId,
+  flowId: flowId,
+);
+
+Future<SasVerificationStateDto> confirmSasVerification({
+  required String userId,
+  required String flowId,
+}) => RustLib.instance.api.crateApiMatrixApiConfirmSasVerification(
+  userId: userId,
+  flowId: flowId,
+);
+
+Future<void> cancelSasVerification({
+  required String userId,
+  required String flowId,
+  required bool mismatch,
+}) => RustLib.instance.api.crateApiMatrixApiCancelSasVerification(
+  userId: userId,
+  flowId: flowId,
+  mismatch: mismatch,
+);
+
+Future<List<SasVerificationStateDto>> listPendingVerifications() =>
+    RustLib.instance.api.crateApiMatrixApiListPendingVerifications();
+
 Future<List<RoomSummaryDto>> loadRooms() =>
     RustLib.instance.api.crateApiMatrixApiLoadRooms();
 
@@ -167,6 +212,31 @@ Future<void> setRoomPinned({
   pinned: pinned,
   order: order,
 );
+
+Future<void> setRoomMarkedUnread({
+  required String roomId,
+  required bool unread,
+}) => RustLib.instance.api.crateApiMatrixApiSetRoomMarkedUnread(
+  roomId: roomId,
+  unread: unread,
+);
+
+Future<void> setRoomArchived({
+  required String roomId,
+  required bool archived,
+}) => RustLib.instance.api.crateApiMatrixApiSetRoomArchived(
+  roomId: roomId,
+  archived: archived,
+);
+
+Future<List<String>> getIgnoredUsers() =>
+    RustLib.instance.api.crateApiMatrixApiGetIgnoredUsers();
+
+Future<void> ignoreUser({required String userId}) =>
+    RustLib.instance.api.crateApiMatrixApiIgnoreUser(userId: userId);
+
+Future<void> unignoreUser({required String userId}) =>
+    RustLib.instance.api.crateApiMatrixApiUnignoreUser(userId: userId);
 
 Future<List<RoomMemberDto>> loadRoomMembers({required String roomId}) =>
     RustLib.instance.api.crateApiMatrixApiLoadRoomMembers(roomId: roomId);
@@ -214,6 +284,14 @@ Future<List<ChatMessageDto>> loadMessages({
 }) => RustLib.instance.api.crateApiMatrixApiLoadMessages(
   roomId: roomId,
   limit: limit,
+);
+
+Future<ChatMessageDto?> fetchRoomEvent({
+  required String roomId,
+  required String eventId,
+}) => RustLib.instance.api.crateApiMatrixApiFetchRoomEvent(
+  roomId: roomId,
+  eventId: eventId,
 );
 
 Future<String> sendTextMessage({
@@ -284,16 +362,136 @@ Future<void> markRead({required String roomId, required String eventId}) =>
       eventId: eventId,
     );
 
+Future<void> markReadUpTo({required String roomId, required String eventId}) =>
+    RustLib.instance.api.crateApiMatrixApiMarkReadUpTo(
+      roomId: roomId,
+      eventId: eventId,
+    );
+
 Future<String> sendFileAttachment({
   required String roomId,
   required String filePath,
   required String filename,
   required String mimeType,
+  String? caption,
+  int? width,
+  int? height,
+  String? blurhash,
+  BigInt? durationMs,
+  required bool isVoice,
+  Uint16List? waveform,
 }) => RustLib.instance.api.crateApiMatrixApiSendFileAttachment(
   roomId: roomId,
   filePath: filePath,
   filename: filename,
   mimeType: mimeType,
+  caption: caption,
+  width: width,
+  height: height,
+  blurhash: blurhash,
+  durationMs: durationMs,
+  isVoice: isVoice,
+  waveform: waveform,
+);
+
+Future<String> sendFormattedMessage({
+  required String roomId,
+  required String body,
+  required String formattedBody,
+  String? replyToEventId,
+}) => RustLib.instance.api.crateApiMatrixApiSendFormattedMessage(
+  roomId: roomId,
+  body: body,
+  formattedBody: formattedBody,
+  replyToEventId: replyToEventId,
+);
+
+Future<String> sendSilentTextMessage({
+  required String roomId,
+  required String body,
+  String? replyToEventId,
+}) => RustLib.instance.api.crateApiMatrixApiSendSilentTextMessage(
+  roomId: roomId,
+  body: body,
+  replyToEventId: replyToEventId,
+);
+
+Future<String> sendLocationMessage({
+  required String roomId,
+  required double latitude,
+  required double longitude,
+  required String label,
+}) => RustLib.instance.api.crateApiMatrixApiSendLocationMessage(
+  roomId: roomId,
+  latitude: latitude,
+  longitude: longitude,
+  label: label,
+);
+
+Future<String> sendContactCard({
+  required String roomId,
+  required String contactUserId,
+  required String displayName,
+}) => RustLib.instance.api.crateApiMatrixApiSendContactCard(
+  roomId: roomId,
+  contactUserId: contactUserId,
+  displayName: displayName,
+);
+
+Future<String> sendStickerAttachment({
+  required String roomId,
+  required String filePath,
+  required String body,
+  required String mimeType,
+  int? width,
+  int? height,
+}) => RustLib.instance.api.crateApiMatrixApiSendStickerAttachment(
+  roomId: roomId,
+  filePath: filePath,
+  body: body,
+  mimeType: mimeType,
+  width: width,
+  height: height,
+);
+
+Future<void> setRoomNotificationMode({
+  required String roomId,
+  required String mode,
+}) => RustLib.instance.api.crateApiMatrixApiSetRoomNotificationMode(
+  roomId: roomId,
+  mode: mode,
+);
+
+Future<String> sendPollStart({
+  required String roomId,
+  required String question,
+  required List<String> options,
+  required bool disclosed,
+}) => RustLib.instance.api.crateApiMatrixApiSendPollStart(
+  roomId: roomId,
+  question: question,
+  options: options,
+  disclosed: disclosed,
+);
+
+Future<String> sendPollResponse({
+  required String roomId,
+  required String pollStartEventId,
+  required List<String> optionIds,
+}) => RustLib.instance.api.crateApiMatrixApiSendPollResponse(
+  roomId: roomId,
+  pollStartEventId: pollStartEventId,
+  optionIds: optionIds,
+);
+
+Future<String> sendPollEnd({
+  required String roomId,
+  required String pollStartEventId,
+  required String fallbackText,
+}) => RustLib.instance.api.crateApiMatrixApiSendPollEnd(
+  roomId: roomId,
+  pollStartEventId: pollStartEventId,
+  fallbackText: fallbackText,
 );
 
 Future<Uint8List> downloadMediaBytes({
@@ -413,6 +611,101 @@ Future<CacheUsageDto> clearCache({
 Future<void> closeAccountClient({required String userId}) =>
     RustLib.instance.api.crateApiMatrixApiCloseAccountClient(userId: userId);
 
+Future<void> saveDraftsJson({required String draftsJson}) => RustLib
+    .instance
+    .api
+    .crateApiMatrixApiSaveDraftsJson(draftsJson: draftsJson);
+
+Future<String?> loadDraftsJson() =>
+    RustLib.instance.api.crateApiMatrixApiLoadDraftsJson();
+
+Future<void> indexMessagesForSearch({
+  required String roomId,
+  required List<SearchIndexEntryDto> messages,
+}) => RustLib.instance.api.crateApiMatrixApiIndexMessagesForSearch(
+  roomId: roomId,
+  messages: messages,
+);
+
+Future<List<GlobalSearchHitDto>> searchGlobalMessages({
+  required String query,
+  String? roomId,
+  required int limit,
+}) => RustLib.instance.api.crateApiMatrixApiSearchGlobalMessages(
+  query: query,
+  roomId: roomId,
+  limit: limit,
+);
+
+Future<void> clearGlobalSearchIndex() =>
+    RustLib.instance.api.crateApiMatrixApiClearGlobalSearchIndex();
+
+Future<void> setRoomName({required String roomId, required String name}) =>
+    RustLib.instance.api.crateApiMatrixApiSetRoomName(
+      roomId: roomId,
+      name: name,
+    );
+
+Future<void> setRoomTopic({required String roomId, required String topic}) =>
+    RustLib.instance.api.crateApiMatrixApiSetRoomTopic(
+      roomId: roomId,
+      topic: topic,
+    );
+
+Future<void> setRoomAvatar({
+  required String roomId,
+  required List<int> bytes,
+  required String mimeType,
+}) => RustLib.instance.api.crateApiMatrixApiSetRoomAvatar(
+  roomId: roomId,
+  bytes: bytes,
+  mimeType: mimeType,
+);
+
+Future<void> inviteUserToRoom({
+  required String roomId,
+  required String userId,
+}) => RustLib.instance.api.crateApiMatrixApiInviteUserToRoom(
+  roomId: roomId,
+  userId: userId,
+);
+
+Future<void> kickUserFromRoom({
+  required String roomId,
+  required String userId,
+  String? reason,
+}) => RustLib.instance.api.crateApiMatrixApiKickUserFromRoom(
+  roomId: roomId,
+  userId: userId,
+  reason: reason,
+);
+
+Future<void> banUserFromRoom({
+  required String roomId,
+  required String userId,
+  String? reason,
+}) => RustLib.instance.api.crateApiMatrixApiBanUserFromRoom(
+  roomId: roomId,
+  userId: userId,
+  reason: reason,
+);
+
+Future<void> setMemberPowerLevel({
+  required String roomId,
+  required String userId,
+  required PlatformInt64 powerLevel,
+}) => RustLib.instance.api.crateApiMatrixApiSetMemberPowerLevel(
+  roomId: roomId,
+  userId: userId,
+  powerLevel: powerLevel,
+);
+
+Future<String> getRoomInviteLink({required String roomId}) =>
+    RustLib.instance.api.crateApiMatrixApiGetRoomInviteLink(roomId: roomId);
+
+Future<RoomPermissionsDto> getRoomPermissions({required String roomId}) =>
+    RustLib.instance.api.crateApiMatrixApiGetRoomPermissions(roomId: roomId);
+
 class CacheUsageDto {
   final BigInt totalBytes;
   final BigInt messagesBytes;
@@ -490,6 +783,27 @@ class ChatMessageDto {
   final List<ReactionCountDto> reactions;
   final String? forwardedFromSender;
   final String? forwardedFromRoom;
+  final List<ReadReceiptDto> readReceipts;
+  final String? callId;
+  final String? callKind;
+  final bool? callVideo;
+  final PlatformInt64? callDurationMs;
+  final String? systemEventKind;
+  final String? systemTargetEventId;
+  final String? deliveryStatus;
+  final bool isLocalEcho;
+  final String? sendError;
+  final int? mediaWidth;
+  final int? mediaHeight;
+  final String? mediaBlurhash;
+  final BigInt? mediaDurationMs;
+  final bool? isVoiceMessage;
+  final Uint16List? voiceWaveform;
+  final String? formattedBody;
+  final String? pollJson;
+  final bool? isSilent;
+  final String? locationGeoUri;
+  final String? contactCardJson;
 
   const ChatMessageDto({
     required this.id,
@@ -509,6 +823,27 @@ class ChatMessageDto {
     required this.reactions,
     this.forwardedFromSender,
     this.forwardedFromRoom,
+    required this.readReceipts,
+    this.callId,
+    this.callKind,
+    this.callVideo,
+    this.callDurationMs,
+    this.systemEventKind,
+    this.systemTargetEventId,
+    this.deliveryStatus,
+    required this.isLocalEcho,
+    this.sendError,
+    this.mediaWidth,
+    this.mediaHeight,
+    this.mediaBlurhash,
+    this.mediaDurationMs,
+    this.isVoiceMessage,
+    this.voiceWaveform,
+    this.formattedBody,
+    this.pollJson,
+    this.isSilent,
+    this.locationGeoUri,
+    this.contactCardJson,
   });
 
   @override
@@ -529,7 +864,28 @@ class ChatMessageDto {
       mediaSourceJson.hashCode ^
       reactions.hashCode ^
       forwardedFromSender.hashCode ^
-      forwardedFromRoom.hashCode;
+      forwardedFromRoom.hashCode ^
+      readReceipts.hashCode ^
+      callId.hashCode ^
+      callKind.hashCode ^
+      callVideo.hashCode ^
+      callDurationMs.hashCode ^
+      systemEventKind.hashCode ^
+      systemTargetEventId.hashCode ^
+      deliveryStatus.hashCode ^
+      isLocalEcho.hashCode ^
+      sendError.hashCode ^
+      mediaWidth.hashCode ^
+      mediaHeight.hashCode ^
+      mediaBlurhash.hashCode ^
+      mediaDurationMs.hashCode ^
+      isVoiceMessage.hashCode ^
+      voiceWaveform.hashCode ^
+      formattedBody.hashCode ^
+      pollJson.hashCode ^
+      isSilent.hashCode ^
+      locationGeoUri.hashCode ^
+      contactCardJson.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -552,7 +908,28 @@ class ChatMessageDto {
           mediaSourceJson == other.mediaSourceJson &&
           reactions == other.reactions &&
           forwardedFromSender == other.forwardedFromSender &&
-          forwardedFromRoom == other.forwardedFromRoom;
+          forwardedFromRoom == other.forwardedFromRoom &&
+          readReceipts == other.readReceipts &&
+          callId == other.callId &&
+          callKind == other.callKind &&
+          callVideo == other.callVideo &&
+          callDurationMs == other.callDurationMs &&
+          systemEventKind == other.systemEventKind &&
+          systemTargetEventId == other.systemTargetEventId &&
+          deliveryStatus == other.deliveryStatus &&
+          isLocalEcho == other.isLocalEcho &&
+          sendError == other.sendError &&
+          mediaWidth == other.mediaWidth &&
+          mediaHeight == other.mediaHeight &&
+          mediaBlurhash == other.mediaBlurhash &&
+          mediaDurationMs == other.mediaDurationMs &&
+          isVoiceMessage == other.isVoiceMessage &&
+          voiceWaveform == other.voiceWaveform &&
+          formattedBody == other.formattedBody &&
+          pollJson == other.pollJson &&
+          isSilent == other.isSilent &&
+          locationGeoUri == other.locationGeoUri &&
+          contactCardJson == other.contactCardJson;
 }
 
 class EncryptionStatusDto {
@@ -592,6 +969,49 @@ class EncryptionStatusDto {
           backupState == other.backupState &&
           isCrossSigningReady == other.isCrossSigningReady &&
           backupExistsOnServer == other.backupExistsOnServer;
+}
+
+class GlobalSearchHitDto {
+  final String roomId;
+  final String eventId;
+  final String senderId;
+  final String senderName;
+  final String body;
+  final String snippet;
+  final PlatformInt64 timestampMs;
+
+  const GlobalSearchHitDto({
+    required this.roomId,
+    required this.eventId,
+    required this.senderId,
+    required this.senderName,
+    required this.body,
+    required this.snippet,
+    required this.timestampMs,
+  });
+
+  @override
+  int get hashCode =>
+      roomId.hashCode ^
+      eventId.hashCode ^
+      senderId.hashCode ^
+      senderName.hashCode ^
+      body.hashCode ^
+      snippet.hashCode ^
+      timestampMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GlobalSearchHitDto &&
+          runtimeType == other.runtimeType &&
+          roomId == other.roomId &&
+          eventId == other.eventId &&
+          senderId == other.senderId &&
+          senderName == other.senderName &&
+          body == other.body &&
+          snippet == other.snippet &&
+          timestampMs == other.timestampMs;
 }
 
 class MatrixRtcDiscoveryDto {
@@ -693,15 +1113,18 @@ class ReactionCountDto {
   final String key;
   final int count;
   final bool reactedByMe;
+  final List<String> senders;
 
   const ReactionCountDto({
     required this.key,
     required this.count,
     required this.reactedByMe,
+    required this.senders,
   });
 
   @override
-  int get hashCode => key.hashCode ^ count.hashCode ^ reactedByMe.hashCode;
+  int get hashCode =>
+      key.hashCode ^ count.hashCode ^ reactedByMe.hashCode ^ senders.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -710,7 +1133,39 @@ class ReactionCountDto {
           runtimeType == other.runtimeType &&
           key == other.key &&
           count == other.count &&
-          reactedByMe == other.reactedByMe;
+          reactedByMe == other.reactedByMe &&
+          senders == other.senders;
+}
+
+class ReadReceiptDto {
+  final String userId;
+  final String displayName;
+  final String? avatarUrl;
+  final PlatformInt64? timestampMs;
+
+  const ReadReceiptDto({
+    required this.userId,
+    required this.displayName,
+    this.avatarUrl,
+    this.timestampMs,
+  });
+
+  @override
+  int get hashCode =>
+      userId.hashCode ^
+      displayName.hashCode ^
+      avatarUrl.hashCode ^
+      timestampMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReadReceiptDto &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          displayName == other.displayName &&
+          avatarUrl == other.avatarUrl &&
+          timestampMs == other.timestampMs;
 }
 
 class RoomCacheUsageDto {
@@ -773,6 +1228,61 @@ class RoomMemberDto {
           avatarUrl == other.avatarUrl;
 }
 
+class RoomPermissionsDto {
+  final PlatformInt64 ownPowerLevel;
+  final bool canChangeName;
+  final bool canChangeTopic;
+  final bool canChangeAvatar;
+  final bool canInvite;
+  final bool canKick;
+  final bool canBan;
+  final bool canChangePowerLevels;
+  final bool canRedactOthers;
+  final bool canPin;
+
+  const RoomPermissionsDto({
+    required this.ownPowerLevel,
+    required this.canChangeName,
+    required this.canChangeTopic,
+    required this.canChangeAvatar,
+    required this.canInvite,
+    required this.canKick,
+    required this.canBan,
+    required this.canChangePowerLevels,
+    required this.canRedactOthers,
+    required this.canPin,
+  });
+
+  @override
+  int get hashCode =>
+      ownPowerLevel.hashCode ^
+      canChangeName.hashCode ^
+      canChangeTopic.hashCode ^
+      canChangeAvatar.hashCode ^
+      canInvite.hashCode ^
+      canKick.hashCode ^
+      canBan.hashCode ^
+      canChangePowerLevels.hashCode ^
+      canRedactOthers.hashCode ^
+      canPin.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RoomPermissionsDto &&
+          runtimeType == other.runtimeType &&
+          ownPowerLevel == other.ownPowerLevel &&
+          canChangeName == other.canChangeName &&
+          canChangeTopic == other.canChangeTopic &&
+          canChangeAvatar == other.canChangeAvatar &&
+          canInvite == other.canInvite &&
+          canKick == other.canKick &&
+          canBan == other.canBan &&
+          canChangePowerLevels == other.canChangePowerLevels &&
+          canRedactOthers == other.canRedactOthers &&
+          canPin == other.canPin;
+}
+
 class RoomSummaryDto {
   final String id;
   final String displayName;
@@ -794,6 +1304,11 @@ class RoomSummaryDto {
   final List<String> pinnedEventIds;
   final String? avatarUrl;
   final String? directPeerUserId;
+  final bool canPinMessages;
+  final bool canRedactOthers;
+  final String? ownLastReadEventId;
+  final bool isMarkedUnread;
+  final bool isArchived;
 
   const RoomSummaryDto({
     required this.id,
@@ -814,6 +1329,11 @@ class RoomSummaryDto {
     required this.pinnedEventIds,
     this.avatarUrl,
     this.directPeerUserId,
+    required this.canPinMessages,
+    required this.canRedactOthers,
+    this.ownLastReadEventId,
+    required this.isMarkedUnread,
+    required this.isArchived,
   });
 
   @override
@@ -835,7 +1355,12 @@ class RoomSummaryDto {
       topic.hashCode ^
       pinnedEventIds.hashCode ^
       avatarUrl.hashCode ^
-      directPeerUserId.hashCode;
+      directPeerUserId.hashCode ^
+      canPinMessages.hashCode ^
+      canRedactOthers.hashCode ^
+      ownLastReadEventId.hashCode ^
+      isMarkedUnread.hashCode ^
+      isArchived.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -859,7 +1384,75 @@ class RoomSummaryDto {
           topic == other.topic &&
           pinnedEventIds == other.pinnedEventIds &&
           avatarUrl == other.avatarUrl &&
-          directPeerUserId == other.directPeerUserId;
+          directPeerUserId == other.directPeerUserId &&
+          canPinMessages == other.canPinMessages &&
+          canRedactOthers == other.canRedactOthers &&
+          ownLastReadEventId == other.ownLastReadEventId &&
+          isMarkedUnread == other.isMarkedUnread &&
+          isArchived == other.isArchived;
+}
+
+class SasEmojiDto {
+  final String symbol;
+  final String description;
+
+  const SasEmojiDto({required this.symbol, required this.description});
+
+  @override
+  int get hashCode => symbol.hashCode ^ description.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SasEmojiDto &&
+          runtimeType == other.runtimeType &&
+          symbol == other.symbol &&
+          description == other.description;
+}
+
+class SasVerificationStateDto {
+  final String flowId;
+  final String otherUserId;
+  final String? otherDeviceId;
+
+  /// `"requested" | "ready" | "started" | "emojis" | "confirmed" | "done" | "cancelled"`
+  final String phase;
+  final List<SasEmojiDto> emojis;
+  final String? cancelReason;
+  final bool isIncoming;
+
+  const SasVerificationStateDto({
+    required this.flowId,
+    required this.otherUserId,
+    this.otherDeviceId,
+    required this.phase,
+    required this.emojis,
+    this.cancelReason,
+    required this.isIncoming,
+  });
+
+  @override
+  int get hashCode =>
+      flowId.hashCode ^
+      otherUserId.hashCode ^
+      otherDeviceId.hashCode ^
+      phase.hashCode ^
+      emojis.hashCode ^
+      cancelReason.hashCode ^
+      isIncoming.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SasVerificationStateDto &&
+          runtimeType == other.runtimeType &&
+          flowId == other.flowId &&
+          otherUserId == other.otherUserId &&
+          otherDeviceId == other.otherDeviceId &&
+          phase == other.phase &&
+          emojis == other.emojis &&
+          cancelReason == other.cancelReason &&
+          isIncoming == other.isIncoming;
 }
 
 class SavedMessageTagsDto {
@@ -878,6 +1471,45 @@ class SavedMessageTagsDto {
           runtimeType == other.runtimeType &&
           eventId == other.eventId &&
           tags == other.tags;
+}
+
+class SearchIndexEntryDto {
+  final String roomId;
+  final String eventId;
+  final String senderId;
+  final String senderName;
+  final String body;
+  final PlatformInt64 timestampMs;
+
+  const SearchIndexEntryDto({
+    required this.roomId,
+    required this.eventId,
+    required this.senderId,
+    required this.senderName,
+    required this.body,
+    required this.timestampMs,
+  });
+
+  @override
+  int get hashCode =>
+      roomId.hashCode ^
+      eventId.hashCode ^
+      senderId.hashCode ^
+      senderName.hashCode ^
+      body.hashCode ^
+      timestampMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchIndexEntryDto &&
+          runtimeType == other.runtimeType &&
+          roomId == other.roomId &&
+          eventId == other.eventId &&
+          senderId == other.senderId &&
+          senderName == other.senderName &&
+          body == other.body &&
+          timestampMs == other.timestampMs;
 }
 
 class SessionDto {

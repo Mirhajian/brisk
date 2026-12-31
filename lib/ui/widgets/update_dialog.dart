@@ -124,7 +124,7 @@ class BriskUpdateDialog extends StatelessWidget {
                               Text(
                                 update != null
                                     ? (isPersian
-                                        ? 'نسخه جدید Brisk آماده دریافت است'
+                                        ? 'نسخه جدید بی‌ریسک آماده دریافت است'
                                         : 'A new version of Brisk is available')
                                     : (isPersian
                                         ? 'شما از آخرین نسخه استفاده می‌کنید'

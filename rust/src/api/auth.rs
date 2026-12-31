@@ -247,9 +247,15 @@ pub(crate) fn wipe_stale_sqlite_store_files(store_dir: &Path) -> Result<()> {
             continue;
         };
         if name_str.starts_with("matrix-sdk-") && name_str.contains(".sqlite3") {
-            std::fs::remove_file(entry.path()).with_context(|| {
-                format!("failed to remove stale SQLite store file {}", entry.path().display())
-            })?;
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!("failed to remove stale SQLite store file {}", entry.path().display())
+                    });
+                }
+            }
         }
     }
     Ok(())
@@ -269,6 +275,7 @@ async fn finalize_fresh_login_session(
     let user_id_str = user_id.to_string();
 
     // Evict any existing in-memory slot for this exact user_id (leaves all other accounts intact).
+    crate::search_index::evict_memory_index(&user_id_str);
     if let Some(old_client) = engine::remove_account_client(&user_id_str)? {
         super::send_queue::abort_all_pending_and_disable(&old_client).await;
         drop(old_client);
@@ -636,6 +643,8 @@ pub(crate) async fn logout() -> Result<()> {
     if let Some(client) = engine::take_client()? {
         if let Some(uid) = client.user_id() {
             super::saved_messages::clear_cached_room_id(uid.as_str());
+            let _ = crate::search_index::clear_index_for_client(&client, uid.as_str(), None).await;
+            crate::search_index::evict_memory_index(uid.as_str());
         }
         super::send_queue::abort_all_pending_and_disable(&client).await;
         let _ = client.matrix_auth().logout().await;
@@ -704,6 +713,52 @@ pub(crate) async fn get_user_profile(user_id: String) -> Result<UserProfileDto> 
     }
 }
 
+pub(crate) async fn get_ignored_users() -> Result<Vec<String>> {
+    use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
+
+    let (client, _) = engine::current_client()?;
+    let maybe_raw = client
+        .account()
+        .account_data::<IgnoredUserListEventContent>()
+        .await
+        .context("failed to load ignored user list")?;
+    let mut users: Vec<String> = match maybe_raw {
+        Some(raw) => raw
+            .deserialize()
+            .context("failed to deserialize ignored user list")?
+            .ignored_users
+            .keys()
+            .map(|u| u.to_string())
+            .collect(),
+        None => Vec::new(),
+    };
+    users.sort();
+    users.dedup();
+    Ok(users)
+}
+
+pub(crate) async fn ignore_user(user_id: String) -> Result<()> {
+    let (client, server_name) = engine::current_client()?;
+    let target = normalize_user_id(&user_id, &server_name)?;
+    client
+        .account()
+        .ignore_user(&target)
+        .await
+        .context("failed to ignore user")?;
+    Ok(())
+}
+
+pub(crate) async fn unignore_user(user_id: String) -> Result<()> {
+    let (client, server_name) = engine::current_client()?;
+    let target = normalize_user_id(&user_id, &server_name)?;
+    client
+        .account()
+        .unignore_user(&target)
+        .await
+        .context("failed to unignore user")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,7 +785,7 @@ mod tests {
             ("https://example.org".to_string(), false)
         );
         assert_eq!(
-            normalize_homeserver_input("  HTTPS://Example.org/  ").unwrap(),
+            normalize_homeserver_input("  HTTPS://Example.ORG/  ").unwrap(),
             ("https://example.org".to_string(), false)
         );
         assert_eq!(
@@ -752,7 +807,7 @@ mod tests {
         assert!(normalize_homeserver_input("ftp://example.org").is_err());
         assert!(normalize_homeserver_input("ws://example.org").is_err());
         assert!(normalize_homeserver_input("javascript:alert(1)").is_err());
-        assert!(normalize_homeserver_input("example org").is_err());
+        assert!(normalize_homeserver_input("brisk ir").is_err());
         assert!(normalize_homeserver_input("user:pass@example.org").is_err());
         assert!(normalize_homeserver_input("singlelabel").is_err());
     }

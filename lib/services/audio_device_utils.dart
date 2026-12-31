@@ -119,6 +119,36 @@ class AudioDeviceUtils {
         lower == 'system_default';
   }
 
+  /// Resolves a user's preferred device against the currently enumerated
+  /// normalized device list:
+  /// 1. Exact [preferredId] match.
+  /// 2. Case-insensitive trimmed [preferredLabel] match (handles Windows WASAPI
+  ///    GUID churn across USB ports, driver restarts, or Bluetooth reconnects).
+  /// 3. `null` when the preferred device is currently absent/unplugged so
+  ///    callers can fall back temporarily without overwriting the saved choice.
+  static MediaDeviceInfo? resolvePreferredDevice(
+    List<MediaDeviceInfo> devices, {
+    String? preferredId,
+    String? preferredLabel,
+  }) {
+    final cleanId = preferredId?.trim() ?? '';
+    if (cleanId.isNotEmpty) {
+      for (final d in devices) {
+        if (d.deviceId == cleanId) return d;
+      }
+    }
+    final cleanLabel = preferredLabel?.trim().toLowerCase() ?? '';
+    if (cleanLabel.isNotEmpty) {
+      final matches = devices
+          .where((d) => d.label.trim().toLowerCase() == cleanLabel)
+          .toList(growable: false);
+      if (matches.length == 1) {
+        return matches.first;
+      }
+    }
+    return null;
+  }
+
   static bool _isVirtualLabel(String rawLabel) {
     final trimmed = rawLabel.trim();
     final lower = trimmed.toLowerCase();

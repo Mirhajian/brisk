@@ -873,6 +873,47 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                                         c.presenceStore.lastSeenPrivacy,
                                     reserveTrafficLightSpace: false,
                                     onMemberTap: _openUserProfileById,
+                                    roomPermissions:
+                                        c.roomPermissionsFor(room.id),
+                                    onLoadRoomPermissions: () =>
+                                        c.loadRoomPermissions(room.id),
+                                    currentUserId: c.session?.userId,
+                                    serverName: c.session?.serverName,
+                                    isSavedMessages:
+                                        c.isSavedMessagesRoom(room.id),
+                                    onUpdateRoomName: (name) =>
+                                        c.updateRoomName(room.id, name),
+                                    onUpdateRoomTopic: (topic) =>
+                                        c.updateRoomTopic(room.id, topic),
+                                    onUpdateRoomAvatar: (bytes, mimeType) =>
+                                        c.updateRoomAvatar(
+                                      room.id,
+                                      bytes,
+                                      mimeType,
+                                    ),
+                                    onGetInviteLink: () =>
+                                        c.getRoomInviteLink(room.id),
+                                    onInviteUser: (uid) =>
+                                        c.inviteUserToRoom(room.id, uid),
+                                    onSearchUsers: c.searchUsersForInvite,
+                                    onKickMember: (uid, {reason}) =>
+                                        c.kickUserFromRoom(
+                                      room.id,
+                                      uid,
+                                      reason: reason,
+                                    ),
+                                    onBanMember: (uid, {reason}) =>
+                                        c.banUserFromRoom(
+                                      room.id,
+                                      uid,
+                                      reason: reason,
+                                    ),
+                                    onSetMemberRole: (uid, powerLevel) =>
+                                        c.setMemberRole(
+                                      room.id,
+                                      uid,
+                                      powerLevel,
+                                    ),
                                   ),
                           ),
                         ),
@@ -928,7 +969,10 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
 
                     // Global incoming / active call overlay.
                     if (widget.callController != null)
-                      CallOverlayLayer(callController: widget.callController!),
+                      CallOverlayLayer(
+                        callController: widget.callController!,
+                        appController: c,
+                      ),
                   ],
                 );
               },

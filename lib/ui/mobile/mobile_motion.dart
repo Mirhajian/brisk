@@ -167,6 +167,17 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
   }
 
   @override
+  void didUpdateWidget(covariant MobileEdgeSwipeBack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled) {
+      _dragging = false;
+      _completing = false;
+      _controller.stop();
+      _controller.value = 0.0;
+    }
+  }
+
+  @override
   void dispose() {
     _controller.dispose();
     super.dispose();
@@ -201,20 +212,31 @@ class _MobileEdgeSwipeBackState extends State<MobileEdgeSwipeBack>
         directionalVelocity > _kFlingVelocityThreshold) {
       _completing = true;
       MobileHaptics.tap();
-      if (motionEnabled) {
-        await _controller.animateTo(
-          1.0,
-          duration: const Duration(milliseconds: 180),
-          curve: MobileCurves.edgeBack,
-        );
-      } else {
-        _controller.value = 1.0;
+      var completed = false;
+      try {
+        if (motionEnabled) {
+          await _controller
+              .animateTo(
+                1.0,
+                duration: const Duration(milliseconds: 180),
+                curve: MobileCurves.edgeBack,
+              )
+              .orCancel;
+        } else {
+          _controller.value = 1.0;
+        }
+        completed = true;
+      } on TickerCanceled {
+        if (mounted) {
+          _controller.value = 0.0;
+        }
+      } finally {
+        _completing = false;
       }
-      if (!mounted) return;
+      if (!completed || !mounted || !widget.enabled) return;
       widget.onBack();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _completing = false;
         _controller.value = 0.0;
       });
     } else if (motionEnabled) {
@@ -543,6 +565,7 @@ class MobileScaleTap extends StatefulWidget {
     this.onLongPress,
     this.pressedScale = 0.96,
     this.enableHaptics = true,
+    this.animationsEnabled = true,
     this.behavior = HitTestBehavior.opaque,
   });
 
@@ -551,6 +574,7 @@ class MobileScaleTap extends StatefulWidget {
   final VoidCallback? onLongPress;
   final double pressedScale;
   final bool enableHaptics;
+  final bool animationsEnabled;
   final HitTestBehavior behavior;
 
   @override
@@ -583,13 +607,28 @@ class _MobileScaleTapState extends State<MobileScaleTap>
     _scaleAnim = _ClampedScaleAnimation(_controller, 0.88, 1.04);
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _motionEnabled = BriskMotion.isEnabled(context);
+  void _syncMotion() {
+    _motionEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.animationsEnabled,
+    );
     if (!_motionEnabled) {
       _controller.stop();
       _controller.value = 1.0;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncMotion();
+  }
+
+  @override
+  void didUpdateWidget(covariant MobileScaleTap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animationsEnabled != widget.animationsEnabled) {
+      _syncMotion();
     }
   }
 

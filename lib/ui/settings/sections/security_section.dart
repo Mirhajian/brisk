@@ -12,6 +12,8 @@ import '../../../services/models.dart';
 import '../../../services/presence_store.dart';
 import '../../../state/app_controller.dart';
 import '../../design/design_system.dart';
+import '../../widgets/link_preview_card.dart';
+import '../../widgets/sas_verification_dialog.dart';
 import '../settings_dialogs.dart';
 import '../settings_primitives.dart';
 
@@ -113,6 +115,110 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
       }
     } finally {
       if (mounted) setState(() => _refreshingE2ee = false);
+    }
+  }
+
+  static SasVerificationSnapshot _toSasSnapshot(SasVerificationState state) {
+    final phase = switch (state.phase) {
+      'requested' => state.isIncoming
+          ? SasVerificationPhase.incoming
+          : SasVerificationPhase.waitingForPeer,
+      'ready' || 'started' => SasVerificationPhase.waitingForPeer,
+      'emojis' => SasVerificationPhase.comparingEmojis,
+      'confirmed' => SasVerificationPhase.confirming,
+      'done' => SasVerificationPhase.verified,
+      'cancelled' => SasVerificationPhase.cancelled,
+      _ => SasVerificationPhase.waitingForPeer,
+    };
+    return SasVerificationSnapshot(
+      flowId: state.flowId,
+      phase: phase,
+      emojis: [
+        for (final e in state.emojis)
+          SasEmojiItem(symbol: e.symbol, description: e.description),
+      ],
+      cancelReason: state.cancelReason,
+    );
+  }
+
+  Future<void> _onVerifyDeviceWithEmojis({
+    String? targetUserId,
+    String? targetDeviceId,
+    String? targetDisplayName,
+  }) async {
+    final c = widget.controller;
+    final s = c.strings;
+    final ownUserId = c.session?.userId ?? '';
+
+    SasVerificationState? incoming;
+    if (targetUserId == null && targetDeviceId == null) {
+      try {
+        final pending = await c.listPendingVerifications();
+        for (final req in pending) {
+          if (req.canAccept) {
+            incoming = req;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    final peerUserId = (incoming?.otherUserId ?? targetUserId ?? ownUserId).trim();
+    if (peerUserId.isEmpty) return;
+    final peerDeviceId = incoming?.otherDeviceId ?? targetDeviceId;
+    final isIncoming = incoming != null;
+
+    final verified = await showSasVerificationDialog(
+      context,
+      peerUserId: peerUserId,
+      peerDisplayName: targetDisplayName ??
+          (peerUserId == ownUserId
+              ? (c.myProfile?.displayName ?? ownUserId)
+              : peerUserId),
+      peerDeviceId: peerDeviceId,
+      isIncoming: isIncoming,
+      initialFlowId: incoming?.flowId,
+      isPersian: s.isRtl,
+      onStart: isIncoming
+          ? null
+          : () async => _toSasSnapshot(
+                await c.startSasVerification(
+                  userId: peerUserId,
+                  deviceId: peerDeviceId,
+                ),
+              ),
+      onAccept: isIncoming
+          ? (flowId) async => _toSasSnapshot(
+                await c.acceptSasVerification(
+                  userId: peerUserId,
+                  flowId: flowId,
+                ),
+              )
+          : null,
+      onPollState: (flowId) async {
+        final next = await c.getSasVerificationState(
+          userId: peerUserId,
+          flowId: flowId,
+        );
+        return next != null ? _toSasSnapshot(next) : null;
+      },
+      onConfirm: (flowId) async => _toSasSnapshot(
+        await c.confirmSasVerification(userId: peerUserId, flowId: flowId),
+      ),
+      onCancel: (flowId, {required mismatch}) => c.cancelSasVerification(
+        userId: peerUserId,
+        flowId: flowId,
+        mismatch: mismatch,
+      ),
+    );
+    if (verified == true && mounted) {
+      await c.refreshEncryptionStatus();
+      if (mounted) {
+        widget.onShowToast(
+          s.isRtl ? 'دستگاه با موفقیت تأیید شد' : 'Device verified successfully',
+        );
+      }
     }
   }
 
@@ -1478,6 +1584,21 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
               value: backupState,
               isPersian: s.isRtl,
             ),
+            const SettingsDivider(indent: 42),
+            SettingsActionRow(
+              key: const ValueKey<String>('settings_verify_sas_row'),
+              icon: LucideIcons.shieldCheck,
+              tone: SettingsIconTone.brand,
+              title: s.isRtl
+                  ? 'تأیید دستگاه با ایموجی (SAS)'
+                  : 'Verify device with emojis (SAS)',
+              subtitle: s.isRtl
+                  ? 'مقایسه ۷ ایموجی با دستگاه دیگر برای تأیید رمزنگاری سرتاسری'
+                  : 'Compare 7 emojis with another device to verify end-to-end encryption',
+              showChevron: true,
+              isPersian: s.isRtl,
+              onTap: c.session != null ? () => _onVerifyDeviceWithEmojis() : null,
+            ),
           ],
         ),
 
@@ -1823,7 +1944,7 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
                               ? 'محافظت‌شده با رمز محلی'
                               : 'Protected with local passcode')
                           : (s.isRtl
-                              ? 'برای قفل کردن Brisk یک پین یا رمز تنظیم کنید.'
+                              ? 'برای قفل کردن بی\u200cریسک یک پین یا رمز تنظیم کنید.'
                               : 'Set a PIN or passcode to lock Brisk.'),
                       value: lock.isEnabled,
                       isPersian: s.isRtl,
@@ -1987,6 +2108,153 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
             },
           ),
         ],
+
+        // 5b. Opt-In Link Previews (strictly OFF by default; E2EE gated by warning)
+        const SizedBox(height: 22),
+        ListenableBuilder(
+          listenable: Listenable.merge(<Listenable>[c, c.linkPreviewService]),
+          builder: (context, _) {
+            final previewsOn = c.linkPreviewsEnabled;
+            final encryptedAllowed = c.linkPreviewsInEncryptedRooms;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SettingsGroupHeading(
+                  title: s.isRtl ? 'پیش‌نمایش لینک‌ها' : 'Link previews',
+                  isPersian: s.isRtl,
+                ),
+                SettingsGroupCard(
+                  children: [
+                    SettingsSwitchRow(
+                      key: const ValueKey<String>(
+                        'settings_link_previews_toggle',
+                      ),
+                      icon: LucideIcons.globe,
+                      title: s.isRtl ? 'پیش‌نمایش لینک‌ها' : 'Link previews',
+                      subtitle: s.isRtl
+                          ? 'نمایش عنوان و توضیح وب‌سایت برای لینک‌ها در گفتگوها (پیش‌فرض خاموش)'
+                          : 'Fetch webpage title and description for links in chats (off by default)',
+                      value: previewsOn,
+                      isPersian: s.isRtl,
+                      onChanged: (next) async {
+                        await c.setLinkPreviewsEnabled(next);
+                      },
+                    ),
+                    const SettingsDivider(indent: 58),
+                    SettingsSwitchRow(
+                      key: const ValueKey<String>(
+                        'settings_link_previews_encrypted_toggle',
+                      ),
+                      icon: LucideIcons.shieldAlert,
+                      title: s.isRtl
+                          ? 'اجازه در گفتگوهای رمزنگاری‌شده'
+                          : 'Allow in encrypted chats',
+                      subtitle: s.isRtl
+                          ? 'هشدار حریم خصوصی: نشانی IP شما و آدرس لینک خارج از E2EE به وب‌سایت مقصد ارسال می‌شود.'
+                          : 'Privacy warning: exposes your IP address and URL outside E2EE to the linked website.',
+                      value: encryptedAllowed,
+                      enabled: previewsOn,
+                      isPersian: s.isRtl,
+                      onChanged: (next) async {
+                        if (!next) {
+                          await c.setLinkPreviewsInEncryptedRooms(false);
+                          return;
+                        }
+                        final accepted =
+                            await showEncryptedLinkPreviewWarningDialog(
+                          context,
+                          isPersian: s.isRtl,
+                        );
+                        if (!accepted || !mounted) return;
+                        await c.setLinkPreviewsInEncryptedRooms(true);
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+
+        // 5c. Blocked Users (Matrix m.ignored_user_list)
+        const SizedBox(height: 22),
+        ListenableBuilder(
+          listenable: c,
+          builder: (context, _) {
+            final blocked = c.ignoredUsers.toList()..sort();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SettingsGroupHeading(
+                  title: BriskDigits.localize(
+                    s.isRtl
+                        ? 'کاربران مسدودشده${blocked.isNotEmpty ? ' (${blocked.length})' : ''}'
+                        : 'Blocked users${blocked.isNotEmpty ? ' (${blocked.length})' : ''}',
+                    isPersian: s.isRtl,
+                  ),
+                  isPersian: s.isRtl,
+                ),
+                SettingsGroupCard(
+                  children: [
+                    if (blocked.isEmpty)
+                      SettingsActionRow(
+                        key: const ValueKey<String>(
+                          'settings_blocked_users_empty',
+                        ),
+                        icon: LucideIcons.userCheck,
+                        title: s.isRtl
+                            ? 'هیچ کاربری مسدود نشده است'
+                            : 'No blocked users',
+                        subtitle: s.isRtl
+                            ? 'پیام‌های کاربران مسدودشده از گفتگوها پنهان می‌شوند.'
+                            : 'Messages from blocked users are hidden from your timelines.',
+                        isPersian: s.isRtl,
+                      )
+                    else
+                      for (var i = 0; i < blocked.length; i++) ...[
+                        () {
+                          final uid = blocked[i];
+                          return SettingsActionRow(
+                            key: ValueKey<String>('settings_blocked_user_$uid'),
+                            icon: LucideIcons.userX,
+                            tone: SettingsIconTone.danger,
+                            title: uid,
+                            isPersian: s.isRtl,
+                            trailing: BriskButton(
+                              key: ValueKey<String>(
+                                'settings_unblock_user_$uid',
+                              ),
+                              label: s.isRtl ? 'رفع مسدودی' : 'Unblock',
+                              variant: BriskButtonVariant.secondary,
+                              compact: true,
+                              isPersian: s.isRtl,
+                              onPressed: () async {
+                                final ok = await c.unblockUser(uid);
+                                if (!mounted) return;
+                                widget.onShowToast(
+                                  ok
+                                      ? (s.isRtl
+                                          ? 'مسدودی کاربر برداشته شد'
+                                          : 'User unblocked')
+                                      : (c.sendError ??
+                                          (s.isRtl
+                                              ? 'خطا در رفع مسدودی'
+                                              : 'Failed to unblock user')),
+                                  isError: !ok,
+                                );
+                              },
+                            ),
+                          );
+                        }(),
+                        if (i < blocked.length - 1)
+                          const SettingsDivider(indent: 58),
+                      ],
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
 
         // 6. Safe Sign Out
         const SizedBox(height: 22),

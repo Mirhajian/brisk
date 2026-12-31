@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../services/call_controller.dart';
 import '../services/call_history_store.dart';
+import '../services/call_models.dart';
 import '../services/models.dart';
 import '../state/app_controller.dart';
 import 'call_overlay.dart';
@@ -57,17 +58,84 @@ class _ShellScreenState extends State<ShellScreen> {
   SettingsCategory _settingsCategory = SettingsCategory.appearance;
   String? _lastProfileRoomId;
   ValueChanged<String>? _emojiInserter;
+  bool _desiredTimelineVisible = false;
+  bool _timelineVisibilitySyncScheduled = false;
+  bool _callStageCovering = false;
+
+  bool get _isMobilePlatform =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  static bool _isFullCallStageCovering(CallController? call) {
+    if (call == null) return false;
+    return call.phase != CallPhase.idle &&
+        call.phase != CallPhase.incomingRinging &&
+        call.phase != CallPhase.error &&
+        call.stageExpanded;
+  }
+
+  void _onCallControllerChanged() {
+    final nextCovering = _isFullCallStageCovering(widget.callController);
+    if (nextCovering == _callStageCovering) return;
+    _callStageCovering = nextCovering;
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _scheduleTimelineVisibilitySync(bool visible) {
+    _desiredTimelineVisible = visible;
+    if (widget.controller.isTimelineVisible == visible &&
+        !_timelineVisibilitySyncScheduled) {
+      return;
+    }
+    if (_timelineVisibilitySyncScheduled) return;
+    _timelineVisibilitySyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _timelineVisibilitySyncScheduled = false;
+      if (!mounted || _isMobilePlatform) return;
+      widget.controller.setTimelineVisible(_desiredTimelineVisible);
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     widget.controller.onNativeFilesDropped = _handleFilesDropped;
+    _callStageCovering = _isFullCallStageCovering(widget.callController);
+    widget.callController?.addListener(_onCallControllerChanged);
+    if (!_isMobilePlatform) {
+      widget.controller.setTimelineVisible(false);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ShellScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      if (oldWidget.controller.onNativeFilesDropped == _handleFilesDropped) {
+        oldWidget.controller.onNativeFilesDropped = null;
+      }
+      if (!_isMobilePlatform) {
+        oldWidget.controller.setTimelineVisible(false);
+        widget.controller.setTimelineVisible(false);
+      }
+      widget.controller.onNativeFilesDropped = _handleFilesDropped;
+    }
+    if (oldWidget.callController != widget.callController) {
+      oldWidget.callController?.removeListener(_onCallControllerChanged);
+      _callStageCovering = _isFullCallStageCovering(widget.callController);
+      widget.callController?.addListener(_onCallControllerChanged);
+    }
   }
 
   @override
   void dispose() {
+    widget.callController?.removeListener(_onCallControllerChanged);
     if (widget.controller.onNativeFilesDropped == _handleFilesDropped) {
       widget.controller.onNativeFilesDropped = null;
+    }
+    if (!_isMobilePlatform) {
+      widget.controller.setTimelineVisible(false);
     }
     super.dispose();
   }
@@ -181,6 +249,12 @@ class _ShellScreenState extends State<ShellScreen> {
               final dmId = await c.matrixService.createDm(userId);
               c.setSidebarSection(AppSidebarSection.chats);
               await c.selectRoom(dmId);
+              if (mounted) {
+                setState(() {
+                  _showPeerProfile = false;
+                  _compactShowTimeline = true;
+                });
+              }
             },
       onVoiceCall: (!isOwn && widget.callController != null)
           ? () async {
@@ -189,6 +263,7 @@ class _ShellScreenState extends State<ShellScreen> {
               await widget.callController!.startCall(
                 targetRoomId: dmId,
                 targetPeerName: displayName,
+                targetPeerUserId: userId,
                 video: false,
               );
             }
@@ -200,6 +275,7 @@ class _ShellScreenState extends State<ShellScreen> {
               await widget.callController!.startCall(
                 targetRoomId: dmId,
                 targetPeerName: displayName,
+                targetPeerUserId: userId,
                 video: true,
               );
             }
@@ -212,6 +288,7 @@ class _ShellScreenState extends State<ShellScreen> {
 
   void _openProfile() {
     if (widget.controller.selectedRoom == null) return;
+    widget.controller.setTimelineVisible(false);
     setState(() {
       _showPeerProfile = true;
       _lastProfileRoomId = widget.controller.selectedRoomId;
@@ -235,6 +312,7 @@ class _ShellScreenState extends State<ShellScreen> {
   void _openSettings({
     SettingsCategory category = SettingsCategory.appearance,
   }) {
+    widget.controller.setTimelineVisible(false);
     setState(() {
       _settingsCategory = category;
       _drawerExprOpen = false;
@@ -251,6 +329,10 @@ class _ShellScreenState extends State<ShellScreen> {
     });
     widget.controller.setSidebarSection(AppSidebarSection.chats);
     await widget.controller.openSavedMessages();
+    final roomId = widget.controller.selectedRoomId;
+    if (roomId != null) {
+      widget.controller.setTimelineScrolledUp(roomId, false);
+    }
   }
 
   void _selectFolder(ChatFolder folder) {
@@ -279,12 +361,14 @@ class _ShellScreenState extends State<ShellScreen> {
   Widget _sectionTransition(Widget child, Animation<double> anim, bool animate) {
     if (!animate) return child;
     return FadeTransition(
-      opacity: CurvedAnimation(parent: anim, curve: BriskCurves.easeOut),
+      opacity: anim.drive(CurveTween(curve: BriskCurves.easeOut)),
       child: SlideTransition(
-        position: Tween<Offset>(
-          begin: const Offset(0.03, 0),
-          end: Offset.zero,
-        ).animate(CurvedAnimation(parent: anim, curve: BriskCurves.snappy)),
+        position: anim.drive(
+          Tween<Offset>(
+            begin: const Offset(0.03, 0),
+            end: Offset.zero,
+          ).chain(CurveTween(curve: BriskCurves.snappy)),
+        ),
         child: child,
       ),
     );
@@ -298,12 +382,14 @@ class _ShellScreenState extends State<ShellScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+    if (_isMobilePlatform) {
       return MobileShell(
         controller: widget.controller,
         callController: widget.callController,
       );
     }
+
+    final isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
 
     return ListenableBuilder(
       listenable: widget.controller,
@@ -480,6 +566,15 @@ class _ShellScreenState extends State<ShellScreen> {
                             !room.isInvite &&
                             c.adminConsoleMode &&
                             !_showPeerProfile;
+                        final isTimelineDisplayed = isCurrentRoute &&
+                            !_callStageCovering &&
+                            room != null &&
+                            c.sidebarSection == AppSidebarSection.chats &&
+                            !_showPeerProfile &&
+                            !isAdminConsoleVisible &&
+                            (tier != _LayoutTier.compact ||
+                                _compactShowTimeline);
+                        _scheduleTimelineVisibilitySync(isTimelineDisplayed);
                         final expressionWidget = ExpressionPanel(
                           animationsEnabled: animate,
                           reserveTrafficLightSpace: false,
@@ -487,6 +582,16 @@ class _ShellScreenState extends State<ShellScreen> {
                           onSelectEmoji: (emoji) {
                             _closeProfile();
                             _emojiInserter?.call(emoji);
+                          },
+                          onStickerSelected: (sticker) {
+                            _closeProfile();
+                            unawaited(
+                              c.sendFile(
+                                filePath: sticker.filePath,
+                                filename: sticker.name,
+                                mimeType: sticker.mimeType,
+                              ),
+                            );
                           },
                           onClose: inlineExpressionAllowed
                               ? () =>
@@ -498,6 +603,8 @@ class _ShellScreenState extends State<ShellScreen> {
                           widget.callController?.startCall(
                             targetRoomId: r.id,
                             targetPeerName: r.displayName,
+                            targetPeerUserId:
+                                r.isDirect ? c.directPeerUserId(r) : null,
                             video: false,
                             isGroupCall: !r.isDirect,
                           );
@@ -507,6 +614,8 @@ class _ShellScreenState extends State<ShellScreen> {
                           widget.callController?.startCall(
                             targetRoomId: r.id,
                             targetPeerName: r.displayName,
+                            targetPeerUserId:
+                                r.isDirect ? c.directPeerUserId(r) : null,
                             video: true,
                             isGroupCall: !r.isDirect,
                           );
@@ -615,6 +724,12 @@ class _ShellScreenState extends State<ShellScreen> {
                                                                   targetPeerName:
                                                                       room
                                                                           .displayName,
+                                                                  targetPeerUserId: room
+                                                                          .isDirect
+                                                                      ? c.directPeerUserId(
+                                                                          room,
+                                                                        )
+                                                                      : null,
                                                                   video: false,
                                                                 )
                                                             : null,
@@ -631,6 +746,12 @@ class _ShellScreenState extends State<ShellScreen> {
                                                                   targetPeerName:
                                                                       room
                                                                           .displayName,
+                                                                  targetPeerUserId: room
+                                                                          .isDirect
+                                                                      ? c.directPeerUserId(
+                                                                          room,
+                                                                        )
+                                                                      : null,
                                                                   video: true,
                                                                 )
                                                             : null,
@@ -659,6 +780,80 @@ class _ShellScreenState extends State<ShellScreen> {
                                                     reserveTrafficLightSpace: false,
                                                     onMemberTap:
                                                         _openUserProfileById,
+                                                    roomPermissions:
+                                                        c.roomPermissionsFor(
+                                                      room.id,
+                                                    ),
+                                                    onLoadRoomPermissions: () =>
+                                                        c.loadRoomPermissions(
+                                                      room.id,
+                                                    ),
+                                                    currentUserId:
+                                                        c.session?.userId,
+                                                    serverName:
+                                                        c.session?.serverName,
+                                                    isSavedMessages:
+                                                        c.isSavedMessagesRoom(
+                                                      room.id,
+                                                    ),
+                                                    onUpdateRoomName: (name) =>
+                                                        c.updateRoomName(
+                                                      room.id,
+                                                      name,
+                                                    ),
+                                                    onUpdateRoomTopic:
+                                                        (topic) =>
+                                                            c.updateRoomTopic(
+                                                      room.id,
+                                                      topic,
+                                                    ),
+                                                    onUpdateRoomAvatar: (
+                                                      bytes,
+                                                      mimeType,
+                                                    ) =>
+                                                        c.updateRoomAvatar(
+                                                      room.id,
+                                                      bytes,
+                                                      mimeType,
+                                                    ),
+                                                    onGetInviteLink: () =>
+                                                        c.getRoomInviteLink(
+                                                      room.id,
+                                                    ),
+                                                    onInviteUser: (uid) =>
+                                                        c.inviteUserToRoom(
+                                                      room.id,
+                                                      uid,
+                                                    ),
+                                                    onSearchUsers:
+                                                        c.searchUsersForInvite,
+                                                    onKickMember: (
+                                                      uid, {
+                                                      reason,
+                                                    }) =>
+                                                        c.kickUserFromRoom(
+                                                      room.id,
+                                                      uid,
+                                                      reason: reason,
+                                                    ),
+                                                    onBanMember: (
+                                                      uid, {
+                                                      reason,
+                                                    }) =>
+                                                        c.banUserFromRoom(
+                                                      room.id,
+                                                      uid,
+                                                      reason: reason,
+                                                    ),
+                                                    onSetMemberRole: (
+                                                      uid,
+                                                      powerLevel,
+                                                    ) =>
+                                                        c.setMemberRole(
+                                                      room.id,
+                                                      uid,
+                                                      powerLevel,
+                                                    ),
                                                   ),
                                                 ),
                                               ))
@@ -674,10 +869,13 @@ class _ShellScreenState extends State<ShellScreen> {
                                                 showBackButton:
                                                     tier == _LayoutTier.compact,
                                                 reserveTrafficLightSpace: false,
-                                                onBack: () => setState(
-                                                  () => _compactShowTimeline =
-                                                      false,
-                                                ),
+                                                onBack: () {
+                                                  c.setTimelineVisible(false);
+                                                  setState(
+                                                    () => _compactShowTimeline =
+                                                        false,
+                                                  );
+                                                },
                                                 onToggleInfo: _openProfile,
                                                 onOpenUserProfile:
                                                     _openUserProfileById,
@@ -737,7 +935,10 @@ class _ShellScreenState extends State<ShellScreen> {
                         return Column(
                           children: [
                             if (showMacTitlebar)
-                              _MacTitlebarStrip(title: s.appName),
+                              _MacTitlebarStrip(
+                                title: s.appName,
+                                isPersian: s.isRtl,
+                              ),
                             BriskUpdateBanner(
                               service: c.updateService,
                               isPersian: isRtl,
@@ -822,6 +1023,14 @@ class _ShellScreenState extends State<ShellScreen> {
                                                               ? startVideoCall
                                                               : null,
                                                           onRoomTapped: () {
+                                                            final roomId =
+                                                                c.selectedRoomId;
+                                                            if (roomId != null) {
+                                                              c.setTimelineScrolledUp(
+                                                                roomId,
+                                                                false,
+                                                              );
+                                                            }
                                                             setState(() {
                                                               _showPeerProfile =
                                                                   false;
@@ -960,7 +1169,21 @@ class _ShellScreenState extends State<ShellScreen> {
                                                                     : null,
                                                                 onRoomTapped:
                                                                     () {
-                                                                  _closeProfile();
+                                                                  final roomId =
+                                                                      c.selectedRoomId;
+                                                                  if (roomId !=
+                                                                      null) {
+                                                                    c.setTimelineScrolledUp(
+                                                                      roomId,
+                                                                      false,
+                                                                    );
+                                                                  }
+                                                                  setState(() {
+                                                                    _showPeerProfile =
+                                                                        false;
+                                                                    _compactShowTimeline =
+                                                                        true;
+                                                                  });
                                                                 },
                                                                 onOpenSavedMessages:
                                                                     _openSavedMessages,
@@ -1076,6 +1299,7 @@ class _ShellScreenState extends State<ShellScreen> {
                             if (widget.callController != null)
                               CallOverlayLayer(
                                 callController: widget.callController!,
+                                appController: c,
                               ),
                           ],
                               ),
@@ -1100,9 +1324,13 @@ class _ShellScreenState extends State<ShellScreen> {
 /// Always physical LTR so the leading `78px` window-control safe zone strictly
 /// clears macOS traffic lights across both English and Persian layouts.
 class _MacTitlebarStrip extends StatelessWidget {
-  const _MacTitlebarStrip({required this.title});
+  const _MacTitlebarStrip({
+    required this.title,
+    this.isPersian = false,
+  });
 
   final String title;
+  final bool isPersian;
 
   static const MethodChannel _windowChannel =
       MethodChannel('io.github.mirhajian.brisk/mini_panel');
@@ -1139,6 +1367,7 @@ class _MacTitlebarStrip extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: BriskType.caption(
+                      isPersian: isPersian,
                       color: colors.textMuted,
                       weight: FontWeight.w600,
                     ),
@@ -1245,18 +1474,33 @@ class _CallsListPane extends StatelessWidget {
                               final entry = recentCalls[i];
                               final isGroup =
                                   roomIsGroup[entry.roomId] ?? false;
+                              final room = controller.roomById(entry.roomId);
+                              final rawPeerId = entry.peerUserId.trim();
+                              final resolvedPeerId =
+                                  (rawPeerId.startsWith('@') &&
+                                          rawPeerId.contains(':'))
+                                      ? rawPeerId
+                                      : (room != null && room.isDirect
+                                          ? (controller
+                                                  .directPeerUserId(room)
+                                                  ?.trim() ??
+                                              room.directPeerUserId?.trim())
+                                          : null);
                               return RepaintBoundary(
                                 child: _DesktopRecentCallRow(
                                   key: ValueKey(
                                     'desktop-recent-call-${entry.id}',
                                   ),
                                   entry: entry,
+                                  room: room,
+                                  resolvedPeerUserId: resolvedPeerId,
                                   isRtl: isRtl,
                                   onRedial: callController == null
                                       ? null
                                       : () => callController!.startCall(
                                             targetRoomId: entry.roomId,
                                             targetPeerName: entry.peerName,
+                                            targetPeerUserId: resolvedPeerId,
                                             video: entry.isVideo,
                                             isGroupCall: isGroup,
                                           ),
@@ -1265,6 +1509,7 @@ class _CallsListPane extends StatelessWidget {
                                       : () => callController!.startCall(
                                             targetRoomId: entry.roomId,
                                             targetPeerName: entry.peerName,
+                                            targetPeerUserId: resolvedPeerId,
                                             video: false,
                                             isGroupCall: isGroup,
                                           ),
@@ -1273,6 +1518,7 @@ class _CallsListPane extends StatelessWidget {
                                       : () => callController!.startCall(
                                             targetRoomId: entry.roomId,
                                             targetPeerName: entry.peerName,
+                                            targetPeerUserId: resolvedPeerId,
                                             video: true,
                                             isGroupCall: isGroup,
                                           ),
@@ -1302,6 +1548,14 @@ class _CallsListPane extends StatelessWidget {
                             itemCount: dmRooms.length,
                             itemBuilder: (_, i) {
                               final r = dmRooms[i];
+                              final peerId = r.isDirect
+                                  ? (controller.directPeerUserId(r)?.trim() ??
+                                      r.directPeerUserId?.trim())
+                                  : null;
+                              final showPeerId = peerId != null &&
+                                  peerId.isNotEmpty &&
+                                  peerId.toLowerCase() !=
+                                      r.displayName.trim().toLowerCase();
                               return RepaintBoundary(
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -1343,21 +1597,35 @@ class _CallsListPane extends StatelessWidget {
                                                 color: c.textPrimary,
                                               ),
                                             ),
-                                            Text(
-                                              r.isDirect
-                                                  ? (isRtl
-                                                      ? 'تماس مستقیم'
-                                                      : 'Direct call')
-                                                  : (isRtl
-                                                      ? 'تماس گروهی'
-                                                      : 'Group room'),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: BriskType.caption(
-                                                isPersian: isRtl,
-                                                color: c.textMuted,
+                                            if (showPeerId)
+                                              Text(
+                                                peerId,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textDirection:
+                                                    TextDirection.ltr,
+                                                style: BriskType.micro(
+                                                  isPersian: false,
+                                                  color: c.textMuted,
+                                                  tabular: true,
+                                                ),
+                                              )
+                                            else
+                                              Text(
+                                                r.isDirect
+                                                    ? (isRtl
+                                                        ? 'تماس مستقیم'
+                                                        : 'Direct call')
+                                                    : (isRtl
+                                                        ? 'تماس گروهی'
+                                                        : 'Group room'),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: BriskType.caption(
+                                                  isPersian: isRtl,
+                                                  color: c.textMuted,
+                                                ),
                                               ),
-                                            ),
                                           ],
                                         ),
                                       ),
@@ -1375,6 +1643,7 @@ class _CallsListPane extends StatelessWidget {
                                             : () => callController!.startCall(
                                                   targetRoomId: r.id,
                                                   targetPeerName: r.displayName,
+                                                  targetPeerUserId: peerId,
                                                   video: false,
                                                   isGroupCall: !r.isDirect,
                                                 ),
@@ -1394,6 +1663,7 @@ class _CallsListPane extends StatelessWidget {
                                             : () => callController!.startCall(
                                                   targetRoomId: r.id,
                                                   targetPeerName: r.displayName,
+                                                  targetPeerUserId: peerId,
                                                   video: true,
                                                   isGroupCall: !r.isDirect,
                                                 ),
@@ -1423,16 +1693,25 @@ class _DesktopRecentCallRow extends StatelessWidget {
     super.key,
     required this.entry,
     required this.isRtl,
+    this.room,
+    this.resolvedPeerUserId,
     this.onRedial,
     this.onRedialVoice,
     this.onRedialVideo,
   });
 
   final CallHistoryEntry entry;
+  final RoomSummary? room;
+  final String? resolvedPeerUserId;
   final bool isRtl;
   final VoidCallback? onRedial;
   final VoidCallback? onRedialVoice;
   final VoidCallback? onRedialVideo;
+
+  static bool _looksLikeMxid(String v) {
+    final t = v.trim();
+    return t.startsWith('@') && t.contains(':');
+  }
 
   static String _formatDuration(int totalSeconds, {required bool isRtl}) {
     final m = totalSeconds ~/ 60;
@@ -1493,9 +1772,20 @@ class _DesktopRecentCallRow extends StatelessWidget {
         (entry.outcome == CallOutcome.answered && entry.durationSeconds > 0)
             ? ' · ${_formatDuration(entry.durationSeconds, isRtl: isRtl)}'
             : '';
-    final peerLabel = entry.peerName.trim().isNotEmpty
-        ? entry.peerName.trim()
-        : entry.peerUserId;
+    final rawEntryName = entry.peerName.trim();
+    final rawRoomName = room?.displayName.trim() ?? '';
+    final peerLabel = (rawRoomName.isNotEmpty &&
+            (rawEntryName.isEmpty ||
+                (_looksLikeMxid(rawEntryName) && !_looksLikeMxid(rawRoomName))))
+        ? rawRoomName
+        : (rawEntryName.isNotEmpty
+            ? rawEntryName
+            : (resolvedPeerUserId ?? entry.peerUserId));
+    final secondaryMxid = (resolvedPeerUserId != null &&
+            resolvedPeerUserId!.isNotEmpty &&
+            resolvedPeerUserId!.toLowerCase() != peerLabel.toLowerCase())
+        ? resolvedPeerUserId
+        : null;
 
     return InkWell(
       onTap: onRedial,
@@ -1530,8 +1820,11 @@ class _DesktopRecentCallRow extends StatelessWidget {
                           peerLabel,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
+                          textDirection: _looksLikeMxid(peerLabel)
+                              ? TextDirection.ltr
+                              : null,
                           style: BriskType.sectionTitle(
-                            isPersian: isRtl,
+                            isPersian: isRtl && !_looksLikeMxid(peerLabel),
                             color: isMissed ? arrowColor : c.textPrimary,
                           ),
                         ),
@@ -1540,12 +1833,27 @@ class _DesktopRecentCallRow extends StatelessWidget {
                       Text(
                         _formatTimestamp(entry.timestampMs, isRtl: isRtl),
                         style: BriskType.micro(
+                          isPersian: isRtl,
                           color: c.textMuted,
                           tabular: true,
                         ),
                       ),
                     ],
                   ),
+                  if (secondaryMxid != null) ...[
+                    const SizedBox(height: 1),
+                    Text(
+                      secondaryMxid,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection: TextDirection.ltr,
+                      style: BriskType.micro(
+                        isPersian: false,
+                        color: c.textMuted,
+                        tabular: true,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 2),
                   Row(
                     children: [

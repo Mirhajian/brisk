@@ -483,7 +483,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('first-login-lang-fa')));
       await tester.pumpAndSettle();
       expect(ctrl.language, AppLanguage.fa);
-      expect(find.text('بریسک را به سلیقه خود تنظیم کنید'), findsOneWidget);
+      expect(find.text('بی\u200cریسک را به سلیقه خود تنظیم کنید'), findsOneWidget);
 
       // Switch to Botanical Sage theme live
       await tester.tap(find.byKey(const ValueKey('first-login-theme-daySage')));

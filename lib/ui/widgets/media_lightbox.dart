@@ -72,8 +72,10 @@ Future<void> showMediaGalleryLightbox({
       return FadeTransition(
         opacity: anim,
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.96, end: 1.0).animate(
-            CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+          scale: anim.drive(
+            Tween<double>(begin: 0.96, end: 1.0).chain(
+              CurveTween(curve: Curves.easeOutCubic),
+            ),
           ),
           child: child,
         ),

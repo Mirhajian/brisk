@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../design/design_system.dart';
@@ -487,23 +488,12 @@ class _BriskPulseHaloState extends State<BriskPulseHalo>
     duration: widget.duration,
   );
 
-  bool get _shouldAnimate => widget.active && widget.animate;
+  bool _shouldAnimate(BuildContext context) =>
+      widget.active &&
+      BriskMotion.isEnabled(context, settingEnabled: widget.animate);
 
-  @override
-  void initState() {
-    super.initState();
-    if (_shouldAnimate) {
-      _controller.repeat();
-    }
-  }
-
-  @override
-  void didUpdateWidget(BriskPulseHalo oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.duration != widget.duration) {
-      _controller.duration = widget.duration;
-    }
-    if (_shouldAnimate) {
+  void _syncAnimation() {
+    if (_shouldAnimate(context)) {
       if (!_controller.isAnimating) {
         _controller.repeat();
       }
@@ -516,6 +506,21 @@ class _BriskPulseHaloState extends State<BriskPulseHalo>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(BriskPulseHalo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.duration != widget.duration) {
+      _controller.duration = widget.duration;
+    }
+    _syncAnimation();
+  }
+
+  @override
   void dispose() {
     _controller.dispose();
     super.dispose();
@@ -524,6 +529,10 @@ class _BriskPulseHaloState extends State<BriskPulseHalo>
   @override
   Widget build(BuildContext context) {
     if (!widget.active) return widget.child;
+    final effectiveAnimate = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.animate,
+    );
 
     return Stack(
       alignment: Alignment.center,
@@ -536,7 +545,7 @@ class _BriskPulseHaloState extends State<BriskPulseHalo>
                 painter: _PulseHaloPainter(
                   animation: _controller,
                   color: widget.color,
-                  animate: widget.animate,
+                  animate: effectiveAnimate,
                   radiusSpread: widget.radiusSpread,
                   rings: widget.rings.clamp(1, 3),
                   shape: widget.shape,
@@ -686,20 +695,34 @@ class _BriskSpringAppearState extends State<BriskSpringAppear>
     duration: widget.duration,
   );
   Timer? _delayTimer;
+  bool _started = false;
 
   @override
-  void initState() {
-    super.initState();
-    if (!widget.enabled) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final effectiveEnabled = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.enabled,
+    );
+    if (!effectiveEnabled) {
+      _delayTimer?.cancel();
+      _delayTimer = null;
       _controller.value = 1.0;
-    } else if (widget.delay <= Duration.zero) {
-      _controller.forward();
-    } else {
-      _delayTimer = Timer(widget.delay, () {
-        if (mounted && widget.enabled) {
-          _controller.forward();
-        }
-      });
+      _started = true;
+      return;
+    }
+    if (!_started) {
+      _started = true;
+      if (widget.delay <= Duration.zero) {
+        _controller.forward();
+      } else {
+        _delayTimer = Timer(widget.delay, () {
+          if (mounted &&
+              BriskMotion.isEnabled(context, settingEnabled: widget.enabled)) {
+            _controller.forward();
+          }
+        });
+      }
     }
   }
 
@@ -709,7 +732,7 @@ class _BriskSpringAppearState extends State<BriskSpringAppear>
     if (oldWidget.duration != widget.duration) {
       _controller.duration = widget.duration;
     }
-    if (!widget.enabled) {
+    if (!BriskMotion.isEnabled(context, settingEnabled: widget.enabled)) {
       _delayTimer?.cancel();
       _delayTimer = null;
       _controller.value = 1.0;
@@ -725,7 +748,9 @@ class _BriskSpringAppearState extends State<BriskSpringAppear>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled) return widget.child;
+    if (!BriskMotion.isEnabled(context, settingEnabled: widget.enabled)) {
+      return widget.child;
+    }
 
     return ListenableBuilder(
       listenable: _controller,
@@ -844,9 +869,6 @@ class _BriskJumpHighlightState extends State<BriskJumpHighlight>
         (widget.highlighted && widget.pulseKey != oldWidget.pulseKey);
     if (shouldTrigger) {
       _controller.forward(from: 0.0);
-    } else if (!widget.highlighted && _controller.isAnimating) {
-      _controller.stop();
-      _controller.value = 0.0;
     }
   }
 
@@ -926,6 +948,114 @@ class _BriskJumpHighlightState extends State<BriskJumpHighlight>
         ),
         widget.child,
       ],
+    );
+  }
+}
+
+/// Animated three-dot typing indicator that falls back to static
+/// [BriskTypingDots] under OS Reduce Motion or when [animationsEnabled] is false.
+class BriskAnimatedTypingDots extends StatefulWidget {
+  const BriskAnimatedTypingDots({
+    super.key,
+    required this.color,
+    this.animationsEnabled = true,
+  });
+
+  final Color color;
+  final bool animationsEnabled;
+
+  @override
+  State<BriskAnimatedTypingDots> createState() =>
+      _BriskAnimatedTypingDotsState();
+}
+
+class _BriskAnimatedTypingDotsState extends State<BriskAnimatedTypingDots>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+
+  void _sync(bool animate) {
+    if (animate) {
+      _controller ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1100),
+      )..repeat();
+      if (!_controller!.isAnimating) {
+        _controller!.repeat();
+      }
+    } else {
+      _controller?.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync(
+      BriskMotion.isEnabled(
+        context,
+        settingEnabled: widget.animationsEnabled,
+      ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant BriskAnimatedTypingDots oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync(
+      BriskMotion.isEnabled(
+        context,
+        settingEnabled: widget.animationsEnabled,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final animate = BriskMotion.isEnabled(
+      context,
+      settingEnabled: widget.animationsEnabled,
+    );
+    final ctrl = _controller;
+    if (!animate || ctrl == null) {
+      return BriskTypingDots(
+        color: widget.color,
+        dotSize: 4.0,
+        spacing: 2.5,
+      );
+    }
+    return AnimatedBuilder(
+      animation: ctrl,
+      builder: (_, _) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: List<Widget>.generate(3, (i) {
+            final phase = ((ctrl.value - i * 0.18) % 1.0 + 1.0) % 1.0;
+            final wave = math.sin(phase * math.pi * 2);
+            final dy = -2.2 * math.max(0.0, wave);
+            final alpha = 0.45 + 0.55 * math.max(0.0, wave);
+            return Padding(
+              padding: EdgeInsets.only(right: i == 2 ? 0 : 3.0),
+              child: Transform.translate(
+                offset: Offset(0, dy),
+                child: Container(
+                  width: 4.5,
+                  height: 4.5,
+                  decoration: BoxDecoration(
+                    color: widget.color.withValues(alpha: alpha),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      },
     );
   }
 }

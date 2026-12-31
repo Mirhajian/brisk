@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
-use matrix_sdk::Client;
 use matrix_sdk::media::MediaRetentionPolicy;
 use matrix_sdk::ruma::{OwnedMxcUri, OwnedRoomId};
+use matrix_sdk::store::{StateStoreDataKey, StateStoreDataValue};
+use matrix_sdk::{Client, ComposerDraft, ComposerDraftType};
 use serde::{Deserialize, Serialize};
 
 use crate::engine;
@@ -14,6 +15,7 @@ use crate::api::matrix_api::{CacheUsageDto, RoomCacheUsageDto};
 
 const POLICY_FILENAME: &str = "brisk_cache_policy.json";
 const INDEX_FILENAME: &str = "brisk_cache_index.json";
+const DRAFTS_STORE_ROOM_ID: &str = "!brisk_drafts:brisk.local";
 
 pub const DEFAULT_MAX_CACHE_SIZE_MB: u64 = 512;
 pub const DEFAULT_MAX_FILE_SIZE_MB: u64 = 50;
@@ -352,13 +354,32 @@ pub(crate) async fn clear_cache(
     clear_messages: bool,
     room_id: Option<String>,
 ) -> Result<CacheUsageDto> {
-    let (client, _) = engine::current_client()?;
+    let (client, _, user_id, _epoch) = engine::current_client_with_account()?;
     let store_path = engine::current_store_path()?;
-    let saved_cfg = load_policy(&store_path);
+    clear_cache_for_account(
+        &client,
+        &user_id,
+        &store_path,
+        clear_media,
+        clear_messages,
+        room_id,
+    )
+    .await
+}
+
+pub(crate) async fn clear_cache_for_account(
+    client: &Client,
+    user_id: &str,
+    store_path: &str,
+    clear_media: bool,
+    clear_messages: bool,
+    room_id: Option<String>,
+) -> Result<CacheUsageDto> {
+    let saved_cfg = load_policy(store_path);
 
     if let Some(target_room) = room_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if clear_media {
-            let mut idx = load_index(&store_path);
+            let mut idx = load_index(store_path);
             let mut uris_to_remove: Vec<String> = Vec::new();
             idx.entries.retain(|_, e| {
                 if e.room_id == target_room {
@@ -374,7 +395,7 @@ pub(crate) async fn clear_cache(
                 let mxc: OwnedMxcUri = uri_str.into();
                 let _ = client.media().remove_media_content_for_uri(&mxc).await;
             }
-            save_index(&store_path, &idx);
+            save_index(store_path, &idx);
             if let Ok(store) = client.media_store().lock().await {
                 let _ = store.optimize().await;
             }
@@ -385,8 +406,15 @@ pub(crate) async fn clear_cache(
                     let _ = ec.forget_room(&rid).await;
                 }
             }
+            engine::remove_account_timeline(user_id, target_room);
+            let _ = crate::search_index::clear_index_for_client(
+                client,
+                user_id,
+                Some(target_room),
+            )
+            .await;
         }
-        return Ok(compute_cache_usage_from_disk(&store_path));
+        return Ok(compute_cache_usage_from_disk(store_path));
     }
 
     if clear_media {
@@ -411,31 +439,86 @@ pub(crate) async fn clear_cache(
         if let Ok(store) = client.media_store().lock().await {
             let _ = store.optimize().await;
         }
-        save_index(&store_path, &CacheIndex::default());
+        save_index(store_path, &CacheIndex::default());
     }
 
     if clear_messages {
-        // Only clears EventCache rooms; NEVER touches crypto_store, state_store,
-        // SendQueue, or drafts.
+        // Only clears EventCache rooms and the encrypted search index; NEVER
+        // touches crypto_store, state_store session state, SendQueue, or drafts.
         if let Some(ec) = client.event_cache() {
             ec.clear_all_rooms()
                 .await
                 .context("failed to clear cached room timelines")?;
         }
+        engine::clear_account_timelines(user_id);
+        let _ = crate::search_index::clear_index_for_client(client, user_id, None).await;
     }
 
-    Ok(compute_cache_usage_from_disk(&store_path))
+    Ok(compute_cache_usage_from_disk(store_path))
 }
 
 pub(crate) async fn close_account_client(user_id: String) -> Result<()> {
     if user_id.trim().is_empty() {
         return Err(anyhow!("user_id cannot be empty"));
     }
+    crate::search_index::evict_memory_index(&user_id);
     if let Some(client) = engine::remove_account_client(&user_id)? {
         crate::api::saved_messages::clear_cached_room_id(&user_id);
         crate::api::send_queue::abort_all_pending_and_disable(&client).await;
     }
     Ok(())
+}
+
+/// Persists the active account's serialized per-room drafts inside
+/// `matrix-sdk-sqlite`'s encrypted `StateStore` (`StoreCipher` keyed from the
+/// account's `storePassphrase`). Never writes plaintext drafts to disk.
+pub(crate) async fn save_drafts_json_for_client(
+    client: &Client,
+    drafts_json: String,
+) -> Result<()> {
+    let sentinel: OwnedRoomId = DRAFTS_STORE_ROOM_ID
+        .parse()
+        .context("invalid sentinel drafts room id")?;
+    let trimmed = drafts_json.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        client
+            .state_store()
+            .remove_kv_data(StateStoreDataKey::ComposerDraft(&sentinel, None))
+            .await
+            .context("failed to remove encrypted drafts from state store")?;
+        return Ok(());
+    }
+    let draft = ComposerDraft {
+        plain_text: drafts_json,
+        html_text: None,
+        draft_type: ComposerDraftType::NewMessage,
+        attachments: Vec::new(),
+    };
+    client
+        .state_store()
+        .set_kv_data(
+            StateStoreDataKey::ComposerDraft(&sentinel, None),
+            StateStoreDataValue::ComposerDraft(draft),
+        )
+        .await
+        .context("failed to save encrypted drafts to state store")?;
+    Ok(())
+}
+
+/// Loads the active account's encrypted drafts JSON from `matrix-sdk-sqlite`'s
+/// `StateStore`.
+pub(crate) async fn load_drafts_json_for_client(client: &Client) -> Result<Option<String>> {
+    let sentinel: OwnedRoomId = DRAFTS_STORE_ROOM_ID
+        .parse()
+        .context("invalid sentinel drafts room id")?;
+    let data = client
+        .state_store()
+        .get_kv_data(StateStoreDataKey::ComposerDraft(&sentinel, None))
+        .await
+        .context("failed to load encrypted drafts from state store")?;
+    Ok(data
+        .and_then(|v| v.into_composer_draft())
+        .map(|d| d.plain_text))
 }
 
 #[cfg(test)]
@@ -500,6 +583,235 @@ mod tests {
         let sdk = cfg.to_sdk_policy();
         assert_eq!(sdk.max_cache_size, None);
         assert_eq!(sdk.last_access_expiry, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_a2_11_clear_cache_messages_evicts_cached_timelines() {
+        use std::sync::Arc;
+        use matrix_sdk::authentication::matrix::MatrixSession;
+        use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
+        use matrix_sdk::{RoomInfo, RoomState, SessionMeta, SessionTokens, StateChanges};
+        use matrix_sdk_ui::timeline::TimelineBuilder;
+
+        let dir = std::env::temp_dir().join(format!(
+            "brisk_cache_tl_test_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sp = dir.to_string_lossy().to_string();
+
+        let user_id: OwnedUserId = "@bug_a2_11_cache:example.org".parse().unwrap();
+        let device_id: OwnedDeviceId = "BUG_A2_11_DEV".into();
+        let room_a_id: OwnedRoomId = "!room_a:example.org".parse().unwrap();
+        let room_b_id: OwnedRoomId = "!room_b:example.org".parse().unwrap();
+
+        let make_session = || MatrixSession {
+            meta: SessionMeta {
+                user_id: user_id.clone(),
+                device_id: device_id.clone(),
+            },
+            tokens: SessionTokens {
+                access_token: "tok_bug_a2_11".to_string(),
+                refresh_token: None,
+            },
+        };
+
+        // 1. Seed two joined rooms into the SQLite state store offline.
+        {
+            let seed_client = Client::builder()
+                .homeserver_url("https://example.org")
+                .sqlite_store(&dir, None)
+                .build()
+                .await
+                .expect("build seed client");
+            seed_client
+                .restore_session(make_session())
+                .await
+                .expect("restore seed session");
+            let mut changes = StateChanges::default();
+            changes.add_room(RoomInfo::new(&room_a_id, RoomState::Joined));
+            changes.add_room(RoomInfo::new(&room_b_id, RoomState::Joined));
+            seed_client
+                .state_store()
+                .save_changes(&changes)
+                .await
+                .expect("save seeded rooms");
+        }
+
+        // 2. Re-open client so both rooms are loaded in memory, build real Timelines,
+        //    and register them in AccountSlot.timelines.
+        let client = Client::builder()
+            .homeserver_url("https://example.org")
+            .sqlite_store(&dir, None)
+            .build()
+            .await
+            .expect("build test client");
+        client
+            .restore_session(make_session())
+            .await
+            .expect("restore test session");
+
+        let room_a = client.get_room(&room_a_id).expect("room_a loaded");
+        let room_b = client.get_room(&room_b_id).expect("room_b loaded");
+        let tl_a = Arc::new(
+            TimelineBuilder::new(&room_a)
+                .build()
+                .await
+                .expect("build timeline a"),
+        );
+        let tl_b = Arc::new(
+            TimelineBuilder::new(&room_b)
+                .build()
+                .await
+                .expect("build timeline b"),
+        );
+
+        let uid_str = engine::insert_test_account_slot(
+            client.clone(),
+            "example.org".to_string(),
+            sp.clone(),
+        )
+        .expect("insert test account slot");
+        assert!(engine::insert_test_timeline(&uid_str, room_a_id.as_str(), tl_a));
+        assert!(engine::insert_test_timeline(&uid_str, room_b_id.as_str(), tl_b));
+        assert_eq!(engine::cached_timeline_count_for_user(&uid_str), 2);
+
+        // Clearing only media must preserve cached timelines.
+        let _ = clear_cache_for_account(&client, &uid_str, &sp, true, false, None)
+            .await
+            .expect("clear media only");
+        assert_eq!(engine::cached_timeline_count_for_user(&uid_str), 2);
+
+        // Room-scoped message clear must evict only that room's cached Timeline.
+        let _ = clear_cache_for_account(
+            &client,
+            &uid_str,
+            &sp,
+            false,
+            true,
+            Some(room_a_id.to_string()),
+        )
+        .await
+        .expect("clear room_a messages");
+        let room_a_still_cached =
+            engine::has_cached_timeline_for_user(&uid_str, room_a_id.as_str());
+        let room_b_still_cached =
+            engine::has_cached_timeline_for_user(&uid_str, room_b_id.as_str());
+
+        // Global message clear must evict all remaining cached Timelines.
+        let _ = clear_cache_for_account(&client, &uid_str, &sp, false, true, None)
+            .await
+            .expect("clear all messages");
+        let remaining_after_global = engine::cached_timeline_count_for_user(&uid_str);
+
+        // Clean up ENGINE slot and temp dir before assertions so hygiene holds on failure.
+        let _ = engine::remove_account_client(&uid_str);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            !room_a_still_cached,
+            "room-scoped clear_cache(clear_messages: true) must evict target room Timeline"
+        );
+        assert!(
+            room_b_still_cached,
+            "room-scoped clear_cache(clear_messages: true) must not evict unrelated room Timeline"
+        );
+        assert_eq!(
+            remaining_after_global, 0,
+            "global clear_cache(clear_messages: true) must evict all cached Timelines"
+        );
+    }
+
+    #[tokio::test]
+    async fn bug_a2_12_drafts_encrypted_on_disk_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "brisk_bug_a2_12_drafts_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let passphrase = "brisk-test-store-passphrase-a2-12";
+        let secret_draft_text = "TOP_SECRET_ENCRYPTED_DRAFT_BODY_9911";
+        let secret_reply_body = "SUPER_SECRET_REPLY_SNIPPET_4422";
+        let payload = serde_json::json!({
+            "!encRoom:example.org": {
+                "text": secret_draft_text,
+                "replyToEventId": "$ev_secret_1",
+                "replyToSender": "Alice",
+                "replyToBody": secret_reply_body,
+            }
+        })
+        .to_string();
+
+        // 1. Open encrypted SQLite store with passphrase and save drafts.
+        {
+            let client = Client::builder()
+                .homeserver_url("https://example.org")
+                .sqlite_store(&dir, Some(passphrase))
+                .build()
+                .await
+                .expect("build encrypted client");
+            save_drafts_json_for_client(&client, payload.clone())
+                .await
+                .expect("save encrypted drafts");
+        }
+
+        // 2. Inspect EVERY file on disk in the store dir: plaintext must NEVER appear!
+        let mut inspected_files = 0usize;
+        let mut stack = vec![dir.clone()];
+        while let Some(cur) = stack.pop() {
+            if let Ok(entries) = std::fs::read_dir(&cur) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if let Ok(bytes) = std::fs::read(&path) {
+                        inspected_files += 1;
+                        assert!(
+                            !bytes
+                                .windows(secret_draft_text.len())
+                                .any(|w| w == secret_draft_text.as_bytes()),
+                            "plaintext draft leaked on disk in {}",
+                            path.display()
+                        );
+                        assert!(
+                            !bytes
+                                .windows(secret_reply_body.len())
+                                .any(|w| w == secret_reply_body.as_bytes()),
+                            "plaintext reply snippet leaked on disk in {}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(inspected_files > 0, "expected SQLite store files on disk");
+
+        // 3. Reopen encrypted store from disk (simulating cold restart) and verify roundtrip.
+        {
+            let reopened = Client::builder()
+                .homeserver_url("https://example.org")
+                .sqlite_store(&dir, Some(passphrase))
+                .build()
+                .await
+                .expect("reopen encrypted client");
+            let loaded = load_drafts_json_for_client(&reopened)
+                .await
+                .expect("load encrypted drafts");
+            assert_eq!(loaded.as_deref(), Some(payload.as_str()));
+
+            // Clearing with empty JSON removes the stored draft record.
+            save_drafts_json_for_client(&reopened, "{}".to_string())
+                .await
+                .expect("clear encrypted drafts");
+            let after_clear = load_drafts_json_for_client(&reopened)
+                .await
+                .expect("load after clear");
+            assert_eq!(after_clear, None);
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

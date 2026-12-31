@@ -13,7 +13,8 @@ use crate::api::matrix_api::RoomSummaryDto;
 pub struct SyncJoinedRoomUpdate {
     pub room_id: String,
     pub has_content_change: bool,
-    pub has_other_timeline_event: bool,
+    pub has_other_message_event: bool,
+    pub is_limited: bool,
     pub notification_count: u64,
     pub highlight_count: u64,
 }
@@ -25,6 +26,7 @@ pub struct RoomListCache {
     pub seeded: bool,
     pub highlight_counts: HashMap<String, u64>,
     pub locally_read_rooms: HashSet<String>,
+    pub preserved_unread_counts: HashMap<String, u64>,
 }
 
 impl RoomListCache {
@@ -50,9 +52,11 @@ impl RoomListCache {
             return;
         }
         self.locally_read_rooms.insert(room_id.to_string());
+        self.preserved_unread_counts.remove(room_id);
         if let Some(summary) = self.summaries.get_mut(room_id) {
             if !summary.is_invite {
                 summary.unread_count = 0;
+                summary.is_marked_unread = false;
             }
         }
         self.highlight_counts.remove(room_id);
@@ -61,6 +65,16 @@ impl RoomListCache {
 
     pub fn is_room_locally_read(&self, room_id: &str) -> bool {
         self.locally_read_rooms.contains(room_id)
+    }
+
+    pub fn effective_unread_count(&self, room_id: &str, raw_unread_count: u64) -> u64 {
+        if self.locally_read_rooms.contains(room_id) {
+            0
+        } else if let Some(&preserved) = self.preserved_unread_counts.get(room_id) {
+            raw_unread_count.min(preserved)
+        } else {
+            raw_unread_count
+        }
     }
 
     pub fn clear_room_locally_read(&mut self, room_id: &str) -> bool {
@@ -72,12 +86,23 @@ impl RoomListCache {
         let removed_dirty = self.dirty_rooms.remove(room_id);
         let removed_hl = self.highlight_counts.remove(room_id).is_some();
         let removed_local_read = self.locally_read_rooms.remove(room_id);
-        removed_summary || removed_dirty || removed_hl || removed_local_read
+        let removed_preserved = self.preserved_unread_counts.remove(room_id).is_some();
+        removed_summary || removed_dirty || removed_hl || removed_local_read || removed_preserved
     }
 
-    /// Processes joined room updates from `/v3/sync`, clearing any local-read
-    /// latch when either another user sent a new timeline event or the server's
-    /// `notification_count` has caught up to `0`.
+    /// Processes joined room updates from `/v3/sync`.
+    ///
+    /// - Real user messages from another sender (`has_other_message_event`),
+    ///   or a `limited: true` sync gap with `notification_count > 0` (where
+    ///   missed messages were truncated out of the timeline slice), clear any
+    ///   local-read latch or preserved unread cap so unread badges and
+    ///   notifications surface normally.
+    /// - When a non-limited sync batch has NO real other-user message (e.g.,
+    ///   `m.call.*`, `m.reaction`, `m.room.redaction`, `m.replace`, state
+    ///   events, or own echoes), any local-read latch stays intact and a server
+    ///   `.m.rule.encrypted` bump is NOT allowed to raise cached `unread_count`
+    ///   (latched in `locally_read_rooms` if previous cached unread was `0`, or
+    ///   clamped to the previous unread count until a real message arrives).
     pub fn apply_sync_room_updates(
         &mut self,
         joined_updates: &[SyncJoinedRoomUpdate],
@@ -86,17 +111,42 @@ impl RoomListCache {
     ) -> bool {
         let mut joined_dirty = Vec::new();
         for upd in joined_updates {
-            if upd.has_other_timeline_event || upd.notification_count == 0 {
+            let limited_unread_gap = upd.is_limited && upd.notification_count > 0;
+            if upd.has_other_message_event || limited_unread_gap || upd.notification_count == 0 {
                 self.clear_room_locally_read(&upd.room_id);
+                self.preserved_unread_counts.remove(&upd.room_id);
+            } else if !self.is_room_locally_read(&upd.room_id) {
+                if let Some(existing) = self.summaries.get(&upd.room_id) {
+                    if !existing.is_invite {
+                        if upd.notification_count > existing.unread_count {
+                            if existing.unread_count == 0 {
+                                self.locally_read_rooms.insert(upd.room_id.clone());
+                                self.preserved_unread_counts.remove(&upd.room_id);
+                            } else {
+                                self.preserved_unread_counts
+                                    .entry(upd.room_id.clone())
+                                    .and_modify(|cap| *cap = (*cap).min(existing.unread_count))
+                                    .or_insert(existing.unread_count);
+                            }
+                        } else if let Some(&cap) = self.preserved_unread_counts.get(&upd.room_id) {
+                            if upd.notification_count <= cap {
+                                self.preserved_unread_counts.remove(&upd.room_id);
+                            }
+                        }
+                    }
+                }
             }
-            let locally_read = self.is_room_locally_read(&upd.room_id);
-            let effective_notif = if locally_read {
+
+            let effective_notif =
+                self.effective_unread_count(&upd.room_id, upd.notification_count);
+            let effective_hl = if self.is_room_locally_read(&upd.room_id) {
                 0
-            } else {
-                upd.notification_count
-            };
-            let effective_hl = if locally_read {
-                0
+            } else if self.preserved_unread_counts.contains_key(&upd.room_id) {
+                self.highlight_counts
+                    .get(&upd.room_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .min(upd.highlight_count)
             } else {
                 upd.highlight_count
             };
@@ -216,8 +266,9 @@ impl RoomListCache {
         for mut summary in updated {
             let id = summary.id.clone();
             if present_ids.contains(&id) {
-                if !summary.is_invite && self.locally_read_rooms.contains(&id) {
-                    summary.unread_count = 0;
+                if !summary.is_invite {
+                    summary.unread_count =
+                        self.effective_unread_count(&id, summary.unread_count);
                 }
                 self.dirty_rooms.remove(&id);
                 self.summaries.insert(id, summary);
@@ -259,6 +310,19 @@ fn pause_client_send_queue(client: Client) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             client.send_queue().set_enabled(false).await;
+        });
+    }
+}
+
+fn resume_client_send_queue(client: Client) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            client.send_queue().enable_upload_progress(true);
+            client.send_queue().set_enabled(true).await;
+            client
+                .send_queue()
+                .respawn_tasks_for_rooms_with_unsent_requests()
+                .await;
         });
     }
 }
@@ -322,17 +386,7 @@ pub fn activate_account(user_id: &str) -> Result<bool> {
     if let Some(slot) = state.slots.get_mut(user_id) {
         stop_slot_sync(slot);
         slot.epoch = epoch;
-        let client = slot.client.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                client.send_queue().enable_upload_progress(true);
-                client.send_queue().set_enabled(true).await;
-                client
-                    .send_queue()
-                    .respawn_tasks_for_rooms_with_unsent_requests()
-                    .await;
-            });
-        }
+        resume_client_send_queue(slot.client.clone());
     }
     state.active_user_id = Some(user_id.to_string());
     Ok(true)
@@ -354,6 +408,9 @@ pub fn try_reuse_client(user_id: &str, access_token: &str, server_name: &str) ->
         if let Some(prev_uid) = state.active_user_id.clone() {
             if let Some(prev_slot) = state.slots.get_mut(&prev_uid) {
                 stop_slot_sync(prev_slot);
+                if prev_uid != user_id {
+                    pause_client_send_queue(prev_slot.client.clone());
+                }
             }
         }
         state.active_epoch = state.active_epoch.wrapping_add(1);
@@ -362,6 +419,7 @@ pub fn try_reuse_client(user_id: &str, access_token: &str, server_name: &str) ->
             stop_slot_sync(slot);
             slot.server_name = server_name.to_string();
             slot.epoch = epoch;
+            resume_client_send_queue(slot.client.clone());
         }
         state.active_user_id = Some(user_id.to_string());
         return Ok(true);
@@ -369,6 +427,7 @@ pub fn try_reuse_client(user_id: &str, access_token: &str, server_name: &str) ->
 
     if let Some(mut stale) = state.slots.remove(user_id) {
         stop_slot_sync(&mut stale);
+        pause_client_send_queue(stale.client.clone());
         if state.active_user_id.as_deref() == Some(user_id) {
             state.active_user_id = None;
             state.active_epoch = state.active_epoch.wrapping_add(1);
@@ -544,6 +603,17 @@ pub fn is_room_locally_read(user_id: &str, room_id: &str) -> bool {
         .is_some_and(|slot| slot.room_cache.is_room_locally_read(room_id))
 }
 
+pub fn effective_unread_count(user_id: &str, room_id: &str, raw_unread_count: u64) -> u64 {
+    let Ok(state) = ENGINE.lock() else {
+        return raw_unread_count;
+    };
+    state
+        .slots
+        .get(user_id)
+        .map(|slot| slot.room_cache.effective_unread_count(room_id, raw_unread_count))
+        .unwrap_or(raw_unread_count)
+}
+
 #[allow(dead_code)]
 pub fn clear_room_locally_read(user_id: &str, room_id: &str) {
     let Ok(mut state) = ENGINE.lock() else {
@@ -611,6 +681,95 @@ pub fn insert_timeline(user_id: &str, epoch: u64, room_id: &str, timeline: Arc<T
     }
     slot.timelines.insert(room_id.to_string(), timeline);
     true
+}
+
+/// Evicts all cached `matrix-sdk-ui` `Timeline` handles for `user_id` so
+/// reopening any room constructs a fresh `Timeline` after cache clears.
+pub fn clear_account_timelines(user_id: &str) -> usize {
+    let Ok(mut state) = ENGINE.lock() else {
+        return 0;
+    };
+    let Some(slot) = state.slots.get_mut(user_id) else {
+        return 0;
+    };
+    let count = slot.timelines.len();
+    slot.timelines.clear();
+    count
+}
+
+/// Evicts the cached `matrix-sdk-ui` `Timeline` handle for a single room of
+/// `user_id` so reopening that room constructs a fresh `Timeline`.
+pub fn remove_account_timeline(user_id: &str, room_id: &str) -> bool {
+    let Ok(mut state) = ENGINE.lock() else {
+        return false;
+    };
+    let Some(slot) = state.slots.get_mut(user_id) else {
+        return false;
+    };
+    slot.timelines.remove(room_id).is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn insert_test_account_slot(
+    client: Client,
+    server_name: String,
+    store_path: String,
+) -> Result<String> {
+    let user_id = client
+        .user_id()
+        .ok_or_else(|| anyhow!("Matrix client is missing user_id"))?
+        .to_string();
+    let mut state = ENGINE.lock().map_err(|_| anyhow!("engine lock poisoned"))?;
+    let epoch = state.active_epoch.wrapping_add(1);
+    state.slots.insert(
+        user_id.clone(),
+        AccountSlot {
+            client,
+            server_name,
+            store_path,
+            sync_stop_tx: None,
+            epoch,
+            room_cache: RoomListCache::default(),
+            max_upload_size: None,
+            timelines: HashMap::new(),
+        },
+    );
+    Ok(user_id)
+}
+
+#[cfg(test)]
+pub(crate) fn insert_test_timeline(user_id: &str, room_id: &str, timeline: Arc<Timeline>) -> bool {
+    let Ok(mut state) = ENGINE.lock() else {
+        return false;
+    };
+    let Some(slot) = state.slots.get_mut(user_id) else {
+        return false;
+    };
+    slot.timelines.insert(room_id.to_string(), timeline);
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn has_cached_timeline_for_user(user_id: &str, room_id: &str) -> bool {
+    let Ok(state) = ENGINE.lock() else {
+        return false;
+    };
+    state
+        .slots
+        .get(user_id)
+        .is_some_and(|slot| slot.timelines.contains_key(room_id))
+}
+
+#[cfg(test)]
+pub(crate) fn cached_timeline_count_for_user(user_id: &str) -> usize {
+    let Ok(state) = ENGINE.lock() else {
+        return 0;
+    };
+    state
+        .slots
+        .get(user_id)
+        .map(|slot| slot.timelines.len())
+        .unwrap_or(0)
 }
 
 /// Applies joined/invited/left room deltas from a `/v3/sync` response to the
@@ -696,6 +855,11 @@ mod tests {
             pinned_event_ids: Vec::new(),
             avatar_url: None,
             direct_peer_user_id: None,
+            can_pin_messages: true,
+            can_redact_others: false,
+            own_last_read_event_id: None,
+            is_marked_unread: false,
+            is_archived: false,
         }
     }
 
@@ -794,13 +958,14 @@ mod tests {
         assert_eq!(after_immediate_refresh[0].unread_count, 0);
         assert!(cache.is_room_locally_read("!dm:example.org"));
 
-        // Stale pre-receipt /v3/sync echo (no other-user timeline events, notif still 4)
+        // Stale pre-receipt /v3/sync echo (no other-user message events, notif still 4)
         // keeps latch active and does not resurrect unread count.
         let stale_changed = cache.apply_sync_room_updates(
             &[SyncJoinedRoomUpdate {
                 room_id: "!dm:example.org".to_string(),
                 has_content_change: false,
-                has_other_timeline_event: false,
+                has_other_message_event: false,
+                is_limited: false,
                 notification_count: 4,
                 highlight_count: 0,
             }],
@@ -816,7 +981,8 @@ mod tests {
             &[SyncJoinedRoomUpdate {
                 room_id: "!dm:example.org".to_string(),
                 has_content_change: true,
-                has_other_timeline_event: true,
+                has_other_message_event: true,
+                is_limited: false,
                 notification_count: 1,
                 highlight_count: 0,
             }],
@@ -839,7 +1005,8 @@ mod tests {
             &[SyncJoinedRoomUpdate {
                 room_id: "!dm:example.org".to_string(),
                 has_content_change: false,
-                has_other_timeline_event: false,
+                has_other_message_event: false,
+                is_limited: false,
                 notification_count: 0,
                 highlight_count: 0,
             }],
@@ -847,6 +1014,94 @@ mod tests {
             &[],
         );
         assert!(!cache.is_room_locally_read("!dm:example.org"));
+    }
+
+    #[test]
+    fn non_message_call_events_never_raise_cached_unread_count_or_clear_latch() {
+        let mut cache = RoomListCache::default();
+        let present: HashSet<String> = ["!dm:example.org", "!other:example.org"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        cache.commit_refreshed(
+            &present,
+            vec![
+                sample_room("!dm:example.org", Some(1000), 0, false),
+                sample_room("!other:example.org", Some(1000), 2, false),
+            ],
+        );
+
+        // Encrypted m.call.hangup / m.call.sdp_stream_metadata_changed triggers
+        // server .m.rule.encrypted bump (0 -> 1) on !dm and (2 -> 3) on !other.
+        let changed = cache.apply_sync_room_updates(
+            &[
+                SyncJoinedRoomUpdate {
+                    room_id: "!dm:example.org".to_string(),
+                    has_content_change: false,
+                    has_other_message_event: false,
+                    is_limited: false,
+                    notification_count: 1,
+                    highlight_count: 0,
+                },
+                SyncJoinedRoomUpdate {
+                    room_id: "!other:example.org".to_string(),
+                    has_content_change: false,
+                    has_other_message_event: false,
+                    is_limited: false,
+                    notification_count: 3,
+                    highlight_count: 1,
+                },
+            ],
+            &[],
+            &[],
+        );
+        assert!(!changed);
+        assert!(cache.is_room_locally_read("!dm:example.org"));
+        assert_eq!(cache.effective_unread_count("!dm:example.org", 1), 0);
+        assert_eq!(cache.effective_unread_count("!other:example.org", 3), 2);
+
+        // Even if loadRooms() refreshes with raw server unread counts, cached
+        // unread counts stay 0 and 2 respectively.
+        let refreshed = cache.commit_refreshed(
+            &present,
+            vec![
+                sample_room("!dm:example.org", Some(1000), 1, false),
+                sample_room("!other:example.org", Some(1000), 3, false),
+            ],
+        );
+        let dm = refreshed.iter().find(|r| r.id == "!dm:example.org").unwrap();
+        let other = refreshed.iter().find(|r| r.id == "!other:example.org").unwrap();
+        assert_eq!(dm.unread_count, 0);
+        assert_eq!(other.unread_count, 2);
+
+        // Now a REAL message arrives in both rooms -> latches/caps clear and
+        // true server unread counts surface normally.
+        let msg_changed = cache.apply_sync_room_updates(
+            &[
+                SyncJoinedRoomUpdate {
+                    room_id: "!dm:example.org".to_string(),
+                    has_content_change: true,
+                    has_other_message_event: true,
+                    is_limited: false,
+                    notification_count: 2,
+                    highlight_count: 0,
+                },
+                SyncJoinedRoomUpdate {
+                    room_id: "!other:example.org".to_string(),
+                    has_content_change: true,
+                    has_other_message_event: true,
+                    is_limited: false,
+                    notification_count: 4,
+                    highlight_count: 1,
+                },
+            ],
+            &[],
+            &[],
+        );
+        assert!(msg_changed);
+        assert!(!cache.is_room_locally_read("!dm:example.org"));
+        assert_eq!(cache.effective_unread_count("!dm:example.org", 2), 2);
+        assert_eq!(cache.effective_unread_count("!other:example.org", 4), 4);
     }
 
     #[test]
@@ -871,5 +1126,166 @@ mod tests {
         // Bob's account slot/cache is completely unaffected.
         assert!(!bob.is_room_locally_read("!shared:example.org"));
         assert_eq!(bob.summaries["!shared:example.org"].unread_count, 3);
+    }
+
+    #[test]
+    fn bug_a2_06_limited_sync_gap_clears_locally_read_latch_while_non_limited_guard_stays() {
+        let mut cache = RoomListCache::default();
+        let present: HashSet<String> = ["!gap:example.org", "!call:example.org"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        cache.commit_refreshed(
+            &present,
+            vec![
+                sample_room("!gap:example.org", Some(1000), 1, false),
+                sample_room("!call:example.org", Some(1000), 1, false),
+            ],
+        );
+
+        // User read both rooms -> both are locally latched at 0.
+        cache.mark_room_locally_read("!gap:example.org");
+        cache.mark_room_locally_read("!call:example.org");
+        assert!(cache.is_room_locally_read("!gap:example.org"));
+        assert!(cache.is_room_locally_read("!call:example.org"));
+
+        // 1) A limited: true sync batch arrives for !gap (timeline truncated, tail only
+        //    has a reaction/state event so has_other_message_event == false), with
+        //    notification_count == 12. Must CLEAR latch and surface unread_count == 12.
+        // 2) Simultaneously a non-limited sync batch arrives for !call (reaction/call
+        //    event with server .m.rule.encrypted bump to 1). Must KEEP latch at 0!
+        let changed = cache.apply_sync_room_updates(
+            &[
+                SyncJoinedRoomUpdate {
+                    room_id: "!gap:example.org".to_string(),
+                    has_content_change: true,
+                    has_other_message_event: false,
+                    is_limited: true,
+                    notification_count: 12,
+                    highlight_count: 1,
+                },
+                SyncJoinedRoomUpdate {
+                    room_id: "!call:example.org".to_string(),
+                    has_content_change: false,
+                    has_other_message_event: false,
+                    is_limited: false,
+                    notification_count: 1,
+                    highlight_count: 0,
+                },
+            ],
+            &[],
+            &[],
+        );
+
+        assert!(changed);
+        assert!(
+            !cache.is_room_locally_read("!gap:example.org"),
+            "limited sync with unread_count > 0 must clear locally_read_rooms latch"
+        );
+        assert_eq!(cache.effective_unread_count("!gap:example.org", 12), 12);
+
+        // Non-limited call/reaction room stays latched at 0 (no stuck unread badge regression).
+        assert!(cache.is_room_locally_read("!call:example.org"));
+        assert_eq!(cache.effective_unread_count("!call:example.org", 1), 0);
+
+        let refreshed = cache.commit_refreshed(
+            &present,
+            vec![
+                sample_room("!gap:example.org", Some(5000), 12, false),
+                sample_room("!call:example.org", Some(1000), 1, false),
+            ],
+        );
+        let gap = refreshed.iter().find(|r| r.id == "!gap:example.org").unwrap();
+        let call = refreshed.iter().find(|r| r.id == "!call:example.org").unwrap();
+        assert_eq!(gap.unread_count, 12);
+        assert_eq!(call.unread_count, 0);
+    }
+
+    #[tokio::test]
+    async fn bug_a2_19_try_reuse_client_pauses_previous_send_queue_and_resumes_target() {
+        use matrix_sdk::authentication::matrix::MatrixSession;
+        use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
+        use matrix_sdk::{SessionMeta, SessionTokens};
+
+        let alice_uid_str = "@alice_bug_a2_19:example.org";
+        let bob_uid_str = "@bob_bug_a2_19:example.org";
+        let alice_tok = "tok_alice_bug_a2_19";
+        let bob_tok = "tok_bob_bug_a2_19";
+
+        let make_client = |uid: &str, dev: &str, tok: &str| {
+            let uid = uid.to_string();
+            let dev = dev.to_string();
+            let tok = tok.to_string();
+            async move {
+                let client = Client::builder()
+                    .homeserver_url("https://example.org")
+                    .build()
+                    .await
+                    .expect("build test client");
+                let user_id: OwnedUserId = uid.parse().expect("valid user_id");
+                let device_id: OwnedDeviceId = dev.into();
+                client
+                    .restore_session(MatrixSession {
+                        meta: SessionMeta { user_id, device_id },
+                        tokens: SessionTokens {
+                            access_token: tok,
+                            refresh_token: None,
+                        },
+                    })
+                    .await
+                    .expect("restore test session");
+                client
+            }
+        };
+
+        let alice = make_client(alice_uid_str, "ALICE19", alice_tok).await;
+        let bob = make_client(bob_uid_str, "BOB19", bob_tok).await;
+
+        // Start with Bob paused in an inactive slot and Alice active with SendQueue enabled.
+        bob.send_queue().set_enabled(false).await;
+        alice.send_queue().set_enabled(true).await;
+        let _ = insert_test_account_slot(
+            bob.clone(),
+            "example.org".to_string(),
+            "/tmp/bob_a2_19".to_string(),
+        )
+        .expect("insert bob slot");
+        set_client(
+            alice.clone(),
+            "example.org".to_string(),
+            "/tmp/alice_a2_19".to_string(),
+        )
+        .expect("set alice active");
+
+        assert!(alice.send_queue().is_enabled());
+        assert!(!bob.send_queue().is_enabled());
+
+        // Switch from Alice to Bob by reusing Bob's existing slot.
+        let reused = try_reuse_client(bob_uid_str, bob_tok, "example.org")
+            .expect("try_reuse_client should succeed");
+        assert!(reused, "expected existing bob slot to be reused");
+
+        // Allow spawned async send_queue toggle tasks to complete.
+        for _ in 0..40 {
+            if !alice.send_queue().is_enabled() && bob.send_queue().is_enabled() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let alice_enabled = alice.send_queue().is_enabled();
+        let bob_enabled = bob.send_queue().is_enabled();
+
+        evict_client_slot(alice_uid_str);
+        evict_client_slot(bob_uid_str);
+
+        assert!(
+            !alice_enabled,
+            "previous account SendQueue must be paused when try_reuse_client switches away"
+        );
+        assert!(
+            bob_enabled,
+            "reused target account SendQueue must be enabled when try_reuse_client switches in"
+        );
     }
 }

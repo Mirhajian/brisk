@@ -194,12 +194,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('👍🏽'), findsOneWidget);
 
-      // Stickers tab shows clean reserved empty state — zero packs, zero import buttons.
+      // Stickers tab mounts StickerPackStore with clean empty state when no packs are installed.
       await tester.tap(find.byKey(const ValueKey('expression_tab_btn_stickers')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('expression_tab_stickers')), findsOneWidget);
       expect(find.text('Stickers coming later'), findsOneWidget);
-      expect(find.textContaining('Import'), findsNothing);
+      expect(find.text('Import sticker pack'), findsOneWidget);
       expect(find.byType(BackdropFilter), findsNothing);
     });
   });

@@ -1,13 +1,23 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use matrix_sdk::encryption::recovery::RecoveryError;
 use matrix_sdk::encryption::secret_storage::{ImportError, SecretStorageError};
-use matrix_sdk::ruma::OwnedRoomId;
+use matrix_sdk::encryption::verification::{
+    CancelInfo, Emoji, SasState, SasVerification, Verification, VerificationRequest,
+    VerificationRequestState,
+};
+use matrix_sdk::ruma::events::key::verification::VerificationMethod;
+use matrix_sdk::ruma::{DeviceId, OwnedRoomId};
+use once_cell::sync::Lazy;
 
 use crate::engine;
 
-use super::matrix_api::EncryptionStatusDto;
+use super::matrix_api::{
+    EncryptionStatusDto, SasEmojiDto, SasVerificationStateDto, normalize_user_id,
+};
 
 struct OwnDeviceVerificationState {
     is_verified: bool,
@@ -328,6 +338,463 @@ pub(crate) async fn download_room_keys(room_id: String) -> Result<()> {
     Ok(())
 }
 
+// --- Stage D #17b: Interactive SAS Emoji Verification ---
+
+const MAX_TRACKED_VERIFICATIONS_PER_ACCOUNT: usize = 64;
+
+static TRACKED_VERIFICATIONS: Lazy<Mutex<HashMap<String, Vec<(String, String)>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn record_tracked_verification(
+    own_user_id: &str,
+    other_user_id: &str,
+    flow_id: &str,
+) {
+    let own = own_user_id.trim();
+    let other = other_user_id.trim();
+    let flow = flow_id.trim();
+    if own.is_empty() || other.is_empty() || flow.is_empty() {
+        return;
+    }
+    let Ok(mut map) = TRACKED_VERIFICATIONS.lock() else {
+        return;
+    };
+    let list = map.entry(own.to_string()).or_default();
+    let entry = (other.to_string(), flow.to_string());
+    if !list.contains(&entry) {
+        if list.len() >= MAX_TRACKED_VERIFICATIONS_PER_ACCOUNT {
+            list.remove(0);
+        }
+        list.push(entry);
+    }
+}
+
+pub(crate) fn remove_tracked_verification(
+    own_user_id: &str,
+    other_user_id: &str,
+    flow_id: &str,
+) {
+    let Ok(mut map) = TRACKED_VERIFICATIONS.lock() else {
+        return;
+    };
+    if let Some(list) = map.get_mut(own_user_id.trim()) {
+        list.retain(|(u, f)| !(u == other_user_id.trim() && f == flow_id.trim()));
+    }
+}
+
+fn tracked_verifications_for(own_user_id: &str) -> Vec<(String, String)> {
+    let Ok(map) = TRACKED_VERIFICATIONS.lock() else {
+        return Vec::new();
+    };
+    map.get(own_user_id.trim()).cloned().unwrap_or_default()
+}
+
+pub(crate) fn validate_verification_flow_id(flow_id: &str) -> Result<String> {
+    let trimmed = flow_id.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("Verification flow_id cannot be empty"));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn map_sas_emojis(emojis: Option<[Emoji; 7]>) -> Vec<SasEmojiDto> {
+    emojis
+        .map(|arr| {
+            arr.into_iter()
+                .map(|e| SasEmojiDto {
+                    symbol: e.symbol.to_string(),
+                    description: e.description.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn format_sas_cancel_reason(info: &CancelInfo) -> String {
+    let reason = info.reason().trim();
+    if !reason.is_empty() {
+        reason.to_string()
+    } else {
+        info.cancel_code().to_string()
+    }
+}
+
+pub(crate) fn classify_sas_state(
+    state: &SasState,
+    fallback_emojis: Option<[Emoji; 7]>,
+) -> (&'static str, Vec<SasEmojiDto>, Option<String>) {
+    match state {
+        SasState::Created { .. } | SasState::Started { .. } | SasState::Accepted { .. } => {
+            ("started", Vec::new(), None)
+        }
+        SasState::KeysExchanged { emojis, .. } => {
+            let mapped =
+                map_sas_emojis(emojis.as_ref().map(|e| e.emojis.clone()).or(fallback_emojis));
+            ("emojis", mapped, None)
+        }
+        SasState::Confirmed => ("confirmed", map_sas_emojis(fallback_emojis), None),
+        SasState::Done { .. } => ("done", Vec::new(), None),
+        SasState::Cancelled(info) => ("cancelled", Vec::new(), Some(format_sas_cancel_reason(info))),
+    }
+}
+
+pub(crate) fn build_sas_state_dto(
+    flow_id: String,
+    other_user_id: String,
+    other_device_id: Option<String>,
+    phase: &str,
+    emojis: Vec<SasEmojiDto>,
+    cancel_reason: Option<String>,
+    is_incoming: bool,
+) -> SasVerificationStateDto {
+    SasVerificationStateDto {
+        flow_id,
+        other_user_id,
+        other_device_id,
+        phase: phase.to_string(),
+        emojis,
+        cancel_reason,
+        is_incoming,
+    }
+}
+
+fn map_sas_verification_to_dto(sas: &SasVerification, flow_id: &str) -> SasVerificationStateDto {
+    let state = sas.state();
+    let (phase, emojis, cancel_reason) = classify_sas_state(&state, sas.emoji());
+    build_sas_state_dto(
+        flow_id.to_string(),
+        sas.other_user_id().to_string(),
+        Some(sas.other_device().device_id().to_string()),
+        phase,
+        emojis,
+        cancel_reason,
+        !sas.we_started(),
+    )
+}
+
+fn map_verification_request_to_dto(req: &VerificationRequest) -> SasVerificationStateDto {
+    let flow_id = req.flow_id().to_string();
+    let other_user_id = req.other_user_id().to_string();
+    let is_incoming = !req.we_started();
+
+    match req.state() {
+        VerificationRequestState::Created { .. } => build_sas_state_dto(
+            flow_id,
+            other_user_id,
+            None,
+            "requested",
+            Vec::new(),
+            None,
+            false,
+        ),
+        VerificationRequestState::Requested {
+            other_device_data, ..
+        } => build_sas_state_dto(
+            flow_id,
+            other_user_id,
+            Some(other_device_data.device_id().to_string()),
+            "requested",
+            Vec::new(),
+            None,
+            true,
+        ),
+        VerificationRequestState::Ready {
+            other_device_data, ..
+        } => build_sas_state_dto(
+            flow_id,
+            other_user_id,
+            Some(other_device_data.device_id().to_string()),
+            "ready",
+            Vec::new(),
+            None,
+            is_incoming,
+        ),
+        VerificationRequestState::Transitioned { verification } => match verification {
+            Verification::SasV1(sas) => map_sas_verification_to_dto(&sas, &flow_id),
+            _ => build_sas_state_dto(
+                flow_id,
+                other_user_id,
+                None,
+                "started",
+                Vec::new(),
+                None,
+                is_incoming,
+            ),
+        },
+        VerificationRequestState::Done => build_sas_state_dto(
+            flow_id,
+            other_user_id,
+            None,
+            "done",
+            Vec::new(),
+            None,
+            is_incoming,
+        ),
+        VerificationRequestState::Cancelled(info) => build_sas_state_dto(
+            flow_id,
+            other_user_id,
+            None,
+            "cancelled",
+            Vec::new(),
+            Some(format_sas_cancel_reason(&info)),
+            is_incoming,
+        ),
+    }
+}
+
+pub(crate) async fn start_sas_verification(
+    user_id: String,
+    device_id: Option<String>,
+) -> Result<SasVerificationStateDto> {
+    let (client, server_name) = engine::current_client()?;
+    let target_uid = normalize_user_id(&user_id, &server_name)?;
+    let own_uid = client.user_id().map(|u| u.to_string()).unwrap_or_default();
+    let methods = vec![VerificationMethod::SasV1];
+
+    let req = if let Some(dev_str) = device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let dev_id: &DeviceId = dev_str.into();
+        let device = client
+            .encryption()
+            .get_device(&target_uid, dev_id)
+            .await
+            .map_err(|err| anyhow!("Failed to load device '{dev_str}': {err:#}"))?
+            .ok_or_else(|| anyhow!("Device '{dev_str}' not found for {target_uid}"))?;
+        device
+            .request_verification_with_methods(methods)
+            .await
+            .map_err(|err| anyhow!("Failed to request device verification: {err:#}"))?
+    } else {
+        let identity = client
+            .encryption()
+            .get_user_identity(&target_uid)
+            .await
+            .map_err(|err| anyhow!("Failed to load user identity for {target_uid}: {err:#}"))?
+            .ok_or_else(|| anyhow!("User identity not found for {target_uid}"))?;
+        identity
+            .request_verification_with_methods(methods)
+            .await
+            .map_err(|err| anyhow!("Failed to request user verification: {err:#}"))?
+    };
+
+    let flow_id = req.flow_id().to_string();
+    record_tracked_verification(&own_uid, target_uid.as_str(), &flow_id);
+
+    if req.is_ready() {
+        if let Ok(Some(sas)) = req.start_sas().await {
+            return Ok(map_sas_verification_to_dto(&sas, &flow_id));
+        }
+    }
+
+    Ok(map_verification_request_to_dto(&req))
+}
+
+pub(crate) async fn get_sas_verification_state(
+    user_id: String,
+    flow_id: String,
+) -> Result<Option<SasVerificationStateDto>> {
+    let clean_flow = validate_verification_flow_id(&flow_id)?;
+    let (client, server_name) = engine::current_client()?;
+    let target_uid = normalize_user_id(&user_id, &server_name)?;
+
+    if let Some(Verification::SasV1(sas)) = client
+        .encryption()
+        .get_verification(&target_uid, &clean_flow)
+        .await
+    {
+        // Once a verification flow has been accepted/initiated and the peer
+        // sends m.key.verification.start, advance SAS key exchange so the
+        // 7 emojis become available promptly on the next poll.
+        if matches!(sas.state(), SasState::Started { .. }) && sas.started_from_request() {
+            let _ = sas.accept().await;
+        }
+        return Ok(Some(map_sas_verification_to_dto(&sas, &clean_flow)));
+    }
+
+    if let Some(req) = client
+        .encryption()
+        .get_verification_request(&target_uid, &clean_flow)
+        .await
+    {
+        if req.is_ready() && req.we_started() {
+            if let Ok(Some(sas)) = req.start_sas().await {
+                return Ok(Some(map_sas_verification_to_dto(&sas, &clean_flow)));
+            }
+        }
+        return Ok(Some(map_verification_request_to_dto(&req)));
+    }
+
+    Ok(None)
+}
+
+pub(crate) async fn accept_sas_verification(
+    user_id: String,
+    flow_id: String,
+) -> Result<SasVerificationStateDto> {
+    let clean_flow = validate_verification_flow_id(&flow_id)?;
+    let (client, server_name) = engine::current_client()?;
+    let target_uid = normalize_user_id(&user_id, &server_name)?;
+
+    if let Some(req) = client
+        .encryption()
+        .get_verification_request(&target_uid, &clean_flow)
+        .await
+    {
+        req.accept_with_methods(vec![VerificationMethod::SasV1])
+            .await
+            .map_err(|err| anyhow!("Failed to accept verification request: {err:#}"))?;
+
+        if let Some(Verification::SasV1(sas)) = client
+            .encryption()
+            .get_verification(&target_uid, &clean_flow)
+            .await
+        {
+            if matches!(sas.state(), SasState::Started { .. }) {
+                let _ = sas.accept().await;
+            }
+            return Ok(map_sas_verification_to_dto(&sas, &clean_flow));
+        }
+
+        if req.is_ready() {
+            if let Ok(Some(sas)) = req.start_sas().await {
+                return Ok(map_sas_verification_to_dto(&sas, &clean_flow));
+            }
+        }
+
+        return Ok(map_verification_request_to_dto(&req));
+    }
+
+    if let Some(Verification::SasV1(sas)) = client
+        .encryption()
+        .get_verification(&target_uid, &clean_flow)
+        .await
+    {
+        sas.accept()
+            .await
+            .map_err(|err| anyhow!("Failed to accept SAS verification: {err:#}"))?;
+        return Ok(map_sas_verification_to_dto(&sas, &clean_flow));
+    }
+
+    Err(anyhow!(
+        "Verification request not found for flow_id '{clean_flow}'"
+    ))
+}
+
+pub(crate) async fn confirm_sas_verification(
+    user_id: String,
+    flow_id: String,
+) -> Result<SasVerificationStateDto> {
+    let clean_flow = validate_verification_flow_id(&flow_id)?;
+    let (client, server_name) = engine::current_client()?;
+    let target_uid = normalize_user_id(&user_id, &server_name)?;
+
+    let sas = client
+        .encryption()
+        .get_verification(&target_uid, &clean_flow)
+        .await
+        .and_then(|v| v.sas())
+        .ok_or_else(|| anyhow!("Active SAS verification not found for flow_id '{clean_flow}'"))?;
+
+    sas.confirm()
+        .await
+        .context("Failed to confirm SAS verification")?;
+
+    Ok(map_sas_verification_to_dto(&sas, &clean_flow))
+}
+
+pub(crate) async fn cancel_sas_verification(
+    user_id: String,
+    flow_id: String,
+    mismatch: bool,
+) -> Result<()> {
+    let clean_flow = validate_verification_flow_id(&flow_id)?;
+    let (client, server_name) = engine::current_client()?;
+    let target_uid = normalize_user_id(&user_id, &server_name)?;
+    let own_uid = client.user_id().map(|u| u.to_string()).unwrap_or_default();
+
+    if let Some(Verification::SasV1(sas)) = client
+        .encryption()
+        .get_verification(&target_uid, &clean_flow)
+        .await
+    {
+        if mismatch {
+            sas.mismatch()
+                .await
+                .map_err(|err| anyhow!("Failed to report SAS mismatch: {err:#}"))?;
+        } else {
+            sas.cancel()
+                .await
+                .map_err(|err| anyhow!("Failed to cancel SAS verification: {err:#}"))?;
+        }
+        remove_tracked_verification(&own_uid, target_uid.as_str(), &clean_flow);
+        return Ok(());
+    }
+
+    if let Some(req) = client
+        .encryption()
+        .get_verification_request(&target_uid, &clean_flow)
+        .await
+    {
+        req.cancel()
+            .await
+            .map_err(|err| anyhow!("Failed to cancel verification request: {err:#}"))?;
+        remove_tracked_verification(&own_uid, target_uid.as_str(), &clean_flow);
+        return Ok(());
+    }
+
+    remove_tracked_verification(&own_uid, target_uid.as_str(), &clean_flow);
+    Ok(())
+}
+
+pub(crate) async fn list_pending_verifications() -> Result<Vec<SasVerificationStateDto>> {
+    let (client, server_name) = engine::current_client()?;
+    let own_uid = client.user_id().map(|u| u.to_string()).unwrap_or_default();
+    let tracked = tracked_verifications_for(&own_uid);
+    let mut pending = Vec::new();
+    let mut stale = Vec::new();
+
+    for (other_user_id, flow_id) in tracked {
+        let Ok(target_uid) = normalize_user_id(&other_user_id, &server_name) else {
+            stale.push((other_user_id, flow_id));
+            continue;
+        };
+
+        let dto = if let Some(Verification::SasV1(sas)) = client
+            .encryption()
+            .get_verification(&target_uid, &flow_id)
+            .await
+        {
+            Some(map_sas_verification_to_dto(&sas, &flow_id))
+        } else if let Some(req) = client
+            .encryption()
+            .get_verification_request(&target_uid, &flow_id)
+            .await
+        {
+            Some(map_verification_request_to_dto(&req))
+        } else {
+            None
+        };
+
+        match dto {
+            Some(state) if state.phase != "done" && state.phase != "cancelled" => {
+                pending.push(state);
+            }
+            _ => {
+                stale.push((other_user_id, flow_id));
+            }
+        }
+    }
+
+    for (other_user_id, flow_id) in stale {
+        remove_tracked_verification(&own_uid, &other_user_id, &flow_id);
+    }
+
+    Ok(pending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,5 +960,102 @@ mod tests {
     fn recovery_rotation_allows_when_all_secrets_and_local_backup_are_present() {
         validate_recovery_key_rotation_readiness(Some(&complete_status()), true, true)
             .expect("complete cross-signing + active local backup must be allowed");
+    }
+
+    // --- Stage D #17b: SAS Emoji Verification unit tests ---
+
+    fn sample_seven_emojis() -> [Emoji; 7] {
+        [
+            Emoji { symbol: "🐶", description: "Dog" },
+            Emoji { symbol: "🐱", description: "Cat" },
+            Emoji { symbol: "🦁", description: "Lion" },
+            Emoji { symbol: "🐎", description: "Horse" },
+            Emoji { symbol: "🦄", description: "Unicorn" },
+            Emoji { symbol: "🐷", description: "Pig" },
+            Emoji { symbol: "🐘", description: "Elephant" },
+        ]
+    }
+
+    #[test]
+    fn stage_d_17b_map_sas_emojis_preserves_all_seven_in_order() {
+        assert!(map_sas_emojis(None).is_empty());
+
+        let mapped = map_sas_emojis(Some(sample_seven_emojis()));
+        assert_eq!(mapped.len(), 7);
+        assert_eq!(mapped[0].symbol, "🐶");
+        assert_eq!(mapped[0].description, "Dog");
+        assert_eq!(mapped[6].symbol, "🐘");
+        assert_eq!(mapped[6].description, "Elephant");
+    }
+
+    #[test]
+    fn stage_d_17b_classify_sas_state_maps_all_phases() {
+        let (phase_confirmed, emojis_confirmed, reason_confirmed) =
+            classify_sas_state(&SasState::Confirmed, Some(sample_seven_emojis()));
+        assert_eq!(phase_confirmed, "confirmed");
+        assert_eq!(emojis_confirmed.len(), 7);
+        assert!(reason_confirmed.is_none());
+
+        let (phase_done, emojis_done, reason_done) = classify_sas_state(
+            &SasState::Done {
+                verified_devices: Vec::new(),
+                verified_identities: Vec::new(),
+            },
+            None,
+        );
+        assert_eq!(phase_done, "done");
+        assert!(emojis_done.is_empty());
+        assert!(reason_done.is_none());
+
+        let (phase_exchanged, emojis_exchanged, reason_exchanged) = classify_sas_state(
+            &SasState::KeysExchanged {
+                emojis: None,
+                decimals: (1234, 5678, 9012),
+            },
+            Some(sample_seven_emojis()),
+        );
+        assert_eq!(phase_exchanged, "emojis");
+        assert_eq!(emojis_exchanged.len(), 7);
+        assert!(reason_exchanged.is_none());
+    }
+
+    #[test]
+    fn stage_d_17b_validation_and_tracked_verification_registry_are_isolated() {
+        assert!(validate_verification_flow_id("").is_err());
+        assert!(validate_verification_flow_id("   ").is_err());
+        assert_eq!(
+            validate_verification_flow_id("  flow-123  ").unwrap(),
+            "flow-123"
+        );
+
+        let acc_a = "@test_sas_a:example.org";
+        let acc_b = "@test_sas_b:example.org";
+        record_tracked_verification(acc_a, "@peer:example.org", "txn-1");
+        record_tracked_verification(acc_a, "@peer:example.org", "txn-1"); // dedupe
+        record_tracked_verification(acc_b, "@other:example.org", "txn-2");
+
+        let list_a = tracked_verifications_for(acc_a);
+        let list_b = tracked_verifications_for(acc_b);
+        assert_eq!(list_a, vec![("@peer:example.org".to_string(), "txn-1".to_string())]);
+        assert_eq!(list_b, vec![("@other:example.org".to_string(), "txn-2".to_string())]);
+
+        remove_tracked_verification(acc_a, "@peer:example.org", "txn-1");
+        remove_tracked_verification(acc_b, "@other:example.org", "txn-2");
+        assert!(tracked_verifications_for(acc_a).is_empty());
+        assert!(tracked_verifications_for(acc_b).is_empty());
+
+        let dto = build_sas_state_dto(
+            "flow-abc".to_string(),
+            "@bob:example.org".to_string(),
+            Some("DEV1".to_string()),
+            "requested",
+            Vec::new(),
+            None,
+            true,
+        );
+        assert_eq!(dto.flow_id, "flow-abc");
+        assert_eq!(dto.other_device_id.as_deref(), Some("DEV1"));
+        assert_eq!(dto.phase, "requested");
+        assert!(dto.is_incoming);
     }
 }

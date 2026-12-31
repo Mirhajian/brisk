@@ -45,7 +45,7 @@ class FirstLoginPreferencesScreen extends StatelessWidget {
         );
 
         final title =
-            isRtl ? 'بریسک را به سلیقه خود تنظیم کنید' : 'Make Brisk yours';
+            isRtl ? 'بی\u200cریسک را به سلیقه خود تنظیم کنید' : 'Make Brisk yours';
         final subtitle = isRtl
             ? 'زبان، پوسته و اعلان‌های خود را انتخاب کنید.'
             : 'Choose your language, theme, and notification preferences.';

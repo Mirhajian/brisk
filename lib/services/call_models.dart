@@ -27,7 +27,7 @@ class TurnServerInfo {
   final List<String> uris;
   final int ttlSeconds;
 
-  List<Map<String, dynamic>> toIceServers({String fallbackStun = 'stun:example.com:3478'}) {
+  List<Map<String, dynamic>> toIceServers({String fallbackStun = 'stun:example.org:3478'}) {
     if (uris.isEmpty) {
       return [
         {'urls': [fallbackStun]},

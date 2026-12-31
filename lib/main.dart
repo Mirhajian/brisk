@@ -57,10 +57,13 @@ Future<void> main() async {
     soundEnabledProvider: () => controller.soundEnabled,
     notificationsEnabledProvider: () => controller.notificationsEnabled,
     onCallRecorded: (e) => unawaited(controller.callHistoryStore.recordEntry(e)),
+    onCallEnded: (roomId, callId) => controller.onCallEnded(roomId, callId: callId),
     hideNotificationsProvider: () =>
         controller.appLockService.isLocked &&
         controller.appLockService.hideNotificationsWhenLocked,
   );
+  controller.isInCallProvider = () => callController.isInCall;
+  controller.activeCallRoomIdProvider = () => callController.roomId;
   runApp(BriskApp(controller: controller, callController: callController));
   await controller.initialize();
   // Silently check GitHub Releases for updates in the background (non-blocking).

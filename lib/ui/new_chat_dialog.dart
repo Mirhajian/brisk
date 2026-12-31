@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../core/text_direction.dart';
+import '../services/models.dart';
 import '../state/app_controller.dart';
 import 'design/design_system.dart';
 
@@ -32,18 +35,86 @@ class _NewChatDialogState extends State<_NewChatDialog> {
   final _groupTopicCtrl = TextEditingController();
   final _inviteCtrl = TextEditingController();
   final _joinCtrl = TextEditingController();
+  final List<UserDirectoryEntry> _selectedMembers = [];
+  Timer? _memberSearchDebounce;
   bool _encrypted = true;
   bool _busy = false;
   String? _error;
 
   @override
   void dispose() {
+    _memberSearchDebounce?.cancel();
     _dmCtrl.dispose();
     _groupNameCtrl.dispose();
     _groupTopicCtrl.dispose();
     _inviteCtrl.dispose();
     _joinCtrl.dispose();
     super.dispose();
+  }
+
+  void _onMemberQueryChanged(String value) {
+    _memberSearchDebounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.length < 2) {
+      unawaited(widget.controller.searchUsersDirectory(''));
+      setState(() {});
+      return;
+    }
+    setState(() {});
+    _memberSearchDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      unawaited(widget.controller.searchUsersDirectory(trimmed));
+    });
+  }
+
+  void _addSelectedMember(UserDirectoryEntry entry) {
+    final normalizedId = entry.userId.trim();
+    if (normalizedId.isEmpty) return;
+    final already = _selectedMembers.any(
+      (m) => m.userId.toLowerCase() == normalizedId.toLowerCase(),
+    );
+    if (!already) {
+      _selectedMembers.add(entry);
+    }
+    _inviteCtrl.clear();
+    _memberSearchDebounce?.cancel();
+    unawaited(widget.controller.searchUsersDirectory(''));
+    setState(() {});
+  }
+
+  void _addManualMembersFromInput() {
+    final raw = _inviteCtrl.text.trim();
+    if (raw.isEmpty) return;
+    final server = widget.controller.session?.serverName ?? '';
+    final parts = raw
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty);
+    for (final part in parts) {
+      final userId = (part.startsWith('@') && part.contains(':'))
+          ? part
+          : (server.isNotEmpty
+              ? '@${part.replaceFirst(RegExp(r'^@+'), '')}:$server'
+              : part);
+      final already = _selectedMembers.any(
+        (m) => m.userId.toLowerCase() == userId.toLowerCase(),
+      );
+      if (!already) {
+        _selectedMembers.add(UserDirectoryEntry(userId: userId));
+      }
+    }
+    _inviteCtrl.clear();
+    _memberSearchDebounce?.cancel();
+    unawaited(widget.controller.searchUsersDirectory(''));
+    setState(() {});
+  }
+
+  void _removeSelectedMember(String userId) {
+    setState(() {
+      _selectedMembers.removeWhere(
+        (m) => m.userId.toLowerCase() == userId.toLowerCase(),
+      );
+    });
   }
 
   void _selectTab(_NewChatTab next) {
@@ -64,11 +135,22 @@ class _NewChatDialogState extends State<_NewChatDialog> {
         case _NewChatTab.dm:
           await widget.controller.createDm(_dmCtrl.text.trim());
         case _NewChatTab.group:
-          final invites = _inviteCtrl.text
+          final seen = <String>{};
+          final invites = <String>[];
+          for (final member in _selectedMembers) {
+            final uid = member.userId.trim();
+            if (uid.isNotEmpty && seen.add(uid.toLowerCase())) {
+              invites.add(uid);
+            }
+          }
+          for (final raw in _inviteCtrl.text
               .split(',')
               .map((s) => s.trim())
-              .where((s) => s.isNotEmpty)
-              .toList();
+              .where((s) => s.isNotEmpty)) {
+            if (seen.add(raw.toLowerCase())) {
+              invites.add(raw);
+            }
+          }
           await widget.controller.createGroup(
             name: _groupNameCtrl.text.trim(),
             topic: _groupTopicCtrl.text.trim().isEmpty
@@ -264,16 +346,259 @@ class _NewChatDialogState extends State<_NewChatDialog> {
                                 ),
                                 const SizedBox(height: 10),
                                 TextField(
+                                  key: const ValueKey<String>(
+                                    'group-member-search-field',
+                                  ),
                                   controller: _inviteCtrl,
                                   enabled: !_busy,
+                                  onChanged: _onMemberQueryChanged,
+                                  onSubmitted: (_) =>
+                                      _addManualMembersFromInput(),
                                   style: BriskType.body(color: c.textPrimary),
                                   decoration: _fieldDecoration(
                                     c,
-                                    label: s.inviteUsersLabel,
+                                    label: isRtl
+                                        ? 'جستجو و افزودن اعضا'
+                                        : 'Search & add members',
                                     hint: '@alice:$server, bob',
                                     icon: LucideIcons.userPlus,
                                     isRtl: isRtl,
+                                  ).copyWith(
+                                    suffixIcon: _inviteCtrl.text.trim().isEmpty
+                                        ? null
+                                        : IconButton(
+                                            tooltip: isRtl ? 'افزودن' : 'Add',
+                                            icon: Icon(
+                                              LucideIcons.plus,
+                                              size: 16,
+                                              color: c.brandText,
+                                            ),
+                                            onPressed: _busy
+                                                ? null
+                                                : _addManualMembersFromInput,
+                                          ),
                                   ),
+                                ),
+                                if (_selectedMembers.isNotEmpty) ...[
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (final member in _selectedMembers)
+                                        Container(
+                                          key: ValueKey<String>(
+                                            'selected-member-${member.userId}',
+                                          ),
+                                          padding: const EdgeInsets.fromLTRB(
+                                            6,
+                                            4,
+                                            4,
+                                            4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: c.brandSubtle,
+                                            borderRadius: BriskRadius.full,
+                                            border: Border.all(
+                                              color: c.borderSelected,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              BriskAvatar(
+                                                initials: BriskAvatarHelper
+                                                    .initialsFor(
+                                                  member.bestName,
+                                                ),
+                                                color:
+                                                    BriskAvatarHelper.toneFor(
+                                                  member.userId,
+                                                  c,
+                                                ),
+                                                size: 18,
+                                                fontSize: 9,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  maxWidth: 150,
+                                                ),
+                                                child: Text(
+                                                  member.bestName,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: BriskType.micro(
+                                                    isPersian:
+                                                        BidiDetector.containsRtl(
+                                                      member.bestName,
+                                                    ),
+                                                    color: c.brandText,
+                                                    weight: FontWeight.w600,
+                                                    tabular: false,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 2),
+                                              InkWell(
+                                                key: ValueKey<String>(
+                                                  'remove-member-${member.userId}',
+                                                ),
+                                                borderRadius: BriskRadius.full,
+                                                onTap: _busy
+                                                    ? null
+                                                    : () =>
+                                                        _removeSelectedMember(
+                                                          member.userId,
+                                                        ),
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.all(2),
+                                                  child: Icon(
+                                                    LucideIcons.x,
+                                                    size: 12,
+                                                    color: c.brandText,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                                ListenableBuilder(
+                                  listenable: ctrl,
+                                  builder: (context, _) {
+                                    final query = _inviteCtrl.text.trim();
+                                    if (query.length < 2) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    final selectedIds = {
+                                      for (final m in _selectedMembers)
+                                        m.userId.toLowerCase(),
+                                    };
+                                    final matches = ctrl.userSearchResults
+                                        .where(
+                                          (u) => !selectedIds.contains(
+                                            u.userId.toLowerCase(),
+                                          ),
+                                        )
+                                        .toList(growable: false);
+                                    if (!ctrl.isSearchingUsers &&
+                                        matches.isEmpty) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Padding(
+                                      padding: const EdgeInsets.only(top: 8),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          if (ctrl.isSearchingUsers)
+                                            LinearProgressIndicator(
+                                              minHeight: 2,
+                                              color: c.brandPrimary,
+                                              backgroundColor: c.surface2,
+                                            ),
+                                          if (matches.isNotEmpty)
+                                            ConstrainedBox(
+                                              constraints: const BoxConstraints(
+                                                maxHeight: 168,
+                                              ),
+                                              child: Material(
+                                                color: c.surface2,
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius: BriskRadius.md,
+                                                  side: BorderSide(
+                                                    color: c.borderSubtle,
+                                                  ),
+                                                ),
+                                                clipBehavior: Clip.antiAlias,
+                                                child: ListView.separated(
+                                                  shrinkWrap: true,
+                                                  padding: const EdgeInsets
+                                                      .symmetric(vertical: 4),
+                                                  itemCount: matches.length,
+                                                  separatorBuilder: (_, _) =>
+                                                      Divider(
+                                                    height: 1,
+                                                    color: c.borderSubtle,
+                                                  ),
+                                                  itemBuilder: (_, i) {
+                                                    final u = matches[i];
+                                                    return ListTile(
+                                                      key: ValueKey<String>(
+                                                        'group-picker-user-${u.userId}',
+                                                      ),
+                                                      dense: true,
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      leading: BriskAvatar(
+                                                        initials:
+                                                            BriskAvatarHelper
+                                                                .initialsFor(
+                                                          u.bestName,
+                                                        ),
+                                                        color: BriskAvatarHelper
+                                                            .toneFor(
+                                                          u.userId,
+                                                          c,
+                                                        ),
+                                                        size: 28,
+                                                        fontSize: 10,
+                                                      ),
+                                                      title: Text(
+                                                        u.bestName,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: BriskType.caption(
+                                                          isPersian:
+                                                              BidiDetector
+                                                                  .containsRtl(
+                                                            u.bestName,
+                                                          ),
+                                                          color: c.textPrimary,
+                                                          weight:
+                                                              FontWeight.w600,
+                                                        ),
+                                                      ),
+                                                      subtitle: Text(
+                                                        u.userId,
+                                                        textDirection:
+                                                            TextDirection.ltr,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: BriskType.micro(
+                                                          color: c.textMuted,
+                                                          tabular: false,
+                                                        ),
+                                                      ),
+                                                      trailing: Icon(
+                                                        LucideIcons.plus,
+                                                        size: 15,
+                                                        color: c.brandText,
+                                                      ),
+                                                      onTap: _busy
+                                                          ? null
+                                                          : () =>
+                                                              _addSelectedMember(
+                                                                u,
+                                                              ),
+                                                    );
+                                                  },
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    );
+                                  },
                                 ),
                                 const SizedBox(height: 10),
                                 Material(

@@ -45,7 +45,7 @@ class ServerUrlUtils {
   ///
   /// Examples:
   /// - `'example.org'` -> `'https://example.org'` (`explicitHttp: false`)
-  /// - `'HTTPS://Example.org/'` -> `'https://example.org'` (`explicitHttp: false`)
+  /// - `'HTTPS://Brisk.ir/'` -> `'https://example.org'` (`explicitHttp: false`)
   /// - `'http://127.0.0.1:18008/'` -> `'http://127.0.0.1:18008'` (`explicitHttp: true`)
   /// - `'ftp://example.org'` -> error `'unsupported_scheme'`
   static ServerUrlParseResult normalizeHomeserverInput(String raw) {

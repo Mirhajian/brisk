@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -11,6 +12,8 @@ import '../platform/call_device_power_service.dart';
 import '../services/call_controller.dart';
 import '../services/call_diagnostics_service.dart';
 import '../services/call_models.dart';
+import '../services/models.dart';
+import '../state/app_controller.dart';
 import 'design/design_system.dart';
 import 'widgets/motion.dart';
 
@@ -18,11 +21,23 @@ class CallOverlayLayer extends StatefulWidget {
   const CallOverlayLayer({
     super.key,
     required this.callController,
+    this.appController,
     this.powerService,
+    this.peerDisplayNameOverride,
+    this.peerUserIdOverride,
+    this.peerAvatarBytesOverride,
+    this.localDisplayNameOverride,
+    this.localAvatarBytesOverride,
   });
 
   final CallController callController;
+  final AppController? appController;
   final CallDevicePowerService? powerService;
+  final String? peerDisplayNameOverride;
+  final String? peerUserIdOverride;
+  final Uint8List? peerAvatarBytesOverride;
+  final String? localDisplayNameOverride;
+  final Uint8List? localAvatarBytesOverride;
 
   @override
   State<CallOverlayLayer> createState() => _CallOverlayLayerState();
@@ -58,6 +73,7 @@ class _CallStrings {
   String get peer => isRtl ? 'مخاطب' : 'Peer';
   String get muted => isRtl ? 'بی‌صدا' : 'Muted';
   String get cameraOff => isRtl ? 'دوربین خاموش' : 'Camera off';
+  String get remoteVideoOff => isRtl ? 'ویدیو خاموش است' : 'Video off';
   String get incomingCall => isRtl ? 'تماس ورودی' : 'Incoming call';
   String get incomingVideoCall =>
       isRtl ? 'تماس تصویری ورودی…' : 'Incoming video call…';
@@ -76,6 +92,38 @@ class _CallStrings {
   String peerPresentingFallback(String name) =>
       isRtl ? '$name (اشتراک صفحه)' : '$name (presenting)';
   String get stop => isRtl ? 'توقف' : 'Stop';
+  String get connectionDiagnostics =>
+      isRtl ? 'وضعیت اتصال و عیب‌یابی' : 'Connection & diagnostics';
+  String get networkQuality => isRtl ? 'کیفیت شبکه' : 'Network quality';
+  String get callStatus => isRtl ? 'وضعیت تماس' : 'Call status';
+  String get duration => isRtl ? 'مدت تماس' : 'Duration';
+  String get mediaStream => isRtl ? 'آمار رسانه' : 'Media stream';
+  String get txRate => isRtl ? 'ارسال (TX)' : 'TX';
+  String get rxRate => isRtl ? 'دریافت (RX)' : 'RX';
+  String get jitter => isRtl ? 'جیتر' : 'Jitter';
+  String get packetLoss => isRtl ? 'بسته‌های از دست‌رفته' : 'Packet loss';
+  String get noLiveStatsYet =>
+      isRtl ? 'آمار زنده هنوز در دسترس نیست' : 'No live stream stats yet';
+  String get close => isRtl ? 'بستن' : 'Close';
+
+  String qualityName(NetworkQuality q) => switch (q) {
+        NetworkQuality.excellent => isRtl ? 'عالی' : 'Excellent',
+        NetworkQuality.good => isRtl ? 'خوب' : 'Good',
+        NetworkQuality.fair => isRtl ? 'متوسط' : 'Fair',
+        NetworkQuality.poor => isRtl ? 'ضعیف' : 'Poor',
+        NetworkQuality.unknown => isRtl ? 'نامشخص' : 'Checking…',
+      };
+
+  String phaseLabel(CallPhase phase) => switch (phase) {
+        CallPhase.outgoingRinging => calling,
+        CallPhase.incomingRinging => incomingCall,
+        CallPhase.connecting => connecting,
+        CallPhase.connected => isRtl ? 'متصل' : 'Connected',
+        CallPhase.reconnecting => reconnecting,
+        CallPhase.ended => isRtl ? 'پایان‌یافته' : 'Ended',
+        CallPhase.error => isRtl ? 'خطا' : 'Error',
+        CallPhase.idle => isRtl ? 'آماده' : 'Idle',
+      };
 }
 
 class _CallOverlayLayerState extends State<CallOverlayLayer> {
@@ -197,8 +245,20 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
           return const SizedBox.shrink();
         }
 
+        final cs = _CallStrings.of(context);
+        final identity = _resolveCallIdentity(
+          call: call,
+          cs: cs,
+          appController: widget.appController,
+          peerDisplayNameOverride: widget.peerDisplayNameOverride,
+          peerUserIdOverride: widget.peerUserIdOverride,
+          peerAvatarBytesOverride: widget.peerAvatarBytesOverride,
+          localDisplayNameOverride: widget.localDisplayNameOverride,
+          localAvatarBytesOverride: widget.localAvatarBytesOverride,
+        );
+
         if (call.phase == CallPhase.incomingRinging) {
-          return _IncomingCallBanner(call: call);
+          return _IncomingCallBanner(call: call, identity: identity);
         }
 
         if (call.phase == CallPhase.error) {
@@ -234,11 +294,12 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
         }
 
         if (!call.stageExpanded) {
-          return _ActiveCallMiniBar(call: call);
+          return _ActiveCallMiniBar(call: call, identity: identity);
         }
 
         return _FullCallStage(
           call: call,
+          identity: identity,
           oneToOneLayout: _oneToOneLayout,
           localIsPrimary: _localIsPrimary,
           pipCorner: _pipCorner,
@@ -309,42 +370,213 @@ class _CallOverlayLayerState extends State<CallOverlayLayer> {
   }
 }
 
+bool _looksLikeMatrixId(String value) {
+  final trimmed = value.trim();
+  return trimmed.startsWith('@') && trimmed.contains(':');
+}
+
+class _CallParticipantIdentity {
+  const _CallParticipantIdentity({
+    required this.peerDisplayName,
+    this.peerUserId,
+    required this.peerAvatarSeed,
+    this.peerAvatarBytes,
+    this.peerAvatarKey,
+    this.peerAvatarLoader,
+    required this.localDisplayName,
+    this.localUserId,
+    required this.localAvatarSeed,
+    this.localAvatarBytes,
+    this.localAvatarKey,
+    this.localAvatarLoader,
+  });
+
+  final String peerDisplayName;
+  final String? peerUserId;
+  final String peerAvatarSeed;
+  final Uint8List? peerAvatarBytes;
+  final String? peerAvatarKey;
+  final Future<Uint8List?> Function()? peerAvatarLoader;
+
+  final String localDisplayName;
+  final String? localUserId;
+  final String localAvatarSeed;
+  final Uint8List? localAvatarBytes;
+  final String? localAvatarKey;
+  final Future<Uint8List?> Function()? localAvatarLoader;
+
+  /// Full Matrix ID shown as smaller secondary line ONLY when distinct from
+  /// [peerDisplayName] (case-insensitive) so it is never duplicated.
+  String? get secondaryPeerUserId {
+    final id = peerUserId?.trim();
+    if (id == null || id.isEmpty) return null;
+    if (id.toLowerCase() == peerDisplayName.trim().toLowerCase()) return null;
+    return id;
+  }
+
+  String? get secondaryLocalUserId {
+    final id = localUserId?.trim();
+    if (id == null || id.isEmpty) return null;
+    if (id.toLowerCase() == localDisplayName.trim().toLowerCase()) return null;
+    return id;
+  }
+}
+
+_CallParticipantIdentity _resolveCallIdentity({
+  required CallController call,
+  required _CallStrings cs,
+  AppController? appController,
+  String? peerDisplayNameOverride,
+  String? peerUserIdOverride,
+  Uint8List? peerAvatarBytesOverride,
+  String? localDisplayNameOverride,
+  Uint8List? localAvatarBytesOverride,
+}) {
+  final RoomSummary? room =
+      (appController != null && call.roomId != null && call.roomId!.isNotEmpty)
+          ? appController.roomById(call.roomId!)
+          : null;
+
+  final rawCallPeer = call.peerName?.trim() ?? '';
+  final rawRoomName = room?.displayName.trim() ?? '';
+
+  String? resolvedPeerId = peerUserIdOverride?.trim();
+  if (resolvedPeerId == null || resolvedPeerId.isEmpty) {
+    if (room != null && room.isDirect) {
+      resolvedPeerId = appController?.directPeerUserId(room)?.trim() ??
+          room.directPeerUserId?.trim();
+    }
+  }
+  if ((resolvedPeerId == null || resolvedPeerId.isEmpty) &&
+      _looksLikeMatrixId(rawCallPeer)) {
+    resolvedPeerId = rawCallPeer;
+  }
+  if (resolvedPeerId != null && resolvedPeerId.isEmpty) {
+    resolvedPeerId = null;
+  }
+
+  String resolvedPeerName;
+  if (peerDisplayNameOverride != null &&
+      peerDisplayNameOverride.trim().isNotEmpty) {
+    resolvedPeerName = peerDisplayNameOverride.trim();
+  } else if (rawRoomName.isNotEmpty &&
+      (rawCallPeer.isEmpty ||
+          (_looksLikeMatrixId(rawCallPeer) &&
+              !_looksLikeMatrixId(rawRoomName)))) {
+    resolvedPeerName = rawRoomName;
+  } else if (rawCallPeer.isNotEmpty) {
+    resolvedPeerName = rawCallPeer;
+  } else if (rawRoomName.isNotEmpty) {
+    resolvedPeerName = rawRoomName;
+  } else if (resolvedPeerId != null) {
+    resolvedPeerName = resolvedPeerId;
+  } else {
+    resolvedPeerName = cs.peer;
+  }
+
+  final peerAvatarUrl = room?.avatarUrl;
+  final peerBytes = peerAvatarBytesOverride ??
+      (peerAvatarUrl != null
+          ? appController?.cachedAvatarBytes(peerAvatarUrl)
+          : null);
+  final peerLoader = (peerAvatarBytesOverride == null &&
+          peerAvatarUrl != null &&
+          appController != null)
+      ? () => appController.getAvatarBytes(peerAvatarUrl)
+      : null;
+
+  final myProfile = appController?.myProfile;
+  final rawLocalName = localDisplayNameOverride?.trim().isNotEmpty == true
+      ? localDisplayNameOverride!.trim()
+      : (myProfile?.displayName?.trim().isNotEmpty == true
+          ? myProfile!.displayName!.trim()
+          : cs.you);
+  final localUid = appController?.session?.userId;
+  final localAvatarUrl = myProfile?.avatarUrl;
+  final localBytes = localAvatarBytesOverride ??
+      (localAvatarUrl != null
+          ? appController?.cachedAvatarBytes(localAvatarUrl)
+          : null);
+  final localLoader = (localAvatarBytesOverride == null &&
+          localAvatarUrl != null &&
+          appController != null)
+      ? () => appController.getAvatarBytes(localAvatarUrl)
+      : null;
+
+  return _CallParticipantIdentity(
+    peerDisplayName: resolvedPeerName,
+    peerUserId: resolvedPeerId,
+    peerAvatarSeed: resolvedPeerId ?? room?.id ?? resolvedPeerName,
+    peerAvatarBytes: peerBytes,
+    peerAvatarKey: peerAvatarUrl,
+    peerAvatarLoader: peerLoader,
+    localDisplayName: rawLocalName,
+    localUserId: localUid,
+    localAvatarSeed: localUid ?? rawLocalName,
+    localAvatarBytes: localBytes,
+    localAvatarKey: localAvatarUrl,
+    localAvatarLoader: localLoader,
+  );
+}
+
+bool _hasLiveVideoFrame(RTCVideoRenderer renderer, RTCVideoValue val) {
+  final stream = renderer.srcObject;
+  if (stream != null) {
+    final tracks = stream.getVideoTracks();
+    if (tracks.isEmpty) return false;
+    final anyEnabledUnmuted = tracks.any((t) => t.enabled && t.muted != true);
+    if (!anyEnabledUnmuted) return false;
+  }
+  return val.renderVideo && val.width > 0 && val.height > 0;
+}
+
 class _IncomingCallBanner extends StatelessWidget {
-  const _IncomingCallBanner({required this.call});
+  const _IncomingCallBanner({
+    required this.call,
+    required this.identity,
+  });
   final CallController call;
+  final _CallParticipantIdentity identity;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
+    final c = context.briskColors;
     final cs = _CallStrings.of(context);
     final size = MediaQuery.sizeOf(context);
     final safePadding = MediaQuery.paddingOf(context);
     final isNarrow = size.width < 860;
     final topOffset = isNarrow ? math.max(18.0, safePadding.top + 10.0) : 18.0;
     final endOffset = isNarrow ? 12.0 : 18.0;
-    final bannerWidth = isNarrow ? (size.width - 24.0).clamp(240.0, 340.0) : 340.0;
+    final bannerWidth = isNarrow ? (size.width - 24.0).clamp(240.0, 360.0) : 360.0;
+    final displayName = identity.peerDisplayName;
+    final secondaryMxid = identity.secondaryPeerUserId;
+
     return PositionedDirectional(
       top: topOffset,
       end: endOffset,
       child: Material(
-        elevation: 12,
-        color: p.headerBg,
-        borderRadius: BorderRadius.circular(16),
+        elevation: 6,
+        color: c.elevated,
+        borderRadius: BriskRadius.lg,
         child: Container(
+          key: const ValueKey('call_incoming_card'),
           width: bannerWidth,
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: p.accent.withValues(alpha: 0.5)),
+            borderRadius: BriskRadius.lg,
+            border: Border.all(color: c.brandPrimary.withValues(alpha: 0.45)),
           ),
           child: Row(
             children: [
-              CircleAvatar(
-                backgroundColor: p.accent,
-                child: Icon(
-                  call.isVideo ? Icons.videocam_rounded : Icons.call_rounded,
-                  color: Colors.white,
-                ),
+              BriskAvatar(
+                key: const ValueKey('call_incoming_avatar'),
+                initials: BriskAvatarHelper.initialsFor(displayName),
+                color: BriskAvatarHelper.toneFor(identity.peerAvatarSeed, c),
+                size: 46,
+                borderColor: c.borderStrong,
+                imageBytes: identity.peerAvatarBytes,
+                imageKey: identity.peerAvatarKey,
+                imageLoader: identity.peerAvatarLoader,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -353,28 +585,69 @@ class _IncomingCallBanner extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      call.peerName ?? cs.incomingCall,
+                      displayName,
+                      key: const ValueKey('call_incoming_peer_name'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                      textDirection:
+                          _looksLikeMatrixId(displayName) ? TextDirection.ltr : null,
+                      style: BriskType.sectionTitle(
+                        isPersian: cs.isRtl && !_looksLikeMatrixId(displayName),
+                        color: c.textPrimary,
+                        weight: FontWeight.w700,
+                      ),
                     ),
-                    Text(
-                      call.isVideo ? cs.incomingVideoCall : cs.incomingVoiceCall,
-                      style: TextStyle(fontSize: 11.5, color: p.mutedText),
+                    if (secondaryMxid != null) ...[
+                      const SizedBox(height: 1),
+                      Text(
+                        secondaryMxid,
+                        key: const ValueKey('call_incoming_peer_mxid'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textDirection: TextDirection.ltr,
+                        style: BriskType.caption(
+                          isPersian: false,
+                          color: c.textSecondary,
+                          tabular: true,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Icon(
+                          call.isVideo ? LucideIcons.video : LucideIcons.phoneIncoming,
+                          size: 12.5,
+                          color: c.brandText,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            call.isVideo ? cs.incomingVideoCall : cs.incomingVoiceCall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: BriskType.caption(
+                              isPersian: cs.isRtl,
+                              color: c.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 6),
               IconButton.filled(
-                style: IconButton.styleFrom(backgroundColor: Colors.redAccent),
-                icon: const Icon(Icons.call_end_rounded, color: Colors.white, size: 18),
+                style: IconButton.styleFrom(backgroundColor: c.statusDanger),
+                icon: const Icon(LucideIcons.phoneOff, color: Colors.white, size: 18),
                 onPressed: call.declineCall,
               ),
               const SizedBox(width: 6),
               IconButton.filled(
-                style: IconButton.styleFrom(backgroundColor: const Color(0xFF3CCB7F)),
+                style: IconButton.styleFrom(backgroundColor: c.statusOnline),
                 icon: Icon(
-                  call.isVideo ? Icons.videocam_rounded : Icons.call_rounded,
+                  call.isVideo ? LucideIcons.video : LucideIcons.phone,
                   color: Colors.white,
                   size: 18,
                 ),
@@ -389,15 +662,23 @@ class _IncomingCallBanner extends StatelessWidget {
 }
 
 class _ActiveCallMiniBar extends StatelessWidget {
-  const _ActiveCallMiniBar({required this.call});
+  const _ActiveCallMiniBar({
+    required this.call,
+    required this.identity,
+  });
   final CallController call;
+  final _CallParticipantIdentity identity;
 
   @override
   Widget build(BuildContext context) {
     final screenW = MediaQuery.sizeOf(context).width;
     final safeTop = MediaQuery.paddingOf(context).top;
     final isNarrow = screenW < 860;
+    final cs = _CallStrings.of(context);
     final topInset = isNarrow ? math.max(34.0, safeTop + 10.0) : 10.0;
+    final durationText = call.phase == CallPhase.connected
+        ? BriskDigits.localize(call.formattedDuration, isPersian: cs.isRtl)
+        : cs.connecting;
     return Positioned(
       top: topInset,
       left: 0,
@@ -430,10 +711,11 @@ class _ActiveCallMiniBar extends StatelessWidget {
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        '${call.peerName ?? "Call"} · ${call.phase == CallPhase.connected ? call.formattedDuration : "Connecting…"}',
+                        '${identity.peerDisplayName} · $durationText',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
+                          fontFamily: BriskType.fontFamily,
                           color: Colors.white,
                           fontWeight: FontWeight.w600,
                           fontSize: 12.5,
@@ -493,15 +775,10 @@ bool _isValidAspect(double ar) => ar.isFinite && ar > 0;
 
 bool _isPortraitAspect(double ar) => _isValidAspect(ar) && ar < 0.85;
 
-String _peerInitial(String? peerName) {
-  final s = peerName ?? 'C';
-  if (s.isEmpty) return 'C';
-  return String.fromCharCode(s.runes.first).toUpperCase();
-}
-
 class _FullCallStage extends StatelessWidget {
   const _FullCallStage({
     required this.call,
+    required this.identity,
     required this.oneToOneLayout,
     required this.localIsPrimary,
     required this.pipCorner,
@@ -526,6 +803,7 @@ class _FullCallStage extends StatelessWidget {
   });
 
   final CallController call;
+  final _CallParticipantIdentity identity;
   final _OneToOneLayout oneToOneLayout;
   final bool localIsPrimary;
   final _PipCorner pipCorner;
@@ -573,16 +851,21 @@ class _FullCallStage extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final size = MediaQuery.sizeOf(context);
+    final cs = _CallStrings.of(context);
     final isPipMode = size.height < 280 || size.width < 280;
     if (isPipMode) {
+      final hasRemoteFrame =
+          _hasRemoteVideo && _hasLiveVideoFrame(call.remoteRenderer, call.remoteRenderer.value);
+      final hasLocalFrame =
+          _hasLocalCamera && _hasLiveVideoFrame(call.localRenderer, call.localRenderer.value);
       final Widget pipBody;
-      if (_hasRemoteVideo) {
+      if (hasRemoteFrame) {
         pipBody = RTCVideoView(
           call.remoteRenderer,
           mirror: false,
           objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
         );
-      } else if (_hasLocalCamera) {
+      } else if (hasLocalFrame) {
         pipBody = RTCVideoView(
           call.localRenderer,
           mirror: false,
@@ -595,32 +878,30 @@ class _FullCallStage extends StatelessWidget {
           objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
         );
       } else {
-        final avatarRadius = (math.min(size.width, size.height) * 0.24).clamp(18.0, 40.0);
-        pipBody = Center(
-          child: CircleAvatar(
-            radius: avatarRadius,
-            backgroundColor: p.accent,
-            child: Text(
-              _peerInitial(call.peerName),
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: (avatarRadius * 0.78).clamp(14.0, 30.0),
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
+        pipBody = _AvatarTile(
+          peerName: identity.peerDisplayName,
+          avatarSeed: identity.peerAvatarSeed,
+          avatarBytes: identity.peerAvatarBytes,
+          avatarKeyStr: identity.peerAvatarKey,
+          avatarLoader: identity.peerAvatarLoader,
+          subtitle: _phaseSubtitle(cs),
+          accent: p.accent,
+          isMuted: call.remoteMuted,
+          compact: true,
+          activeHalo: call.phase == CallPhase.connected && !call.remoteMuted,
+          showCameraOffPill: call.isVideo,
+          isRtl: cs.isRtl,
         );
       }
       return Positioned.fill(
         child: ColoredBox(
-          color: const Color(0xFF0B111A),
+          color: const Color(0xFF101724),
           child: pipBody,
         ),
       );
     }
 
     final safePadding = MediaQuery.paddingOf(context);
-    final cs = _CallStrings.of(context);
     final isNarrow = size.width < 860;
     final isCompact = size.width < 560;
     final safeTop = isNarrow ? safePadding.top : 0.0;
@@ -632,7 +913,7 @@ class _FullCallStage extends StatelessWidget {
 
     return Positioned.fill(
       child: Material(
-        color: const Color(0xF50B111A),
+        color: const Color(0xFF0D131F),
         child: Stack(
           children: [
             // Adaptive video / screen-share / voice stage
@@ -640,7 +921,7 @@ class _FullCallStage extends StatelessWidget {
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   isCompact ? 12 : 16,
-                  62 + safeTop,
+                  66 + safeTop,
                   isCompact ? 12 : 16,
                   stageBottomPad,
                 ),
@@ -675,20 +956,21 @@ class _FullCallStage extends StatelessWidget {
                 ),
               ),
             ),
-            // Top bar: minimize back to chat browsing, layout switcher, network quality, pop out mini window
+            // Top bar: browse chats, peer identity (name + MXID), layout switcher,
+            // compact signal indicator (click to open diagnostics popover), PiP pop-out.
             Positioned(
-              top: 16 + safeTop,
+              top: 14 + safeTop,
               left: 16,
               right: 16,
               child: LayoutBuilder(
-                builder: (_, constraints) {
-                  final showStats = constraints.maxWidth >= 900;
+                builder: (barContext, constraints) {
                   final compactTop = constraints.maxWidth < 680;
                   return Row(
                     children: [
                       if (compactTop)
                         IconButton(
                           tooltip: cs.browseChats,
+                          visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.chat_bubble_outline_rounded, color: Colors.white, size: 18),
                           onPressed: call.toggleStageExpanded,
                         )
@@ -699,7 +981,18 @@ class _FullCallStage extends StatelessWidget {
                           label: Text(cs.browseChats),
                           onPressed: call.toggleStageExpanded,
                         ),
-                      const Spacer(),
+                      if (!call.isGroupCall) ...[
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _CallHeaderIdentity(
+                            identity: identity,
+                            isRtl: cs.isRtl,
+                            compact: compactTop,
+                          ),
+                        ),
+                      ] else
+                        const Spacer(),
+                      const SizedBox(width: 8),
                       if (call.isGroupCall)
                         _GridModeSwitcher(
                           mode: call.gridMode,
@@ -710,47 +1003,48 @@ class _FullCallStage extends StatelessWidget {
                         _OneToOneLayoutToggle(
                           layout: oneToOneLayout,
                           accent: p.accent,
-                          compact: constraints.maxWidth < 520,
+                          compact: constraints.maxWidth < 560,
                           strings: cs,
                           onToggle: onToggleOneToOneLayout,
                         ),
-                      const Spacer(),
-                      if (call.phase == CallPhase.connected)
+                      const SizedBox(width: 8),
+                      if (call.phase == CallPhase.connected) ...[
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                           decoration: BoxDecoration(
-                            color: Colors.black45,
+                            color: const Color(0xFF161F2E),
                             borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Colors.white10),
+                            border: Border.all(color: Colors.white12),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.signal_cellular_alt_rounded,
-                                size: 14,
-                                color: _qualityColor(call.networkQuality),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                call.formattedDuration,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                              if (showStats && call.mediaStats.isNotEmpty) ...[
-                                const SizedBox(width: 8),
-                                Text(
-                                  call.mediaStats,
-                                  style: const TextStyle(color: Colors.white60, fontSize: 10.5, fontFamily: 'Menlo'),
-                                ),
-                              ],
-                            ],
+                          child: Text(
+                            BriskDigits.localize(
+                              call.formattedDuration,
+                              isPersian: cs.isRtl,
+                            ),
+                            style: const TextStyle(
+                              fontFamily: BriskType.fontFamily,
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
                           ),
                         ),
-                      const SizedBox(width: 6),
+                        const SizedBox(width: 6),
+                      ],
+                      _SignalIndicatorButton(
+                        key: const ValueKey('call_signal_indicator'),
+                        quality: call.networkQuality,
+                        color: _qualityColor(call.networkQuality),
+                        tooltip: '${cs.connectionDiagnostics} · ${cs.qualityName(call.networkQuality)}',
+                        onTap: () => _openCallDiagnosticsPopover(
+                          context: barContext,
+                          call: call,
+                          strings: cs,
+                          qualityColor: _qualityColor,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
                       Tooltip(
                         message: call.miniWindowEnabled
                             ? 'Pop out floating mini window (auto on unfocus: on)'
@@ -759,6 +1053,7 @@ class _FullCallStage extends StatelessWidget {
                           clipBehavior: Clip.none,
                           children: [
                             IconButton(
+                              visualDensity: VisualDensity.compact,
                               icon: const Icon(Icons.picture_in_picture_alt_rounded, color: Colors.white),
                               onPressed: call.popOutMiniWindow,
                             ),
@@ -772,7 +1067,7 @@ class _FullCallStage extends StatelessWidget {
                                   decoration: BoxDecoration(
                                     color: p.accent,
                                     shape: BoxShape.circle,
-                                    border: Border.all(color: const Color(0xFF0B111A), width: 1.2),
+                                    border: Border.all(color: const Color(0xFF0D131F), width: 1.2),
                                   ),
                                 ),
                               ),
@@ -1115,11 +1410,37 @@ class _FullCallStage extends StatelessWidget {
     final remotePortrait = _isPortraitAspect(remoteVal.aspectRatio);
     final localPortrait = _isPortraitAspect(localVal.aspectRatio);
     final connected = call.phase == CallPhase.connected;
-    final peerLabel = call.peerName ?? cs.peer;
+    final peerLabel = identity.peerDisplayName;
+    final localLabel = identity.localDisplayName;
     final remoteSpeaking = connected && !call.remoteMuted;
     final localSpeaking = connected && !call.micMuted;
+    final remoteLiveVideo =
+        _hasRemoteVideo && _hasLiveVideoFrame(call.remoteRenderer, remoteVal);
+    final localLiveVideo =
+        _hasLocalCamera && _hasLiveVideoFrame(call.localRenderer, localVal);
 
     Widget buildRemoteTile({required bool compact, Key? key}) {
+      final fallbackAvatar = _AvatarTile(
+        key: compact ? null : const ValueKey('call_remote_avatar_tile'),
+        avatarKey: compact
+            ? const ValueKey('call_remote_pip_avatar')
+            : const ValueKey('call_remote_stage_avatar'),
+        nameKey: compact ? null : const ValueKey('call_remote_stage_name'),
+        mxidKey: compact ? null : const ValueKey('call_remote_stage_mxid'),
+        peerName: peerLabel,
+        secondaryUserId: identity.secondaryPeerUserId,
+        avatarSeed: identity.peerAvatarSeed,
+        avatarBytes: identity.peerAvatarBytes,
+        avatarKeyStr: identity.peerAvatarKey,
+        avatarLoader: identity.peerAvatarLoader,
+        subtitle: connected && call.isVideo ? cs.remoteVideoOff : _phaseSubtitle(cs),
+        accent: accent,
+        isMuted: call.remoteMuted,
+        compact: compact,
+        activeHalo: remoteSpeaking,
+        showCameraOffPill: call.isVideo,
+        isRtl: cs.isRtl,
+      );
       if (_hasRemoteVideo) {
         return KeyedSubtree(
           key: key,
@@ -1133,24 +1454,39 @@ class _FullCallStage extends StatelessWidget {
             accent: accent,
             fitBuilder: _smartFit,
             compact: compact,
+            hasLiveVideoFrame: remoteLiveVideo,
+            videoOffFallback: fallbackAvatar,
           ),
         );
       }
       return KeyedSubtree(
         key: key,
-        child: _AvatarTile(
-          peerName: peerLabel,
-          subtitle: _phaseSubtitle(cs),
-          statusDetail: compact ? '' : call.statusDetail,
-          accent: accent,
-          isMuted: call.remoteMuted,
-          compact: compact,
-          activeHalo: remoteSpeaking,
-        ),
+        child: fallbackAvatar,
       );
     }
 
     Widget buildLocalTile({required bool compact, Key? key}) {
+      final fallbackAvatar = _AvatarTile(
+        key: compact
+            ? const ValueKey('call_local_pip_avatar_tile')
+            : const ValueKey('call_local_stage_avatar_tile'),
+        avatarKey: compact
+            ? const ValueKey('call_local_pip_avatar')
+            : const ValueKey('call_local_stage_avatar'),
+        peerName: localLabel,
+        secondaryUserId: identity.secondaryLocalUserId,
+        avatarSeed: identity.localAvatarSeed,
+        avatarBytes: identity.localAvatarBytes,
+        avatarKeyStr: identity.localAvatarKey,
+        avatarLoader: identity.localAvatarLoader,
+        subtitle: call.micMuted ? cs.muted : cs.cameraOff,
+        accent: accent,
+        isMuted: call.micMuted,
+        compact: compact,
+        activeHalo: localSpeaking,
+        showCameraOffPill: !call.cameraEnabled || !localLiveVideo,
+        isRtl: cs.isRtl,
+      );
       if (_hasLocalCamera) {
         return KeyedSubtree(
           key: key,
@@ -1164,19 +1500,14 @@ class _FullCallStage extends StatelessWidget {
             accent: accent,
             fitBuilder: _smartFit,
             compact: compact,
+            hasLiveVideoFrame: localLiveVideo,
+            videoOffFallback: fallbackAvatar,
           ),
         );
       }
       return KeyedSubtree(
         key: key,
-        child: _AvatarTile(
-          peerName: cs.you,
-          subtitle: call.micMuted ? cs.muted : cs.cameraOff,
-          accent: accent,
-          isMuted: call.micMuted,
-          compact: compact,
-          activeHalo: localSpeaking,
-        ),
+        child: fallbackAvatar,
       );
     }
 
@@ -1246,6 +1577,11 @@ class _FullCallStage extends StatelessWidget {
         }
         return _AvatarTile(
           peerName: peerLabel,
+          secondaryUserId: identity.secondaryPeerUserId,
+          avatarSeed: identity.peerAvatarSeed,
+          avatarBytes: identity.peerAvatarBytes,
+          avatarKeyStr: identity.peerAvatarKey,
+          avatarLoader: identity.peerAvatarLoader,
           subtitle: call.remoteIsScreenSharing && !call.remoteHasSeparateScreenTrack
               ? cs.peerPresentingFallback(peerLabel)
               : _phaseSubtitle(cs),
@@ -1253,6 +1589,7 @@ class _FullCallStage extends StatelessWidget {
           isMuted: call.remoteMuted,
           compact: compact,
           activeHalo: remoteSpeaking,
+          isRtl: cs.isRtl,
         );
       }
 
@@ -1620,68 +1957,594 @@ class _FullCallStage extends StatelessWidget {
         CallPhase.outgoingRinging => cs.calling,
         CallPhase.connecting => cs.connecting,
         CallPhase.reconnecting => cs.reconnecting,
-        CallPhase.connected => call.formattedDuration,
+        CallPhase.connected => BriskDigits.localize(
+            call.formattedDuration,
+            isPersian: cs.isRtl,
+          ),
         _ => '',
       };
 
   Widget _buildVoicePlaceholder(Color accent, _CallStrings cs) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: call.phase == CallPhase.connected
-                    ? accent.withValues(alpha: 0.45)
-                    : Colors.white12,
-                width: 2,
-              ),
-            ),
-            child: CircleAvatar(
-              radius: 52,
-              backgroundColor: accent,
-              child: Text(
-                _peerInitial(call.peerName),
-                style: const TextStyle(color: Colors.white, fontSize: 38, fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            call.peerName ?? cs.peer,
-            style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _phaseSubtitle(cs),
-            style: const TextStyle(color: Colors.white70, fontSize: 14),
-          ),
-          if (call.remoteMuted || call.micMuted) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              alignment: WrapAlignment.center,
-              children: [
-                if (call.remoteMuted)
-                  _MutedBadge(label: '${call.peerName ?? cs.peer} · ${cs.muted}'),
-                if (call.micMuted)
-                  _MutedBadge(label: '${cs.you} · ${cs.muted}'),
-              ],
-            ),
-          ],
-          if (call.statusDetail.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              call.statusDetail,
-              style: const TextStyle(color: Colors.white38, fontSize: 11.5),
-            ),
-          ],
-        ],
+    final connected = call.phase == CallPhase.connected;
+    final displayName = identity.peerDisplayName;
+    final secondaryMxid = identity.secondaryPeerUserId;
+    final subtitle = _phaseSubtitle(cs);
+
+    return Container(
+      key: const ValueKey('call_voice_stage_surface'),
+      decoration: BoxDecoration(
+        color: const Color(0xFF101724),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: connected && !call.remoteMuted
+              ? accent.withValues(alpha: 0.45)
+              : Colors.white12,
+          width: connected && !call.remoteMuted ? 1.5 : 1,
+        ),
       ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: connected
+                        ? accent.withValues(alpha: 0.5)
+                        : Colors.white.withValues(alpha: 0.16),
+                    width: 2,
+                  ),
+                ),
+                child: BriskAvatar(
+                  key: const ValueKey('call_voice_stage_avatar'),
+                  initials: BriskAvatarHelper.initialsFor(displayName),
+                  color: BriskAvatarHelper.toneFor(
+                    identity.peerAvatarSeed,
+                    BriskColors.dark,
+                  ),
+                  size: 104,
+                  fontSize: 36,
+                  borderColor: Colors.white.withValues(alpha: 0.14),
+                  imageBytes: identity.peerAvatarBytes,
+                  imageKey: identity.peerAvatarKey,
+                  imageLoader: identity.peerAvatarLoader,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                displayName,
+                key: const ValueKey('call_voice_stage_peer_name'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                textDirection:
+                    _looksLikeMatrixId(displayName) ? TextDirection.ltr : null,
+                style: TextStyle(
+                  fontFamily: BriskType.fontFamily,
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: cs.isRtl && !_looksLikeMatrixId(displayName) ? 0.0 : -0.3,
+                ),
+              ),
+              if (secondaryMxid != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  secondaryMxid,
+                  key: const ValueKey('call_voice_stage_peer_mxid'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(
+                    fontFamily: BriskType.fontFamily,
+                    color: Color(0xFF94A3B8),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w400,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+              if (subtitle.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1A2436),
+                    borderRadius: BriskRadius.full,
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        connected ? LucideIcons.phone : LucideIcons.phoneOutgoing,
+                        size: 13,
+                        color: connected ? const Color(0xFF3CCB7F) : Colors.white70,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        subtitle,
+                        style: const TextStyle(
+                          fontFamily: BriskType.fontFamily,
+                          color: Colors.white70,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (call.remoteMuted || call.micMuted) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (call.remoteMuted)
+                      _MutedBadge(label: '$displayName · ${cs.muted}'),
+                    if (call.micMuted)
+                      _MutedBadge(label: '${cs.you} · ${cs.muted}'),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CallHeaderIdentity extends StatelessWidget {
+  const _CallHeaderIdentity({
+    required this.identity,
+    required this.isRtl,
+    required this.compact,
+  });
+
+  final _CallParticipantIdentity identity;
+  final bool isRtl;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final displayName = identity.peerDisplayName;
+    final secondaryMxid = identity.secondaryPeerUserId;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!compact) ...[
+          BriskAvatar(
+            initials: BriskAvatarHelper.initialsFor(displayName),
+            color: BriskAvatarHelper.toneFor(
+              identity.peerAvatarSeed,
+              BriskColors.dark,
+            ),
+            size: 30,
+            borderColor: Colors.white.withValues(alpha: 0.16),
+            imageBytes: identity.peerAvatarBytes,
+            imageKey: identity.peerAvatarKey,
+            imageLoader: identity.peerAvatarLoader,
+          ),
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                displayName,
+                key: const ValueKey('call_header_peer_name'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textDirection:
+                    _looksLikeMatrixId(displayName) ? TextDirection.ltr : null,
+                style: TextStyle(
+                  fontFamily: BriskType.fontFamily,
+                  color: Colors.white,
+                  fontSize: compact ? 13.5 : 14.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                  letterSpacing: isRtl && !_looksLikeMatrixId(displayName) ? 0.0 : -0.1,
+                ),
+              ),
+              if (secondaryMxid != null)
+                Text(
+                  secondaryMxid,
+                  key: const ValueKey('call_header_peer_mxid'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(
+                    fontFamily: BriskType.fontFamily,
+                    color: Color(0xFF94A3B8),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w400,
+                    height: 1.25,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SignalIndicatorButton extends StatelessWidget {
+  const _SignalIndicatorButton({
+    super.key,
+    required this.quality,
+    required this.color,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final NetworkQuality quality;
+  final Color color;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  int get _activeBars => switch (quality) {
+        NetworkQuality.excellent => 4,
+        NetworkQuality.good => 3,
+        NetworkQuality.fair => 2,
+        NetworkQuality.poor => 1,
+        NetworkQuality.unknown => 2,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final activeBars = _activeBars;
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: Material(
+          color: const Color(0xFF161F2E),
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: Container(
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (int i = 0; i < 4; i++) ...[
+                    if (i > 0) const SizedBox(width: 2),
+                    Container(
+                      width: 3,
+                      height: 5.0 + i * 3.0,
+                      margin: const EdgeInsets.only(bottom: 7),
+                      decoration: BoxDecoration(
+                        color: i < activeBars
+                            ? color
+                            : Colors.white.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(1.5),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _openCallDiagnosticsPopover({
+  required BuildContext context,
+  required CallController call,
+  required _CallStrings strings,
+  required Color Function(NetworkQuality) qualityColor,
+}) async {
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierColor: Colors.black26,
+    builder: (dialogCtx) => _CallDiagnosticsPopover(
+      call: call,
+      strings: strings,
+      qualityColor: qualityColor,
+    ),
+  );
+}
+
+class _CallDiagnosticsPopover extends StatelessWidget {
+  const _CallDiagnosticsPopover({
+    required this.call,
+    required this.strings,
+    required this.qualityColor,
+  });
+
+  final CallController call;
+  final _CallStrings strings;
+  final Color Function(NetworkQuality) qualityColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final brightness = Theme.of(context).brightness;
+    final isRtl = strings.isRtl;
+    final media = MediaQuery.sizeOf(context);
+    final maxPanelW = math.min(340.0, math.max(240.0, media.width - 24.0));
+
+    return Directionality(
+      textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+      child: SafeArea(
+        child: Align(
+          alignment: AlignmentDirectional.topEnd,
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(
+              top: 56,
+              end: 16,
+              start: 16,
+              bottom: 16,
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: maxPanelW,
+                maxHeight: math.max(240.0, media.height - 96.0),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  key: const ValueKey('call_diagnostics_popover'),
+                  decoration: BoxDecoration(
+                    color: c.elevated,
+                    borderRadius: BriskRadius.lg,
+                    border: Border.all(color: c.borderSubtle),
+                    boxShadow: BriskElevation.floating(brightness),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: ListenableBuilder(
+                    listenable: call,
+                    builder: (_, _) {
+                      final qColor = qualityColor(call.networkQuality);
+                      final diag = call.audioDiagnostics;
+                      final hasAudioNumbers = diag.txKbps > 0 ||
+                          diag.rxKbps > 0 ||
+                          diag.jitterMs > 0 ||
+                          diag.packetsLost > 0;
+                      final mediaLine = call.mediaStats.trim();
+                      final detailLine = call.statusDetail.trim();
+
+                      return SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
+                              child: Row(
+                                children: [
+                                  Icon(LucideIcons.activity, size: 16, color: qColor),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      strings.connectionDiagnostics,
+                                      style: BriskType.labelStrong(
+                                        isPersian: isRtl,
+                                        color: c.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: strings.close,
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(LucideIcons.x, size: 16, color: c.textSecondary),
+                                    onPressed: () => Navigator.of(context).pop(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Divider(height: 1, color: c.borderSubtle),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _DiagMetricRow(
+                                    label: strings.networkQuality,
+                                    value: strings.qualityName(call.networkQuality),
+                                    valueColor: qColor,
+                                    isRtl: isRtl,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _DiagMetricRow(
+                                    label: strings.callStatus,
+                                    value: strings.phaseLabel(call.phase),
+                                    isRtl: isRtl,
+                                  ),
+                                  if (call.phase == CallPhase.connected) ...[
+                                    const SizedBox(height: 8),
+                                    _DiagMetricRow(
+                                      label: strings.duration,
+                                      value: BriskDigits.localize(
+                                        call.formattedDuration,
+                                        isPersian: isRtl,
+                                      ),
+                                      isRtl: isRtl,
+                                      tabular: true,
+                                    ),
+                                  ],
+                                  if (hasAudioNumbers) ...[
+                                    const SizedBox(height: 8),
+                                    _DiagMetricRow(
+                                      label: strings.txRate,
+                                      value: BriskDigits.localize(
+                                        '${diag.txKbps.toStringAsFixed(1)} kbps',
+                                        isPersian: isRtl,
+                                      ),
+                                      isRtl: isRtl,
+                                      tabular: true,
+                                      ltrValue: true,
+                                    ),
+                                    const SizedBox(height: 6),
+                                    _DiagMetricRow(
+                                      label: strings.rxRate,
+                                      value: BriskDigits.localize(
+                                        '${diag.rxKbps.toStringAsFixed(1)} kbps',
+                                        isPersian: isRtl,
+                                      ),
+                                      isRtl: isRtl,
+                                      tabular: true,
+                                      ltrValue: true,
+                                    ),
+                                    const SizedBox(height: 6),
+                                    _DiagMetricRow(
+                                      label: strings.jitter,
+                                      value: BriskDigits.localize(
+                                        '${diag.jitterMs.toStringAsFixed(1)} ms',
+                                        isPersian: isRtl,
+                                      ),
+                                      isRtl: isRtl,
+                                      tabular: true,
+                                      ltrValue: true,
+                                    ),
+                                    const SizedBox(height: 6),
+                                    _DiagMetricRow(
+                                      label: strings.packetLoss,
+                                      value: BriskDigits.localize(
+                                        '${diag.packetsLost}',
+                                        isPersian: isRtl,
+                                      ),
+                                      isRtl: isRtl,
+                                      tabular: true,
+                                    ),
+                                  ],
+                                  if (mediaLine.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: c.surface2,
+                                        borderRadius: BriskRadius.sm,
+                                        border: Border.all(color: c.borderSubtle),
+                                      ),
+                                      child: Text(
+                                        mediaLine,
+                                        key: const ValueKey('call_diagnostics_media_stats'),
+                                        textDirection: TextDirection.ltr,
+                                        style: BriskType.mono(color: c.textPrimary)
+                                            .copyWith(fontSize: 11.5),
+                                      ),
+                                    ),
+                                  ],
+                                  if (detailLine.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      detailLine,
+                                      key: const ValueKey('call_diagnostics_status_detail'),
+                                      style: BriskType.caption(
+                                        isPersian: isRtl,
+                                        color: c.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                  if (!hasAudioNumbers &&
+                                      mediaLine.isEmpty &&
+                                      detailLine.isEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      strings.noLiveStatsYet,
+                                      style: BriskType.caption(
+                                        isPersian: isRtl,
+                                        color: c.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            Divider(height: 1, color: c.borderSubtle),
+                            _ExportDiagnosticsActionRow(
+                              recorder: call.diagnosticsRecorder,
+                              buttonKey: const ValueKey(
+                                'call-diagnostics-popover-export-btn',
+                              ),
+                              isRtl: isRtl,
+                              useThemeColors: true,
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DiagMetricRow extends StatelessWidget {
+  const _DiagMetricRow({
+    required this.label,
+    required this.value,
+    required this.isRtl,
+    this.valueColor,
+    this.tabular = false,
+    this.ltrValue = false,
+  });
+
+  final String label;
+  final String value;
+  final bool isRtl;
+  final Color? valueColor;
+  final bool tabular;
+  final bool ltrValue;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: BriskType.caption(
+              isPersian: isRtl,
+              color: c.textSecondary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          value,
+          textDirection: ltrValue ? TextDirection.ltr : null,
+          style: BriskType.caption(
+            isPersian: isRtl && !ltrValue,
+            color: valueColor ?? c.textPrimary,
+            weight: FontWeight.w600,
+            tabular: tabular,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1862,6 +2725,8 @@ class _ResponsiveVideoTile extends StatelessWidget {
     this.isMuted = false,
     this.activeHalo = false,
     this.compact = false,
+    this.hasLiveVideoFrame = true,
+    this.videoOffFallback,
   });
 
   final RTCVideoRenderer renderer;
@@ -1877,6 +2742,8 @@ class _ResponsiveVideoTile extends StatelessWidget {
   final bool isMuted;
   final bool activeHalo;
   final bool compact;
+  final bool hasLiveVideoFrame;
+  final Widget? videoOffFallback;
 
   @override
   Widget build(BuildContext context) {
@@ -1893,6 +2760,8 @@ class _ResponsiveVideoTile extends StatelessWidget {
           isMuted: isMuted,
           activeHalo: activeHalo,
           compact: compact,
+          hasLiveVideoFrame: hasLiveVideoFrame,
+          videoOffFallback: videoOffFallback,
         );
       },
     );
@@ -1909,6 +2778,8 @@ class _VideoFrameTile extends StatelessWidget {
     this.isMuted = false,
     this.activeHalo = false,
     this.compact = false,
+    this.hasLiveVideoFrame = true,
+    this.videoOffFallback,
   });
 
   final RTCVideoRenderer renderer;
@@ -1919,12 +2790,15 @@ class _VideoFrameTile extends StatelessWidget {
   final bool isMuted;
   final bool activeHalo;
   final bool compact;
+  final bool hasLiveVideoFrame;
+  final Widget? videoOffFallback;
 
   @override
   Widget build(BuildContext context) {
+    final showFallback = !hasLiveVideoFrame && videoOffFallback != null;
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF0D1117),
+        color: const Color(0xFF101724),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: activeHalo ? context.briskColors.glacierAccent : Colors.white12,
@@ -1940,17 +2814,21 @@ class _VideoFrameTile extends StatelessWidget {
             mirror: mirror,
             objectFit: objectFit,
           ),
-          if (isMuted)
+          if (showFallback)
+            Positioned.fill(child: videoOffFallback!)
+          else ...[
+            if (isMuted)
+              Positioned(
+                right: compact ? 8 : 12,
+                top: compact ? 8 : 12,
+                child: _MutedBadge(compact: compact),
+              ),
             Positioned(
-              right: compact ? 8 : 12,
-              top: compact ? 8 : 12,
-              child: _MutedBadge(compact: compact),
+              left: compact ? 8 : 12,
+              bottom: compact ? 8 : 12,
+              child: _TileBadge(label: label),
             ),
-          Positioned(
-            left: compact ? 8 : 12,
-            bottom: compact ? 8 : 12,
-            child: _TileBadge(label: label),
-          ),
+          ],
         ],
       ),
     );
@@ -1959,92 +2837,223 @@ class _VideoFrameTile extends StatelessWidget {
 
 class _AvatarTile extends StatelessWidget {
   const _AvatarTile({
+    super.key,
     required this.peerName,
     required this.subtitle,
     required this.accent,
-    this.statusDetail = '',
+    this.secondaryUserId,
+    this.avatarSeed = '',
+    this.avatarBytes,
+    this.avatarKeyStr,
+    this.avatarLoader,
+    this.avatarKey,
+    this.nameKey,
+    this.mxidKey,
     this.isMuted = false,
     this.compact = false,
     this.activeHalo = false,
+    this.showCameraOffPill = false,
+    this.isRtl = false,
   });
 
   final String peerName;
+  final String? secondaryUserId;
+  final String avatarSeed;
+  final Uint8List? avatarBytes;
+  final String? avatarKeyStr;
+  final Future<Uint8List?> Function()? avatarLoader;
+  final Key? avatarKey;
+  final Key? nameKey;
+  final Key? mxidKey;
   final String subtitle;
   final Color accent;
-  final String statusDetail;
   final bool isMuted;
   final bool compact;
   final bool activeHalo;
+  final bool showCameraOffPill;
+  final bool isRtl;
 
   @override
   Widget build(BuildContext context) {
+    final seed = avatarSeed.isNotEmpty ? avatarSeed : peerName;
+    final mxid = secondaryUserId?.trim();
+    final hasMxid = mxid != null &&
+        mxid.isNotEmpty &&
+        mxid.toLowerCase() != peerName.trim().toLowerCase();
+
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF101824),
+        color: const Color(0xFF101724),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: activeHalo ? accent.withValues(alpha: 0.48) : Colors.white12,
           width: activeHalo ? 1.5 : 1,
         ),
       ),
-      child: Stack(
-        children: [
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircleAvatar(
-                    radius: compact ? 24 : 42,
-                    backgroundColor: accent,
-                    child: Text(
-                      _peerInitial(peerName),
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: compact ? 18 : 30,
-                        fontWeight: FontWeight.w700,
+      child: LayoutBuilder(
+        builder: (_, box) {
+          final isTight = compact || box.maxHeight < 170 || box.maxWidth < 210;
+          final avatarSize = isTight
+              ? (math.min(box.maxWidth, box.maxHeight) * 0.44).clamp(28.0, 50.0)
+              : (math.min(box.maxWidth, box.maxHeight) * 0.24).clamp(68.0, 96.0);
+          final maxContentW = math.max(72.0, box.maxWidth - (isTight ? 16.0 : 32.0));
+
+          return Stack(
+            children: [
+              Center(
+                child: Padding(
+                  padding: EdgeInsets.all(isTight ? 8 : 18),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxContentW),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: EdgeInsets.all(isTight ? 2.5 : 4.5),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: activeHalo
+                                    ? accent.withValues(alpha: 0.5)
+                                    : Colors.white.withValues(alpha: 0.16),
+                                width: isTight ? 1.5 : 2.0,
+                              ),
+                            ),
+                            child: BriskAvatar(
+                              key: avatarKey,
+                              initials: BriskAvatarHelper.initialsFor(peerName),
+                              color: BriskAvatarHelper.toneFor(
+                                seed,
+                                BriskColors.dark,
+                              ),
+                              size: avatarSize,
+                              fontSize: (avatarSize * 0.36).clamp(12.0, 34.0),
+                              borderColor: Colors.white.withValues(alpha: 0.14),
+                              imageBytes: avatarBytes,
+                              imageKey: avatarKeyStr,
+                              imageLoader: avatarLoader,
+                            ),
+                          ),
+                          SizedBox(height: isTight ? 6 : 14),
+                          Text(
+                            peerName,
+                            key: nameKey,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            textDirection:
+                                _looksLikeMatrixId(peerName) ? TextDirection.ltr : null,
+                            style: TextStyle(
+                              fontFamily: BriskType.fontFamily,
+                              color: Colors.white,
+                              fontSize: isTight ? 12 : 20,
+                              fontWeight: isTight ? FontWeight.w600 : FontWeight.w700,
+                              letterSpacing: isRtl && !_looksLikeMatrixId(peerName)
+                                  ? 0.0
+                                  : -0.2,
+                            ),
+                          ),
+                          if (!isTight && hasMxid) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              mxid,
+                              key: mxidKey,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              textDirection: TextDirection.ltr,
+                              style: const TextStyle(
+                                fontFamily: BriskType.fontFamily,
+                                color: Color(0xFF94A3B8),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w400,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                          if (!isTight && subtitle.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 4.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1A2436),
+                                borderRadius: BriskRadius.full,
+                                border: Border.all(color: Colors.white12),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (showCameraOffPill) ...[
+                                    const Icon(
+                                      LucideIcons.videoOff,
+                                      size: 12.5,
+                                      color: Colors.white70,
+                                    ),
+                                    const SizedBox(width: 5),
+                                  ],
+                                  Flexible(
+                                    child: Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontFamily: BriskType.fontFamily,
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        fontFeatures: [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ] else if (isTight && showCameraOffPill) ...[
+                            const SizedBox(height: 2),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  LucideIcons.videoOff,
+                                  size: 10.5,
+                                  color: Colors.white60,
+                                ),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontFamily: BriskType.fontFamily,
+                                      color: Colors.white60,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),
-                  SizedBox(height: compact ? 8 : 12),
-                  Text(
-                    peerName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: compact ? 12.5 : 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (subtitle.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: TextStyle(color: Colors.white60, fontSize: compact ? 11 : 12.5),
-                    ),
-                  ],
-                  if (!compact && statusDetail.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      statusDetail,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white38, fontSize: 11),
-                    ),
-                  ],
-                ],
+                ),
               ),
-            ),
-          ),
-          if (isMuted)
-            Positioned(
-              right: compact ? 8 : 12,
-              top: compact ? 8 : 12,
-              child: _MutedBadge(compact: compact),
-            ),
-        ],
+              if (isMuted)
+                Positioned(
+                  right: compact ? 8 : 12,
+                  top: compact ? 8 : 12,
+                  child: _MutedBadge(compact: compact),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2363,9 +3372,17 @@ class _DevicePickerPopover extends StatelessWidget {
 }
 
 class _ExportDiagnosticsActionRow extends StatefulWidget {
-  const _ExportDiagnosticsActionRow({required this.recorder});
+  const _ExportDiagnosticsActionRow({
+    required this.recorder,
+    this.buttonKey = const ValueKey('call-popover-export-diagnostics-btn'),
+    this.isRtl = false,
+    this.useThemeColors = false,
+  });
 
   final CallDiagnosticsRecorder recorder;
+  final Key buttonKey;
+  final bool isRtl;
+  final bool useThemeColors;
 
   @override
   State<_ExportDiagnosticsActionRow> createState() =>
@@ -2395,41 +3412,54 @@ class _ExportDiagnosticsActionRowState
         final name = res.path == null
             ? 'diagnostics.json'
             : res.path!.split(RegExp(r'[/\\]')).last;
-        _status = 'Saved $name';
+        _status = widget.isRtl ? 'ذخیره شد: $name' : 'Saved $name';
       } else {
-        _status = 'Export failed';
+        _status = widget.isRtl ? 'خروجی ناموفق بود' : 'Export failed';
       }
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final titleColor = widget.useThemeColors ? c.textPrimary : Colors.white;
+    final subColor = widget.useThemeColors ? c.textMuted : Colors.white54;
+    final iconColor = widget.useThemeColors ? c.textSecondary : Colors.white70;
+    final titleLabel =
+        widget.isRtl ? 'خروجی عیب‌یابی تماس' : 'Export call diagnostics';
+    final defaultSub = widget.isRtl
+        ? 'فقط آمار صوت و شبکه (بدون IP یا توکن)'
+        : 'Audio & network stats only (no IPs or tokens)';
+    final btnLabel = _exporting
+        ? (widget.isRtl ? 'در حال ذخیره…' : 'Saving…')
+        : (widget.isRtl ? 'خروجی' : 'Export');
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+      padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
       child: Row(
         children: [
-          const Icon(LucideIcons.fileDown, color: Colors.white70, size: 17),
+          Icon(LucideIcons.fileDown, color: iconColor, size: 17),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'Export call diagnostics',
+                Text(
+                  titleLabel,
                   style: TextStyle(
-                    color: Colors.white,
+                    fontFamily: BriskType.fontFamily,
+                    color: titleColor,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w500,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  _status ?? 'Audio & network stats only (no IPs or tokens)',
+                  _status ?? defaultSub,
                   style: TextStyle(
-                    color: _status == null
-                        ? Colors.white54
-                        : const Color(0xFF4ADE80),
+                    fontFamily: BriskType.fontFamily,
+                    color: _status == null ? subColor : c.statusOnline,
                     fontSize: 11,
                   ),
                   maxLines: 1,
@@ -2439,9 +3469,9 @@ class _ExportDiagnosticsActionRowState
             ),
           ),
           TextButton(
-            key: const ValueKey('call-popover-export-diagnostics-btn'),
+            key: widget.buttonKey,
             onPressed: _exporting ? null : _export,
-            child: Text(_exporting ? 'Saving…' : 'Export'),
+            child: Text(btnLabel),
           ),
         ],
       ),

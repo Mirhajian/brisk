@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -6,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/emoji/brisk_emoji.dart';
 import '../../core/emoji/emoji_catalog.dart';
+import '../../services/sticker_store.dart';
 import '../design/design_system.dart';
 import 'motion.dart';
 
@@ -15,13 +17,17 @@ import 'motion.dart';
 ///   Emoji 3D WebP assets on all other platforms.
 /// - Always outputs **standard Unicode** via [onSelectEmoji] so every Matrix
 ///   client remains compatible.
-/// - The **Stickers** tab is intentionally reserved with a calm empty state
-///   (no placeholder packs, no emoji-as-stickers). Stickers received from
-///   others continue to render inside chat timelines.
+/// - The **Stickers** tab mounts [StickerPackStore]: showing a calm empty state
+///   with an import action when no packs are installed, and pack tabs plus a
+///   responsive sticker grid when offline packs are available.
 class ExpressionPanel extends StatefulWidget {
   const ExpressionPanel({
     super.key,
     required this.onSelectEmoji,
+    this.onStickerSelected,
+    this.stickerStore,
+    this.stickerPacks,
+    this.onImportStickerPack,
     this.onClose,
     this.animationsEnabled = true,
     this.reserveTrafficLightSpace = false,
@@ -33,6 +39,10 @@ class ExpressionPanel extends StatefulWidget {
   });
 
   final ValueChanged<String> onSelectEmoji;
+  final ValueChanged<StickerPackItem>? onStickerSelected;
+  final StickerPackStore? stickerStore;
+  final List<StickerPack>? stickerPacks;
+  final Future<void> Function()? onImportStickerPack;
   final VoidCallback? onClose;
   final bool animationsEnabled;
   final bool reserveTrafficLightSpace;
@@ -63,18 +73,44 @@ class _ExpressionPanelState extends State<ExpressionPanel> {
   int _skinTone = 0;
   bool _showSkinToneBar = false;
   List<String> _recentEmojis = const [];
+  String? _selectedPackId;
+
+  StickerPackStore get _stickerStore =>
+      widget.stickerStore ?? StickerPackStore.instance;
+
+  List<StickerPack> get _effectivePacks =>
+      widget.stickerPacks ?? _stickerStore.packs;
 
   @override
   void initState() {
     super.initState();
     BriskEmojiCatalog.instance.addListener(_onCatalogUpdated);
+    _stickerStore.addListener(_onStickerStoreUpdated);
     unawaited(BriskEmojiCatalog.instance.ensureLoaded());
+    if (widget.stickerPacks == null && !_stickerStore.loaded) {
+      unawaited(_stickerStore.load());
+    }
     unawaited(_loadPrefs());
+  }
+
+  @override
+  void didUpdateWidget(covariant ExpressionPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldStore = oldWidget.stickerStore ?? StickerPackStore.instance;
+    final newStore = _stickerStore;
+    if (oldStore != newStore) {
+      oldStore.removeListener(_onStickerStoreUpdated);
+      newStore.addListener(_onStickerStoreUpdated);
+      if (widget.stickerPacks == null && !newStore.loaded) {
+        unawaited(newStore.load());
+      }
+    }
   }
 
   @override
   void dispose() {
     BriskEmojiCatalog.instance.removeListener(_onCatalogUpdated);
+    _stickerStore.removeListener(_onStickerStoreUpdated);
     _searchController.dispose();
     _gridScrollController.dispose();
     super.dispose();
@@ -82,6 +118,21 @@ class _ExpressionPanelState extends State<ExpressionPanel> {
 
   void _onCatalogUpdated() {
     if (mounted) setState(() {});
+  }
+
+  void _onStickerStoreUpdated() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _handleImportStickerPack() async {
+    if (widget.onImportStickerPack != null) {
+      await widget.onImportStickerPack!();
+      return;
+    }
+    final imported = await _stickerStore.importZip();
+    if (imported != null && mounted) {
+      setState(() => _selectedPackId = imported.id);
+    }
   }
 
   Future<void> _loadPrefs() async {
@@ -342,7 +393,7 @@ class _ExpressionPanelState extends State<ExpressionPanel> {
             Expanded(
               child: _tab == _ExpressionTab.emoji
                   ? _buildEmojiBody(c, isRtl)
-                  : _buildStickersEmptyState(c, isRtl),
+                  : _buildStickersBody(c, isRtl),
             ),
           ],
         ),
@@ -653,6 +704,136 @@ class _ExpressionPanelState extends State<ExpressionPanel> {
     );
   }
 
+  Widget _buildStickersBody(BriskColors c, bool isRtl) {
+    final packs = _effectivePacks;
+    if (packs.isEmpty) {
+      return _buildStickersEmptyState(c, isRtl);
+    }
+
+    final activePack = packs.firstWhere(
+      (p) => p.id == _selectedPackId,
+      orElse: () => packs.first,
+    );
+
+    return Column(
+      key: const ValueKey('expression_tab_stickers'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Installed sticker pack tab strip + add pack action
+        SizedBox(
+          height: 40,
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  key: const ValueKey('sticker_pack_tabs'),
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: BriskSpacing.sp8,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    children: [
+                      for (final pack in packs)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(end: 4),
+                          child: _StickerPackTabChip(
+                            key: ValueKey('sticker_pack_tab_${pack.id}'),
+                            pack: pack,
+                            selected: pack.id == activePack.id,
+                            isRtl: isRtl,
+                            animationsEnabled: widget.animationsEnabled,
+                            onTap: () =>
+                                setState(() => _selectedPackId = pack.id),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: BriskSpacing.sp4),
+                child: BriskIconButton(
+                  key: const ValueKey('sticker_import_pack_btn'),
+                  tooltip:
+                      isRtl ? 'افزودن بسته استیکر' : 'Import sticker pack',
+                  size: 32,
+                  color: c.textSecondary,
+                  icon: const Icon(LucideIcons.plus, size: 16),
+                  onPressed: () => unawaited(_handleImportStickerPack()),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Divider(height: 1, thickness: 1, color: c.borderSubtle),
+        Expanded(
+          child: activePack.items.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(BriskSpacing.sp16),
+                    child: Text(
+                      isRtl
+                          ? 'این بسته استیکری ندارد.'
+                          : 'This pack has no stickers.',
+                      style: BriskType.caption(
+                        isPersian: isRtl,
+                        color: c.textMuted,
+                      ),
+                    ),
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (ctx, box) {
+                    final cols = (box.maxWidth / 76).floor().clamp(3, 6);
+                    return GridView.builder(
+                      key: ValueKey('sticker_pack_grid_${activePack.id}'),
+                      padding: const EdgeInsets.all(BriskSpacing.sp8),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        mainAxisSpacing: BriskSpacing.sp8,
+                        crossAxisSpacing: BriskSpacing.sp8,
+                      ),
+                      itemCount: activePack.items.length,
+                      itemBuilder: (_, idx) {
+                        final item = activePack.items[idx];
+                        return Material(
+                          color: Colors.transparent,
+                          borderRadius: BriskRadius.md,
+                          child: InkWell(
+                            key: ValueKey('sticker_item_${item.id}'),
+                            borderRadius: BriskRadius.md,
+                            onTap: () => widget.onStickerSelected?.call(item),
+                            child: Tooltip(
+                              message: item.name,
+                              waitDuration: const Duration(milliseconds: 500),
+                              child: Padding(
+                                padding: const EdgeInsets.all(6),
+                                child: Image.file(
+                                  File(item.filePath),
+                                  fit: BoxFit.contain,
+                                  cacheWidth: 192,
+                                  errorBuilder: (_, _, _) => Center(
+                                    child: Icon(
+                                      LucideIcons.sticker,
+                                      size: 28,
+                                      color: c.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildStickersEmptyState(BriskColors c, bool isRtl) {
     return Center(
       key: const ValueKey('expression_tab_stickers'),
@@ -695,6 +876,49 @@ class _ExpressionPanelState extends State<ExpressionPanel> {
                 style: BriskType.caption(
                   isPersian: isRtl,
                   color: c.textSecondary,
+                ),
+              ),
+              const SizedBox(height: BriskSpacing.sp16),
+              Material(
+                color: c.surface2,
+                borderRadius: BriskRadius.md,
+                child: InkWell(
+                  key: const ValueKey('sticker_import_pack_btn'),
+                  borderRadius: BriskRadius.md,
+                  onTap: () => unawaited(_handleImportStickerPack()),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: BriskSpacing.sp12,
+                      vertical: BriskSpacing.sp8,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BriskRadius.md,
+                      border: Border.all(color: c.borderSubtle),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          LucideIcons.plus,
+                          size: 15,
+                          color: c.brandText,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            isRtl ? 'افزودن بسته استیکر' : 'Import sticker pack',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: BriskType.caption(
+                              isPersian: isRtl,
+                              color: c.textPrimary,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -812,6 +1036,91 @@ class _CategoryIconBtn extends StatelessWidget {
             icon,
             size: 16,
             color: active ? c.brandPrimary : c.textMuted,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StickerPackTabChip extends StatelessWidget {
+  const _StickerPackTabChip({
+    super.key,
+    required this.pack,
+    required this.selected,
+    required this.isRtl,
+    required this.onTap,
+    this.animationsEnabled = true,
+  });
+
+  final StickerPack pack;
+  final bool selected;
+  final bool isRtl;
+  final VoidCallback onTap;
+  final bool animationsEnabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final duration = BriskMotion.isEnabled(
+      context,
+      settingEnabled: animationsEnabled,
+    )
+        ? BriskDurations.switchRoom
+        : Duration.zero;
+    final previewPath = pack.items.isNotEmpty ? pack.items.first.filePath : null;
+
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BriskRadius.sm,
+      child: InkWell(
+        borderRadius: BriskRadius.sm,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: duration,
+          curve: BriskCurves.easeOut,
+          constraints: const BoxConstraints(maxWidth: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: selected ? c.brandSubtle : Colors.transparent,
+            borderRadius: BriskRadius.sm,
+            border: Border.all(
+              color: selected ? c.borderSelected : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (previewPath != null) ...[
+                SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: Image.file(
+                    File(previewPath),
+                    fit: BoxFit.contain,
+                    cacheWidth: 48,
+                    errorBuilder: (_, _, _) => Icon(
+                      LucideIcons.sticker,
+                      size: 14,
+                      color: selected ? c.brandPrimary : c.textMuted,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Flexible(
+                child: Text(
+                  pack.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.caption(
+                    isPersian: isRtl,
+                    color: selected ? c.brandPrimary : c.textSecondary,
+                    weight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

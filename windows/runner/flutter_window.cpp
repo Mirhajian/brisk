@@ -9,16 +9,24 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
+
+#pragma warning(push, 0)
+#include <flutter_webrtc/flutter_web_r_t_c_plugin.h>
+#include <flutter_webrtc.h>
+#pragma warning(pop)
 
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
@@ -37,11 +45,117 @@ constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
 constexpr DWORD kDwmwaWindowCornerPreference = 33;
 constexpr DWORD kDwmwcpRound = 2;
 
-// Logical dimensions (96 DPI) for the floating call HUD.
-constexpr int kMiniLogicalWidth = 280;
-constexpr int kMiniLogicalHeight = 148;
+// Logical dimensions (96 DPI) for the floating call HUD (16:9 video friendly).
+constexpr int kMiniLogicalWidth = 304;
+constexpr int kMiniLogicalHeight = 188;
 constexpr int kMiniEdgeMargin = 16;
 constexpr int kMiniSnapThreshold = 48;
+constexpr UINT kMiniFrameReadyMessage = WM_APP + 2;
+constexpr ULONGLONG kMiniFrameMinIntervalMs = 30;  // ~33 fps cap
+
+void RotateBgra32(const uint8_t* src, int src_w, int src_h, int rotation_deg,
+                  std::vector<uint8_t>* dst, int* dst_w, int* dst_h) {
+  if (rotation_deg == 90) {
+    *dst_w = src_h;
+    *dst_h = src_w;
+    dst->resize(static_cast<size_t>(*dst_w) * static_cast<size_t>(*dst_h) * 4u);
+    const auto* sp = reinterpret_cast<const uint32_t*>(src);
+    auto* dp = reinterpret_cast<uint32_t*>(dst->data());
+    for (int y = 0; y < src_h; ++y) {
+      for (int x = 0; x < src_w; ++x) {
+        const int nx = src_h - 1 - y;
+        const int ny = x;
+        dp[ny * (*dst_w) + nx] = sp[y * src_w + x];
+      }
+    }
+    return;
+  }
+  if (rotation_deg == 180) {
+    *dst_w = src_w;
+    *dst_h = src_h;
+    dst->resize(static_cast<size_t>(src_w) * static_cast<size_t>(src_h) * 4u);
+    const auto* sp = reinterpret_cast<const uint32_t*>(src);
+    auto* dp = reinterpret_cast<uint32_t*>(dst->data());
+    const int total = src_w * src_h;
+    for (int i = 0; i < total; ++i) {
+      dp[total - 1 - i] = sp[i];
+    }
+    return;
+  }
+  if (rotation_deg == 270) {
+    *dst_w = src_h;
+    *dst_h = src_w;
+    dst->resize(static_cast<size_t>(*dst_w) * static_cast<size_t>(*dst_h) * 4u);
+    const auto* sp = reinterpret_cast<const uint32_t*>(src);
+    auto* dp = reinterpret_cast<uint32_t*>(dst->data());
+    for (int y = 0; y < src_h; ++y) {
+      for (int x = 0; x < src_w; ++x) {
+        const int nx = y;
+        const int ny = src_w - 1 - x;
+        dp[ny * (*dst_w) + nx] = sp[y * src_w + x];
+      }
+    }
+    return;
+  }
+  *dst_w = src_w;
+  *dst_h = src_h;
+  dst->assign(src, src + static_cast<size_t>(src_w) * static_cast<size_t>(src_h) * 4u);
+}
+
+void DrawBgraAspectFill(HDC hdc, const RECT& dst, const uint8_t* bgra,
+                        int src_w, int src_h, bool mirror_x) noexcept {
+  const int dst_w = dst.right - dst.left;
+  const int dst_h = dst.bottom - dst.top;
+  if (bgra == nullptr || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+    return;
+  }
+
+  // Center-crop source rectangle to match destination aspect ratio (cover).
+  const double src_aspect =
+      static_cast<double>(src_w) / static_cast<double>(src_h);
+  const double dst_aspect =
+      static_cast<double>(dst_w) / static_cast<double>(dst_h);
+  int crop_x = 0;
+  int crop_y = 0;
+  int crop_w = src_w;
+  int crop_h = src_h;
+  if (src_aspect > dst_aspect) {
+    crop_w = (std::max)(1, static_cast<int>(std::lround(src_h * dst_aspect)));
+    if (crop_w > src_w) crop_w = src_w;
+    crop_x = (src_w - crop_w) / 2;
+  } else if (src_aspect < dst_aspect) {
+    crop_h = (std::max)(1, static_cast<int>(std::lround(src_w / dst_aspect)));
+    if (crop_h > src_h) crop_h = src_h;
+    crop_y = (src_h - crop_h) / 2;
+  }
+
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = src_w;
+  bmi.bmiHeader.biHeight = -src_h;  // Top-down BGRA32 DIB
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  const int old_mode = ::SetStretchBltMode(hdc, HALFTONE);
+  ::SetBrushOrgEx(hdc, 0, 0, nullptr);
+  const int draw_x = mirror_x ? (dst.left + dst_w) : dst.left;
+  const int draw_w = mirror_x ? -dst_w : dst_w;
+  // For top-down DIBs with StretchDIBits, ySrc is measured from top when
+  // biHeight < 0 on modern Windows; pass src_y directly.
+  ::StretchDIBits(hdc, draw_x, dst.top, draw_w, dst_h, crop_x, crop_y, crop_w,
+                  crop_h, bgra, &bmi, DIB_RGB_COLORS, SRCCOPY);
+  ::SetStretchBltMode(hdc, old_mode);
+}
+
+std::wstring FirstDisplayInitial(const std::wstring& title) {
+  for (wchar_t ch : title) {
+    if (ch != L' ' && ch != L'\t' && ch != L'@' && ch != L'#') {
+      return std::wstring(1, ch);
+    }
+  }
+  return L"B";
+}
 
 int ScalePx(int dip, double scale) noexcept {
   return static_cast<int>(std::lround(static_cast<double>(dip) * scale));
@@ -569,6 +683,152 @@ bool WriteBytesToFile(const std::wstring& path,
 
 }  // namespace
 
+class FlutterWindow::MiniVideoSink
+    : public libwebrtc::RTCVideoRenderer<
+          libwebrtc::scoped_refptr<libwebrtc::RTCVideoFrame>> {
+ public:
+  MiniVideoSink() = default;
+  ~MiniVideoSink() override { Detach(); }
+
+  void SetTargetWindow(HWND hwnd) noexcept {
+    target_hwnd_.store(hwnd, std::memory_order_release);
+  }
+
+  bool Attach(const std::string& track_id) noexcept {
+    if (track_id.empty()) {
+      Detach();
+      return false;
+    }
+    if (track_.get() != nullptr && track_id_ == track_id) {
+      return true;
+    }
+    Detach();
+    auto* webrtc = FlutterWebRTCPluginSharedInstance();
+    if (webrtc == nullptr) {
+      return false;
+    }
+    libwebrtc::scoped_refptr<libwebrtc::RTCMediaTrack> media_track =
+        webrtc->MediaTrackForId(track_id);
+    if (media_track.get() == nullptr) {
+      return false;
+    }
+    auto* video_track =
+        static_cast<libwebrtc::RTCVideoTrack*>(media_track.get());
+    track_ = media_track;
+    video_track_ = video_track;
+    track_id_ = track_id;
+    video_track_->AddRenderer(this);
+    return true;
+  }
+
+  void Detach() noexcept {
+    if (video_track_ != nullptr) {
+      video_track_->RemoveRenderer(this);
+      video_track_ = nullptr;
+    }
+    track_ = nullptr;
+    track_id_.clear();
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      bgra_.clear();
+      width_ = 0;
+      height_ = 0;
+      has_frame_ = false;
+    }
+    paint_posted_.store(false, std::memory_order_release);
+  }
+
+  void OnFrame(
+      libwebrtc::scoped_refptr<libwebrtc::RTCVideoFrame> frame) override {
+    if (frame.get() == nullptr) {
+      return;
+    }
+    const ULONGLONG now = ::GetTickCount64();
+    if (now - last_frame_tick_ < kMiniFrameMinIntervalMs) {
+      return;
+    }
+    const int src_w = frame->width();
+    const int src_h = frame->height();
+    if (src_w <= 0 || src_h <= 0 || src_w > 4096 || src_h > 4096) {
+      return;
+    }
+    last_frame_tick_ = now;
+
+    const size_t byte_count =
+        static_cast<size_t>(src_w) * static_cast<size_t>(src_h) * 4u;
+    if (convert_scratch_.size() != byte_count) {
+      convert_scratch_.resize(byte_count);
+    }
+    // libwebrtc's kARGB maps to little-endian [B, G, R, A] in memory,
+    // matching Win32 32-bit BI_RGB top-down DIBs for StretchDIBits.
+    frame->ConvertToARGB(libwebrtc::RTCVideoFrame::Type::kARGB,
+                         convert_scratch_.data(), 0, src_w, src_h);
+
+    const int rot = static_cast<int>(frame->rotation());
+    int out_w = src_w;
+    int out_h = src_h;
+    if (rot == 90 || rot == 180 || rot == 270) {
+      RotateBgra32(convert_scratch_.data(), src_w, src_h, rot, &rotate_scratch_,
+                   &out_w, &out_h);
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      if (rot == 90 || rot == 180 || rot == 270) {
+        bgra_.swap(rotate_scratch_);
+      } else {
+        bgra_.swap(convert_scratch_);
+      }
+      width_ = out_w;
+      height_ = out_h;
+      has_frame_ = true;
+    }
+
+    HWND hwnd = target_hwnd_.load(std::memory_order_acquire);
+    if (hwnd != nullptr &&
+        !paint_posted_.exchange(true, std::memory_order_acq_rel)) {
+      ::PostMessageW(hwnd, kMiniFrameReadyMessage, 0, 0);
+    }
+  }
+
+  void ClearPaintPosted() noexcept {
+    paint_posted_.store(false, std::memory_order_release);
+  }
+
+  bool CopyLatestFrame(std::vector<uint8_t>* out_bgra, int* out_w,
+                       int* out_h) noexcept {
+    std::lock_guard<std::mutex> lock(frame_mutex_);
+    if (!has_frame_ || width_ <= 0 || height_ <= 0 || bgra_.empty()) {
+      return false;
+    }
+    *out_bgra = bgra_;
+    *out_w = width_;
+    *out_h = height_;
+    return true;
+  }
+
+ private:
+  std::atomic<HWND> target_hwnd_{nullptr};
+  std::atomic<bool> paint_posted_{false};
+  ULONGLONG last_frame_tick_ = 0;
+
+  // Accessed on UI thread only during Attach/Detach.
+  libwebrtc::scoped_refptr<libwebrtc::RTCMediaTrack> track_;
+  libwebrtc::RTCVideoTrack* video_track_ = nullptr;
+  std::string track_id_;
+
+  // Scratch buffers used exclusively on libwebrtc's OnFrame thread.
+  std::vector<uint8_t> convert_scratch_;
+  std::vector<uint8_t> rotate_scratch_;
+
+  // Shared latest frame read by PaintMiniWindow on the UI thread.
+  std::mutex frame_mutex_;
+  std::vector<uint8_t> bgra_;
+  int width_ = 0;
+  int height_ = 0;
+  bool has_frame_ = false;
+};
+
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
@@ -852,15 +1112,22 @@ void FlutterWindow::HandleMiniPanelMethodCall(
   }
 
   if (method == "updateMiniFrame" || method == "startScreenShareService" ||
-      method == "stopScreenShareService" || method == "detachMiniVideo" ||
-      method == "clearMiniFrame" || method == "updateMiniLocalFrame" ||
-      method == "clearMiniLocalFrame" || method == "startDrag") {
+      method == "stopScreenShareService" || method == "clearMiniFrame" ||
+      method == "updateMiniLocalFrame" || method == "clearMiniLocalFrame" ||
+      method == "startDrag") {
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "detachMiniVideo") {
+    DetachMiniVideoTracks();
     result->Success(flutter::EncodableValue(true));
     return;
   }
 
   if (method == "attachMiniVideo") {
-    result->Success(flutter::EncodableValue(false));
+    AttachMiniVideoTracks(args);
+    result->Success(flutter::EncodableValue(true));
     return;
   }
 
@@ -1082,6 +1349,7 @@ void FlutterWindow::UpdateMiniWindow(const flutter::EncodableMap* args) {
 }
 
 void FlutterWindow::HideMiniWindow() noexcept {
+  DetachMiniVideoTracks();
   if (mini_hwnd_ == nullptr) {
     return;
   }
@@ -1103,6 +1371,9 @@ void FlutterWindow::SetMiniAlwaysOnTop(bool enabled) noexcept {
 }
 
 void FlutterWindow::DestroyMiniWindow() noexcept {
+  DetachMiniVideoTracks();
+  mini_remote_sink_.reset();
+  mini_local_sink_.reset();
   if (mini_hwnd_ != nullptr) {
     HWND to_destroy = mini_hwnd_;
     mini_hwnd_ = nullptr;
@@ -1117,6 +1388,50 @@ void FlutterWindow::DestroyMiniWindow() noexcept {
   mini_tracking_mouse_ = false;
   mini_hover_button_ = MiniButtonId::kNone;
   mini_pressed_button_ = MiniButtonId::kNone;
+}
+
+void FlutterWindow::AttachMiniVideoTracks(const flutter::EncodableMap* args) {
+  if (!mini_remote_sink_) {
+    mini_remote_sink_ = std::make_unique<MiniVideoSink>();
+  }
+  if (!mini_local_sink_) {
+    mini_local_sink_ = std::make_unique<MiniVideoSink>();
+  }
+  mini_remote_sink_->SetTargetWindow(mini_hwnd_);
+  mini_local_sink_->SetTargetWindow(mini_hwnd_);
+
+  const bool want_remote = GetBoolArg(args, "wantRemote").value_or(false);
+  const bool want_local = GetBoolArg(args, "wantLocal").value_or(false);
+  const std::string remote_id = GetStringArg(args, "remoteTrackId").value_or("");
+  const std::string local_id = GetStringArg(args, "localTrackId").value_or("");
+
+  if (want_remote && !remote_id.empty()) {
+    mini_remote_sink_->Attach(remote_id);
+  } else {
+    mini_remote_sink_->Detach();
+  }
+
+  if (want_local && !local_id.empty()) {
+    mini_local_sink_->Attach(local_id);
+  } else {
+    mini_local_sink_->Detach();
+  }
+
+  if (mini_hwnd_ != nullptr && ::IsWindow(mini_hwnd_) != FALSE) {
+    ::InvalidateRect(mini_hwnd_, nullptr, FALSE);
+  }
+}
+
+void FlutterWindow::DetachMiniVideoTracks() noexcept {
+  if (mini_remote_sink_) {
+    mini_remote_sink_->Detach();
+  }
+  if (mini_local_sink_) {
+    mini_local_sink_->Detach();
+  }
+  if (mini_hwnd_ != nullptr && ::IsWindow(mini_hwnd_) != FALSE) {
+    ::InvalidateRect(mini_hwnd_, nullptr, FALSE);
+  }
 }
 
 void FlutterWindow::LayoutMiniButtons(int width, int height,
@@ -1234,15 +1549,58 @@ void FlutterWindow::PaintMiniWindow(HWND hwnd) noexcept {
   HBITMAP mem_bmp = ::CreateCompatibleBitmap(screen_dc, width, height);
   HGDIOBJ old_bmp = ::SelectObject(mem_dc, mem_bmp);
 
-  // Dark Brisk surface (#0F172A) + subtle border (#334155).
+  // Dark Brisk surface (#0F172A) base background.
   HBRUSH bg_brush = ::CreateSolidBrush(RGB(15, 23, 42));
   ::FillRect(mem_dc, &client, bg_brush);
   ::DeleteObject(bg_brush);
 
-  // Subtle top header band (#141F36).
-  const int header_h = ScalePx(38, scale);
+  const int header_h = ScalePx(36, scale);
+  const int pill_top = mini_btn_mute_.top - ScalePx(7, scale);
+
+  // Copy latest remote/local video frames (if attached & producing frames).
+  std::vector<uint8_t> remote_bgra;
+  int remote_w = 0;
+  int remote_h = 0;
+  const bool has_remote_video =
+      mini_remote_sink_ != nullptr &&
+      mini_remote_sink_->CopyLatestFrame(&remote_bgra, &remote_w, &remote_h);
+
+  std::vector<uint8_t> local_bgra;
+  int local_w = 0;
+  int local_h = 0;
+  const bool has_local_video =
+      mini_local_sink_ != nullptr &&
+      mini_local_sink_->CopyLatestFrame(&local_bgra, &local_w, &local_h);
+
+  if (has_remote_video) {
+    DrawBgraAspectFill(mem_dc, client, remote_bgra.data(), remote_w, remote_h,
+                       false);
+  } else if (has_local_video) {
+    DrawBgraAspectFill(mem_dc, client, local_bgra.data(), local_w, local_h,
+                       true);
+  }
+
+  // Draw bottom-right local PiP tile when both remote and local video exist.
+  if (has_remote_video && has_local_video) {
+    const int pip_w = (std::max)(ScalePx(72, scale), (width * 28) / 100);
+    const int pip_h = (std::max)(ScalePx(46, scale), (pip_w * 10) / 16);
+    const int pip_margin = ScalePx(8, scale);
+    RECT pip_rect{width - pip_margin - pip_w, pill_top - pip_margin - pip_h,
+                  width - pip_margin, pill_top - pip_margin};
+    if (pip_rect.top > header_h + ScalePx(4, scale)) {
+      RECT pip_border{pip_rect.left - 1, pip_rect.top - 1, pip_rect.right + 1,
+                      pip_rect.bottom + 1};
+      HBRUSH pip_frame_brush = ::CreateSolidBrush(RGB(148, 163, 184));
+      ::FillRect(mem_dc, &pip_border, pip_frame_brush);
+      ::DeleteObject(pip_frame_brush);
+      DrawBgraAspectFill(mem_dc, pip_rect, local_bgra.data(), local_w, local_h,
+                         true);
+    }
+  }
+
+  // Top header band (#141F36) stays legible over bright video frames.
   RECT header_rect{0, 0, width, header_h};
-  HBRUSH header_brush = ::CreateSolidBrush(RGB(20, 31, 54));
+  HBRUSH header_brush = ::CreateSolidBrush(RGB(15, 23, 42));
   ::FillRect(mem_dc, &header_rect, header_brush);
   ::DeleteObject(header_brush);
 
@@ -1287,21 +1645,41 @@ void FlutterWindow::PaintMiniWindow(HWND hwnd) noexcept {
   ::SelectObject(mem_dc, old_font);
   ::DeleteObject(title_font);
 
-  // Subtitle / timer text in center strip.
-  HFONT sub_font = ::CreateFontW(
-      -ScalePx(12, scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-  old_font = ::SelectObject(mem_dc, sub_font);
-  ::SetTextColor(mem_dc, RGB(148, 163, 184));
-  const int pill_top = mini_btn_mute_.top - ScalePx(7, scale);
-  RECT sub_rect{ScalePx(14, scale), header_h + ScalePx(4, scale),
-                width - ScalePx(14, scale), pill_top - ScalePx(4, scale)};
-  ::DrawTextW(mem_dc, mini_subtitle_.c_str(), -1, &sub_rect,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS |
-                  DT_NOPREFIX);
-  ::SelectObject(mem_dc, old_font);
-  ::DeleteObject(sub_font);
+  // When no video frame is active, render centered avatar circle + subtitle.
+  if (!has_remote_video && !has_local_video) {
+    const int body_h = pill_top - header_h;
+    const int avatar_d = (std::min)(ScalePx(46, scale), (std::max)(ScalePx(28, scale), body_h - ScalePx(32, scale)));
+    const int avatar_x = (width - avatar_d) / 2;
+    const int avatar_y = header_h + (std::max)(ScalePx(6, scale), (body_h - avatar_d - ScalePx(22, scale)) / 2);
+    RECT avatar_rect{avatar_x, avatar_y, avatar_x + avatar_d, avatar_y + avatar_d};
+    FillCircle(mem_dc, avatar_rect, RGB(37, 99, 235), RGB(59, 130, 246), 1);
+
+    HFONT avatar_font = ::CreateFontW(
+        -ScalePx(18, scale), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    old_font = ::SelectObject(mem_dc, avatar_font);
+    ::SetTextColor(mem_dc, RGB(255, 255, 255));
+    const std::wstring initial = FirstDisplayInitial(mini_title_);
+    ::DrawTextW(mem_dc, initial.c_str(), -1, &avatar_rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    ::SelectObject(mem_dc, old_font);
+    ::DeleteObject(avatar_font);
+
+    HFONT sub_font = ::CreateFontW(
+        -ScalePx(12, scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    old_font = ::SelectObject(mem_dc, sub_font);
+    ::SetTextColor(mem_dc, RGB(148, 163, 184));
+    RECT sub_rect{ScalePx(14, scale), avatar_rect.bottom + ScalePx(4, scale),
+                  width - ScalePx(14, scale), pill_top - ScalePx(4, scale)};
+    ::DrawTextW(mem_dc, mini_subtitle_.c_str(), -1, &sub_rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS |
+                    DT_NOPREFIX);
+    ::SelectObject(mem_dc, old_font);
+    ::DeleteObject(sub_font);
+  }
 
   // Top-right Pin button.
   const COLORREF pin_bg =
@@ -1394,6 +1772,16 @@ LRESULT FlutterWindow::HandleMiniMessage(HWND hwnd, UINT message, WPARAM wparam,
 
     case WM_PAINT:
       PaintMiniWindow(hwnd);
+      return 0;
+
+    case kMiniFrameReadyMessage:
+      if (mini_remote_sink_) {
+        mini_remote_sink_->ClearPaintPosted();
+      }
+      if (mini_local_sink_) {
+        mini_local_sink_->ClearPaintPosted();
+      }
+      ::InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
 
     case WM_DPICHANGED: {

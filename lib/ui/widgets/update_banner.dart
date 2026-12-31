@@ -96,7 +96,7 @@ String updatePlatformNote(
         ? 'پیش از باز کردن نصب‌کننده سیستم، اصالت فایل با SHA-256 بررسی می‌شود.'
         : 'Verifies SHA-256 before opening the system installer.',
     UpdatePlatform.macos || UpdatePlatform.windows => isPersian
-        ? 'فایل با SHA-256 بررسی می‌شود و سپس Brisk برای تکمیل نصب راه‌اندازی مجدد می‌شود.'
+        ? 'فایل با SHA-256 بررسی می‌شود و سپس بی‌ریسک برای تکمیل نصب راه‌اندازی مجدد می‌شود.'
         : 'Verifies SHA-256 and restarts Brisk to finish installing.',
     UpdatePlatform.unsupported => isPersian
         ? 'به‌روزرسانی خودکار در این پلتفرم در دسترس نیست.'
@@ -202,7 +202,7 @@ class _BannerBody extends StatelessWidget {
         iconFg = c.brandText;
         icon = LucideIcons.download;
         title = isPersian
-            ? 'نسخه جدید Brisk $versionLabel در دسترس است'
+            ? 'نسخه جدید بی‌ریسک $versionLabel در دسترس است'
             : 'Brisk $versionLabel is available';
         final sizeBytes = update.asset.sizeBytes;
         if (sizeBytes > 0) {
@@ -215,7 +215,7 @@ class _BannerBody extends StatelessWidget {
         iconFg = c.brandText;
         icon = LucideIcons.arrowDownToLine;
         title = isPersian
-            ? 'در حال دانلود Brisk $versionLabel'
+            ? 'در حال دانلود بی‌ریسک $versionLabel'
             : 'Downloading Brisk $versionLabel';
         subtitle = formatUpdateProgressLine(
           progress: service.downloadProgress,
@@ -242,10 +242,10 @@ class _BannerBody extends StatelessWidget {
         icon = LucideIcons.shieldCheck;
         title = isAndroid
             ? (isPersian
-                ? 'Brisk $versionLabel آماده است — برای نصب لمس کنید'
+                ? 'بی‌ریسک $versionLabel آماده است — برای نصب لمس کنید'
                 : 'Brisk $versionLabel is ready — Tap to install')
             : (isPersian
-                ? 'Brisk $versionLabel آماده است — برای نصب راه‌اندازی مجدد کنید'
+                ? 'بی‌ریسک $versionLabel آماده است — برای نصب راه‌اندازی مجدد کنید'
                 : 'Brisk $versionLabel is ready — Restart to install');
       case UpdateStatus.installing:
         bg = c.elevated;
@@ -256,7 +256,7 @@ class _BannerBody extends StatelessWidget {
         title = isAndroid
             ? (isPersian ? 'در حال باز کردن نصب‌کننده…' : 'Opening installer…')
             : (isPersian
-                ? 'در حال راه‌اندازی مجدد Brisk برای نصب…'
+                ? 'در حال راه‌اندازی مجدد بی‌ریسک برای نصب…'
                 : 'Restarting Brisk to install…');
       default:
         return const SizedBox.shrink();

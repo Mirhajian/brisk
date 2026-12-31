@@ -11,14 +11,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 String _sha256Hex(List<int> bytes) => sha256.convert(bytes).toString();
 
 AppUpdateInfo _sampleUpdate({
-  String version = '1.4.0',
-  String assetName = 'Brisk-macOS-arm64-v1.4.0.dmg',
+  String version = '1.6.0',
+  String assetName = 'Brisk-macOS-arm64-v1.6.0.dmg',
   String downloadUrl =
-      'https://github.com/Mirhajian/brisk/releases/download/v1.4.0/Brisk-macOS-arm64-v1.4.0.dmg',
+      'https://github.com/Mirhajian/brisk/releases/download/v1.6.0/Brisk-macOS-arm64-v1.6.0.dmg',
   int sizeBytes = 1024,
   bool includeChecksum = true,
   String checksumUrl =
-      'https://github.com/Mirhajian/brisk/releases/download/v1.4.0/Brisk-macOS-arm64-v1.4.0.dmg.sha256',
+      'https://github.com/Mirhajian/brisk/releases/download/v1.6.0/Brisk-macOS-arm64-v1.6.0.dmg.sha256',
 }) {
   return AppUpdateInfo(
     version: version,
@@ -57,8 +57,8 @@ void main() {
 
   group('version constants & semver comparison', () {
     test('constants match expected release identity', () {
-      expect(kBriskAppVersion, '1.3.1+6');
-      expect(kBriskAppVersionName, '1.3.1');
+      expect(kBriskAppVersion, '1.5.0+8');
+      expect(kBriskAppVersionName, '1.5.0');
       expect(kBriskGithubRepo, 'Mirhajian/brisk');
     });
 
@@ -66,20 +66,101 @@ void main() {
       expect(AppUpdateService.normalizeVersionName('v1.3.1+6'), '1.3.1');
       expect(AppUpdateService.normalizeVersionName('V2.0.0'), '2.0.0');
       expect(AppUpdateService.normalizeVersionName('1.3.1'), '1.3.1');
+      expect(
+        AppUpdateService.normalizeVersionName('v1.4.0-alpha.1+7'),
+        '1.4.0-alpha.1',
+      );
     });
 
-    test('compares semver versions accurately', () {
+    test('compares semver versions accurately including prerelease ordering', () {
       expect(AppUpdateService.isNewerVersion('v1.3.2', '1.3.1+6'), isTrue);
       expect(AppUpdateService.isNewerVersion('v1.4.0', '1.3.1+6'), isTrue);
       expect(AppUpdateService.isNewerVersion('2.0.0', '1.3.1+6'), isTrue);
+      expect(
+        AppUpdateService.isNewerVersion('v1.4.0-alpha.1', '1.3.1+6'),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isNewerVersion('v1.4.0-beta.1', '1.3.1+6'),
+        isTrue,
+      );
       expect(AppUpdateService.isNewerVersion('v1.3.1', '1.3.1+6'), isFalse);
       expect(AppUpdateService.isNewerVersion('v1.3.0', '1.3.1+6'), isFalse);
       expect(AppUpdateService.isNewerVersion('v1.2.9', '1.3.1+6'), isFalse);
       expect(
-        AppUpdateService.isNewerVersion('v1.4.0-beta.1', '1.3.1+6'),
+        AppUpdateService.isNewerVersion('v1.4.0-alpha.1', '1.4.0'),
         isFalse,
       );
       expect(AppUpdateService.isNewerVersion('invalid', '1.3.1+6'), isFalse);
+      expect(AppUpdateService.isNewerVersion('v1.4.0-', '1.3.1+6'), isFalse);
+      expect(
+        AppUpdateService.isNewerVersion('v1.4.0-alpha..1', '1.3.1+6'),
+        isFalse,
+      );
+    });
+
+    test('enforces SemVer 2.0.0 §11 prerelease precedence chain', () {
+      const chain = [
+        '1.3.1',
+        '1.4.0-1',
+        '1.4.0-alpha',
+        '1.4.0-alpha.1',
+        '1.4.0-alpha.2',
+        '1.4.0-alpha.10',
+        '1.4.0-alpha.beta',
+        '1.4.0-beta.1',
+        '1.4.0-rc.1',
+        '1.4.0',
+        '1.4.1-alpha.1',
+        '1.4.1',
+      ];
+
+      for (var i = 0; i < chain.length; i++) {
+        expect(
+          AppUpdateService.compareVersions(chain[i], chain[i]),
+          0,
+          reason: '${chain[i]} must equal itself',
+        );
+        expect(
+          AppUpdateService.isNewerVersion('v${chain[i]}', chain[i]),
+          isFalse,
+          reason: 'v${chain[i]} must not be newer than ${chain[i]}',
+        );
+        for (var j = i + 1; j < chain.length; j++) {
+          final older = chain[i];
+          final newer = chain[j];
+          expect(
+            AppUpdateService.compareVersions(older, newer),
+            lessThan(0),
+            reason: '$older must be < $newer',
+          );
+          expect(
+            AppUpdateService.compareVersions(newer, older),
+            greaterThan(0),
+            reason: '$newer must be > $older',
+          );
+          expect(
+            AppUpdateService.isNewerVersion('v$newer', '$older+7'),
+            isTrue,
+            reason: 'v$newer must be newer than $older+7',
+          );
+          expect(
+            AppUpdateService.isNewerVersion('v$older', '$newer+7'),
+            isFalse,
+            reason: 'v$older must not be newer than $newer+7',
+          );
+        }
+      }
+
+      // Build metadata is ignored for precedence.
+      expect(
+        AppUpdateService.compareVersions('1.4.0-alpha.1+10', '1.4.0-alpha.1+99'),
+        0,
+      );
+      expect(
+        AppUpdateService.isNewerVersion('v1.4.0-alpha.1+99', '1.4.0-alpha.1+10'),
+        isFalse,
+      );
     });
   });
 
@@ -185,7 +266,8 @@ void main() {
       );
     });
 
-    test('returns null for unsupported platform, drafts, and prereleases', () {
+    test('returns null for unsupported platform, drafts, and GitHub prereleases',
+        () {
       expect(
         AppUpdateService.parseReleaseJson(
           makeRelease(),
@@ -209,11 +291,141 @@ void main() {
       );
       expect(
         AppUpdateService.parseReleaseJson(
-          makeRelease(tag: 'v1.4.0-rc.1'),
+          makeRelease(tag: 'v1.4.0-alpha.1', prerelease: true),
           UpdatePlatform.macos,
         ),
         isNull,
       );
+      expect(
+        AppUpdateService.parseReleaseJson(
+          makeRelease(tag: 'v1.4.0-alpha.1', draft: true),
+          UpdatePlatform.macos,
+        ),
+        isNull,
+      );
+      expect(
+        AppUpdateService.parseReleaseJson(
+          makeRelease(tag: 'v1.4.0-'),
+          UpdatePlatform.macos,
+        ),
+        isNull,
+      );
+    });
+
+    test(
+        'accepts -alpha.N tag when GitHub draft and prerelease are false and matches platform assets',
+        () {
+      final alphaAssetsJson = <Map<String, dynamic>>[
+        {
+          'name': 'Brisk-macOS-arm64-v1.4.0-alpha.1.dmg',
+          'browser_download_url':
+              'https://github.com/Mirhajian/brisk/releases/download/v1.4.0-alpha.1/Brisk-macOS-arm64-v1.4.0-alpha.1.dmg',
+          'size': 50000000,
+        },
+        {
+          'name': 'Brisk-macOS-arm64-v1.4.0-alpha.1.dmg.sha256',
+          'browser_download_url':
+              'https://github.com/Mirhajian/brisk/releases/download/v1.4.0-alpha.1/Brisk-macOS-arm64-v1.4.0-alpha.1.dmg.sha256',
+          'size': 108,
+        },
+        {
+          'name': 'Brisk-Windows-x64-Setup-v1.4.0-alpha.1.exe',
+          'browser_download_url':
+              'https://github.com/Mirhajian/brisk/releases/download/v1.4.0-alpha.1/Brisk-Windows-x64-Setup-v1.4.0-alpha.1.exe',
+          'size': 45000000,
+        },
+        {
+          'name': 'Brisk-Windows-x64-Setup-v1.4.0-alpha.1.exe.sha256',
+          'browser_download_url':
+              'https://github.com/Mirhajian/brisk/releases/download/v1.4.0-alpha.1/Brisk-Windows-x64-Setup-v1.4.0-alpha.1.exe.sha256',
+          'size': 112,
+        },
+        {
+          'name': 'Brisk-Android-arm64-v1.4.0-alpha.1.apk',
+          'browser_download_url':
+              'https://github.com/Mirhajian/brisk/releases/download/v1.4.0-alpha.1/Brisk-Android-arm64-v1.4.0-alpha.1.apk',
+          'size': 35000000,
+        },
+        {
+          'name': 'Brisk-Android-arm64-v1.4.0-alpha.1.apk.sha256',
+          'browser_download_url':
+              'https://github.com/Mirhajian/brisk/releases/download/v1.4.0-alpha.1/Brisk-Android-arm64-v1.4.0-alpha.1.apk.sha256',
+          'size': 106,
+        },
+      ];
+
+      final mac = AppUpdateService.parseReleaseJson(
+        makeRelease(tag: 'v1.4.0-alpha.1', assets: alphaAssetsJson),
+        UpdatePlatform.macos,
+      );
+      expect(mac, isNotNull);
+      expect(mac!.version, '1.4.0-alpha.1');
+      expect(mac.tagName, 'v1.4.0-alpha.1');
+      expect(mac.asset.name, 'Brisk-macOS-arm64-v1.4.0-alpha.1.dmg');
+      expect(
+        mac.checksumAsset?.name,
+        'Brisk-macOS-arm64-v1.4.0-alpha.1.dmg.sha256',
+      );
+
+      final win = AppUpdateService.parseReleaseJson(
+        makeRelease(tag: 'v1.4.0-alpha.1', assets: alphaAssetsJson),
+        UpdatePlatform.windows,
+      );
+      expect(win, isNotNull);
+      expect(win!.asset.name, 'Brisk-Windows-x64-Setup-v1.4.0-alpha.1.exe');
+      expect(
+        win.checksumAsset?.name,
+        'Brisk-Windows-x64-Setup-v1.4.0-alpha.1.exe.sha256',
+      );
+
+      final android = AppUpdateService.parseReleaseJson(
+        makeRelease(tag: 'v1.4.0-alpha.1', assets: alphaAssetsJson),
+        UpdatePlatform.android,
+      );
+      expect(android, isNotNull);
+      expect(android!.asset.name, 'Brisk-Android-arm64-v1.4.0-alpha.1.apk');
+      expect(
+        android.checksumAsset?.name,
+        'Brisk-Android-arm64-v1.4.0-alpha.1.apk.sha256',
+      );
+    });
+
+    test('checkForUpdates upgrades alpha.1 -> alpha.2 -> final and blocks downgrade',
+        () async {
+      final alpha2 = _sampleUpdate(
+        version: '1.4.0-alpha.2',
+        assetName: 'Brisk-macOS-arm64-v1.4.0-alpha.2.dmg',
+      );
+      final onAlpha1 = AppUpdateService(
+        currentVersion: '1.4.0-alpha.1+7',
+        platformOverride: UpdatePlatform.macos,
+        releaseFetcher: () async => alpha2,
+      );
+      await onAlpha1.checkForUpdates(manual: true);
+      expect(onAlpha1.status, UpdateStatus.available);
+      expect(onAlpha1.availableUpdate?.version, '1.4.0-alpha.2');
+      onAlpha1.dispose();
+
+      final finalRelease = _sampleUpdate(version: '1.4.0');
+      final onAlpha2 = AppUpdateService(
+        currentVersion: '1.4.0-alpha.2+8',
+        platformOverride: UpdatePlatform.macos,
+        releaseFetcher: () async => finalRelease,
+      );
+      await onAlpha2.checkForUpdates(manual: true);
+      expect(onAlpha2.status, UpdateStatus.available);
+      expect(onAlpha2.availableUpdate?.version, '1.4.0');
+      onAlpha2.dispose();
+
+      final onFinal = AppUpdateService(
+        currentVersion: '1.4.0+9',
+        platformOverride: UpdatePlatform.macos,
+        releaseFetcher: () async => alpha2,
+      );
+      await onFinal.checkForUpdates(manual: true);
+      expect(onFinal.status, UpdateStatus.upToDate);
+      expect(onFinal.availableUpdate, isNull);
+      onFinal.dispose();
     });
 
     test('drops non-HTTPS asset URLs', () {
@@ -391,7 +603,7 @@ void main() {
   group('banner, skip version, auto-download, offline error', () {
     test('skipAvailableVersion hides banner and suppresses background checks',
         () async {
-      final update = _sampleUpdate(version: '1.4.0');
+      final update = _sampleUpdate(version: '1.6.0');
       final service = AppUpdateService(
         platformOverride: UpdatePlatform.macos,
         releaseFetcher: () async => update,
@@ -402,7 +614,7 @@ void main() {
       expect(service.showBanner, isTrue);
 
       await service.skipAvailableVersion();
-      expect(service.skippedVersion, '1.4.0');
+      expect(service.skippedVersion, '1.6.0');
       expect(service.showBanner, isFalse);
 
       // Simulate restart with persisted SharedPreferences.
@@ -411,7 +623,7 @@ void main() {
         releaseFetcher: () async => update,
       );
       await service2.initialize();
-      expect(service2.skippedVersion, '1.4.0');
+      expect(service2.skippedVersion, '1.6.0');
 
       await service2.checkForUpdates(manual: false);
       expect(service2.status, UpdateStatus.upToDate);
@@ -428,7 +640,7 @@ void main() {
     });
 
     test('dismissBanner hides banner without skipping version', () async {
-      final update = _sampleUpdate(version: '1.5.0');
+      final update = _sampleUpdate(version: '1.7.0');
       final service = AppUpdateService(
         platformOverride: UpdatePlatform.macos,
         releaseFetcher: () async => update,
@@ -534,7 +746,7 @@ void main() {
       final payload = utf8.encode('android-apk');
       final hash = _sha256Hex(payload);
       final update = _sampleUpdate(
-        assetName: 'Brisk-Android-arm64-v1.4.0.apk',
+        assetName: 'Brisk-Android-arm64-v1.6.0.apk',
         sizeBytes: payload.length,
       );
       var launched = false;

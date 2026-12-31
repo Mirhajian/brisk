@@ -61,13 +61,17 @@ class _ParsedSemver implements Comparable<_ParsedSemver> {
     required this.major,
     required this.minor,
     required this.patch,
-    this.isPrerelease = false,
+    this.prerelease = const <String>[],
   });
+
+  static final RegExp _numericIdentPattern = RegExp(r'^\d+$');
 
   final int major;
   final int minor;
   final int patch;
-  final bool isPrerelease;
+  final List<String> prerelease;
+
+  bool get isPrerelease => prerelease.isNotEmpty;
 
   @override
   int compareTo(_ParsedSemver other) {
@@ -75,7 +79,42 @@ class _ParsedSemver implements Comparable<_ParsedSemver> {
     if (majorCmp != 0) return majorCmp;
     final minorCmp = minor.compareTo(other.minor);
     if (minorCmp != 0) return minorCmp;
-    return patch.compareTo(other.patch);
+    final patchCmp = patch.compareTo(other.patch);
+    if (patchCmp != 0) return patchCmp;
+
+    // SemVer 2.0.0 §11.3: a normal version has higher precedence than a
+    // pre-release version with the same major.minor.patch.
+    if (prerelease.isEmpty && other.prerelease.isEmpty) return 0;
+    if (prerelease.isEmpty) return 1;
+    if (other.prerelease.isEmpty) return -1;
+
+    // SemVer 2.0.0 §11.4: compare dot-separated pre-release identifiers from
+    // left to right until a difference is found.
+    final minLen = prerelease.length < other.prerelease.length
+        ? prerelease.length
+        : other.prerelease.length;
+    for (var i = 0; i < minLen; i++) {
+      final segA = prerelease[i];
+      final segB = other.prerelease[i];
+      if (segA == segB) continue;
+
+      final aIsNum = _numericIdentPattern.hasMatch(segA);
+      final bIsNum = _numericIdentPattern.hasMatch(segB);
+      if (aIsNum && bIsNum) {
+        final cmp = BigInt.parse(segA).compareTo(BigInt.parse(segB));
+        if (cmp != 0) return cmp;
+      } else if (aIsNum != bIsNum) {
+        // Numeric identifiers always have lower precedence than non-numeric.
+        return aIsNum ? -1 : 1;
+      } else {
+        final cmp = segA.compareTo(segB);
+        if (cmp != 0) return cmp;
+      }
+    }
+
+    // Larger set of pre-release fields has higher precedence if all preceding
+    // identifiers are equal.
+    return prerelease.length.compareTo(other.prerelease.length);
   }
 }
 
@@ -115,8 +154,9 @@ class AppUpdateService extends ChangeNotifier {
       MethodChannel('io.github.mirhajian.brisk/native');
 
   static final RegExp _sha256HexPattern = RegExp(r'^[0-9a-fA-F]{64}$');
-  static final RegExp _semverPattern =
-      RegExp(r'^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+.+)?$');
+  static final RegExp _semverPattern = RegExp(
+    r'^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$',
+  );
 
   final String _currentVersion;
   final String _githubRepo;
@@ -637,11 +677,14 @@ class AppUpdateService extends ChangeNotifier {
     final minor = int.tryParse(match.group(2)!);
     final patch = match.group(3) == null ? 0 : int.tryParse(match.group(3)!);
     if (major == null || minor == null || patch == null) return null;
+    final prereleaseRaw = match.group(4);
+    final prerelease =
+        prereleaseRaw == null ? const <String>[] : prereleaseRaw.split('.');
     return _ParsedSemver(
       major: major,
       minor: minor,
       patch: patch,
-      isPrerelease: match.group(4) != null,
+      prerelease: prerelease,
     );
   }
 
@@ -658,7 +701,6 @@ class AppUpdateService extends ChangeNotifier {
     final parsedCandidate = _parseSemver(candidate);
     final parsedCurrent = _parseSemver(current);
     if (parsedCandidate == null || parsedCurrent == null) return false;
-    if (parsedCandidate.isPrerelease) return false;
     return parsedCandidate.compareTo(parsedCurrent) > 0;
   }
 
@@ -741,7 +783,7 @@ class AppUpdateService extends ChangeNotifier {
 
     final tagName = (json['tag_name'] as String?)?.trim() ?? '';
     final parsed = _parseSemver(tagName);
-    if (parsed == null || parsed.isPrerelease) {
+    if (parsed == null) {
       return null;
     }
 

@@ -67,7 +67,7 @@ extension SettingsCategoryX on SettingsCategory {
         SettingsCategory.chat => s.isRtl ? 'گفتگو و تماس' : 'Chat & Calls',
         SettingsCategory.storage =>
           s.isRtl ? 'داده و حافظه' : 'Data & Storage',
-        SettingsCategory.about => s.isRtl ? 'درباره Brisk' : 'About Brisk',
+        SettingsCategory.about => s.isRtl ? 'درباره بی\u200cریسک' : 'About Brisk',
         _ => s.settings,
       };
 
@@ -187,7 +187,23 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
       titleEn: 'Device verification & cross-signing',
       titleFa: 'تأیید دستگاه و امضای متقابل',
       keywords:
-          'e2ee encryption verification cross signing trust security رمزنگاری امضای متقابل تایید دستگاه امنیت',
+          'e2ee encryption verification cross signing trust security sas emoji رمزنگاری امضای متقابل تایید دستگاه ایموجی امنیت',
+    ),
+    const SettingsSearchEntry(
+      id: 'link_previews',
+      category: SettingsCategory.privacy,
+      titleEn: 'Link previews',
+      titleFa: 'پیش‌نمایش لینک‌ها',
+      keywords:
+          'link preview url og opengraph privacy encrypted e2ee پیش نمایش لینک آدرس حریم خصوصی رمزنگاری',
+    ),
+    const SettingsSearchEntry(
+      id: 'blocked_users',
+      category: SettingsCategory.privacy,
+      titleEn: 'Blocked users',
+      titleFa: 'کاربران مسدودشده',
+      keywords:
+          'block unblock ignore user privacy مسدود رفع مسدودی کاربر حریم خصوصی',
     ),
     SettingsSearchEntry(
       id: 'key_backup',
@@ -369,8 +385,9 @@ List<SettingsSearchEntry> buildSettingsSearchIndex({
       id: 'about_brisk',
       category: SettingsCategory.about,
       titleEn: 'About Brisk & server info',
-      titleFa: 'درباره Brisk و اطلاعات سرور',
-      keywords: 'about brisk version server capabilities sync درباره نسخه سرور',
+      titleFa: 'درباره بی\u200cریسک و اطلاعات سرور',
+      keywords:
+          'about brisk version server capabilities sync درباره نسخه سرور بی‌ریسک',
     ),
   ];
 }

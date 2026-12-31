@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use matrix_sdk::Room;
@@ -43,6 +44,17 @@ pub(crate) fn is_call_event_type(ev_type: &str) -> bool {
     ev_type.starts_with("m.call.")
 }
 
+/// Returns `true` for call termination/answer signals that must also be
+/// forwarded when sent by our own user ID (from another logged-in device) so
+/// cross-device hangup/reject/answer immediately dismisses ringing and
+/// suppresses notifications on this device.
+pub(crate) fn is_cross_device_own_call_event_type(ev_type: &str) -> bool {
+    matches!(
+        ev_type,
+        "m.call.hangup" | "m.call.reject" | "m.call.answer" | "m.call.select_answer"
+    )
+}
+
 /// Returns `true` when [ev_type] is an undecrypted Matrix room event.
 pub(crate) fn is_encrypted_event_type(ev_type: &str) -> bool {
     ev_type == "m.room.encrypted"
@@ -77,8 +89,12 @@ pub(crate) fn extract_encrypted_envelope(value: &serde_json::Value) -> Option<En
 /// Extracts a normalized `m.call.*` JSON payload (including `event_id` and
 /// `origin_server_ts`) from a parsed Matrix timeline event JSON value.
 ///
-/// Returns `None` if the event is not `m.call.*`, was sent by [my_user_id], or
-/// lacks a valid JSON object `content`.
+/// Returns `None` if the event is not `m.call.*`, lacks a valid JSON object
+/// `content`, or was sent by [my_user_id] for non-termination/non-answer
+/// signaling types (e.g. own `m.call.invite` / `m.call.candidates` /
+/// `m.call.negotiate`). Own-sender termination/answer events (`m.call.hangup`,
+/// `m.call.reject`, `m.call.answer`, `m.call.select_answer`) are forwarded with
+/// `"is_own_sender": true` so cross-device actions dismiss ringing immediately.
 pub(crate) fn extract_call_payload_value(
     value: &serde_json::Value,
     room_id: &str,
@@ -105,7 +121,8 @@ pub(crate) fn extract_call_payload_value(
                 .filter(|s| !s.is_empty())
         })?;
 
-    if sender == my_user_id {
+    let is_own_sender = sender == my_user_id;
+    if is_own_sender && !is_cross_device_own_call_event_type(ev_type) {
         return None;
     }
 
@@ -135,6 +152,9 @@ pub(crate) fn extract_call_payload_value(
         "content": content.clone(),
     });
     if let Some(obj) = payload.as_object_mut() {
+        if is_own_sender {
+            obj.insert("is_own_sender".to_string(), serde_json::Value::Bool(true));
+        }
         if let Some(id) = event_id {
             obj.insert("event_id".to_string(), serde_json::Value::String(id.to_string()));
         }
@@ -188,9 +208,6 @@ pub(crate) async fn resolve_call_signal_message(
     }
 
     let envelope = extract_encrypted_envelope(&value)?;
-    if envelope.sender.as_deref() == Some(my_user_id) {
-        return None;
-    }
 
     let enc_raw: Raw<OriginalSyncRoomEncryptedEvent> = serde_json::from_str(raw_str).ok()?;
     let decrypted_val = decrypt_with_retry(room, &enc_raw).await?;
@@ -248,6 +265,214 @@ async fn decrypt_with_retry(
     }
 
     None
+}
+
+/// A correlated Matrix VoIP call synthesized from `m.call.invite` plus any
+/// matching `m.call.answer`, `m.call.hangup`, and `m.call.reject` events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SynthesizedCall {
+    pub invite_event_id: String,
+    pub sender_id: String,
+    pub timestamp_ms: i64,
+    pub is_own: bool,
+    pub call_id: String,
+    /// One of `"incoming"`, `"outgoing"`, `"missed"`, `"declined"`, `"cancelled"`.
+    pub call_kind: String,
+    pub call_video: bool,
+    pub call_duration_ms: Option<i64>,
+}
+
+/// Correlates decrypted `m.call.invite`, `m.call.answer`, `m.call.hangup`, and
+/// `m.call.reject` raw JSON timeline events by `content.call_id`, returning a
+/// map keyed by each call's `m.call.invite` `$event_id`.
+pub(crate) fn correlate_call_timeline_events(
+    raw_events: &[&str],
+    my_user_id: &str,
+    now_ms: i64,
+) -> HashMap<String, SynthesizedCall> {
+    struct InviteRecord {
+        event_id: String,
+        sender_id: String,
+        timestamp_ms: i64,
+        lifetime_ms: i64,
+        call_video: bool,
+    }
+
+    #[derive(Default)]
+    struct CallAccumulator {
+        invite: Option<InviteRecord>,
+        answer_ts: Option<i64>,
+        reject_ts: Option<i64>,
+        hangups: Vec<(i64, String, Option<String>)>,
+    }
+
+    let mut by_call_id: HashMap<String, CallAccumulator> = HashMap::new();
+
+    for raw in raw_events {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
+        let Some(ev_type) = val.get("type").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !matches!(
+            ev_type,
+            "m.call.invite" | "m.call.answer" | "m.call.hangup" | "m.call.reject"
+        ) {
+            continue;
+        }
+        let Some(content) = val.get("content").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let Some(call_id) = content
+            .get("call_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let sender = val
+            .get("sender")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        let ts = val
+            .get("origin_server_ts")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+
+        let entry = by_call_id.entry(call_id.to_string()).or_default();
+        match ev_type {
+            "m.call.invite" => {
+                let Some(event_id) = val
+                    .get("event_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if sender.is_empty() {
+                    continue;
+                }
+                let lifetime_ms = content
+                    .get("lifetime")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(60_000);
+                let call_video = content
+                    .get("offer")
+                    .and_then(|o| o.get("sdp"))
+                    .and_then(|s| s.as_str())
+                    .is_some_and(|sdp| sdp.contains("m=video"));
+                let replace = match &entry.invite {
+                    None => true,
+                    Some(prev) => ts < prev.timestamp_ms,
+                };
+                if replace {
+                    entry.invite = Some(InviteRecord {
+                        event_id: event_id.to_string(),
+                        sender_id: sender.to_string(),
+                        timestamp_ms: ts,
+                        lifetime_ms,
+                        call_video,
+                    });
+                }
+            }
+            "m.call.answer" => {
+                entry.answer_ts = Some(match entry.answer_ts {
+                    Some(prev) => prev.min(ts),
+                    None => ts,
+                });
+            }
+            "m.call.reject" => {
+                entry.reject_ts = Some(match entry.reject_ts {
+                    Some(prev) => prev.min(ts),
+                    None => ts,
+                });
+            }
+            "m.call.hangup" => {
+                let reason = content
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                entry.hangups.push((ts, sender.to_string(), reason));
+            }
+            _ => {}
+        }
+    }
+
+    let mut result: HashMap<String, SynthesizedCall> = HashMap::new();
+    for (call_id, mut acc) in by_call_id {
+        let Some(invite) = acc.invite else {
+            continue;
+        };
+        acc.hangups.sort_by_key(|(ts, _, _)| *ts);
+        let is_own = invite.sender_id == my_user_id;
+
+        let (call_kind, call_duration_ms) = if let Some(answer_ts) = acc.answer_ts {
+            let kind = if is_own { "outgoing" } else { "incoming" };
+            let hangup_ts = acc
+                .hangups
+                .iter()
+                .find(|(ts, _, _)| *ts >= answer_ts)
+                .or_else(|| acc.hangups.first())
+                .map(|(ts, _, _)| *ts);
+            let duration = hangup_ts.map(|ht| (ht - answer_ts).max(0));
+            (kind, duration)
+        } else if acc.reject_ts.is_some() {
+            ("declined", None)
+        } else if let Some((_, h_sender, h_reason)) = acc.hangups.first() {
+            let kind = if h_reason.as_deref() == Some("invite_timeout") {
+                "missed"
+            } else if h_sender == &invite.sender_id {
+                if is_own { "cancelled" } else { "missed" }
+            } else {
+                "declined"
+            };
+            (kind, None)
+        } else {
+            let timeout_ms = invite.lifetime_ms.max(60_000);
+            let kind = if now_ms.saturating_sub(invite.timestamp_ms) > timeout_ms {
+                "missed"
+            } else if is_own {
+                "outgoing"
+            } else {
+                "incoming"
+            };
+            (kind, None)
+        };
+
+        result.insert(
+            invite.event_id.clone(),
+            SynthesizedCall {
+                invite_event_id: invite.event_id,
+                sender_id: invite.sender_id,
+                timestamp_ms: invite.timestamp_ms,
+                is_own,
+                call_id,
+                call_kind: call_kind.to_string(),
+                call_video: invite.call_video,
+                call_duration_ms,
+            },
+        );
+    }
+
+    result
+}
+
+pub(crate) fn format_call_summary_body(call: &SynthesizedCall) -> String {
+    let media = if call.call_video { "video" } else { "voice" };
+    match call.call_kind.as_str() {
+        "outgoing" => format!("Outgoing {media} call"),
+        "incoming" => format!("Incoming {media} call"),
+        "missed" => format!("Missed {media} call"),
+        "declined" => format!("Declined {media} call"),
+        "cancelled" => format!("Cancelled {media} call"),
+        _ => format!("Call ({media})"),
+    }
 }
 
 #[cfg(test)]
@@ -437,5 +662,126 @@ mod tests {
         assert!(!is_recent_encrypted_call_candidate(Some(now_ms - 181_000), now_ms));
         assert!(!is_recent_encrypted_call_candidate(Some(now_ms - 86_400_000), now_ms));
         assert!(!is_recent_encrypted_call_candidate(None, now_ms));
+    }
+
+    #[test]
+    fn forwards_own_sender_termination_and_answer_signals_with_flag_and_filters_others() {
+        for allowed in [
+            "m.call.hangup",
+            "m.call.reject",
+            "m.call.answer",
+            "m.call.select_answer",
+        ] {
+            let raw = serde_json::json!({
+                "type": allowed,
+                "event_id": "$ev_own",
+                "origin_server_ts": 1735400000500_i64,
+                "sender": "@bob:example.com",
+                "content": {"call_id": "call-x", "party_id": "other-dev"}
+            });
+            let payload = extract_call_payload_value(
+                &raw,
+                "!room:example.com",
+                "@bob:example.com",
+                None,
+                None,
+                None,
+            )
+            .unwrap_or_else(|| panic!("own-sender {allowed} should be forwarded"));
+            assert_eq!(payload["event_type"], allowed);
+            assert_eq!(payload["sender_id"], "@bob:example.com");
+            assert_eq!(payload["is_own_sender"], serde_json::json!(true));
+        }
+
+        for filtered in [
+            "m.call.invite",
+            "m.call.candidates",
+            "m.call.negotiate",
+            "m.call.sdp_stream_metadata_changed",
+            "m.call.reaction",
+        ] {
+            let raw = serde_json::json!({
+                "type": filtered,
+                "event_id": "$ev_own_filt",
+                "origin_server_ts": 1735400000500_i64,
+                "sender": "@bob:example.com",
+                "content": {"call_id": "call-x", "party_id": "other-dev"}
+            });
+            assert!(
+                extract_call_payload_value(
+                    &raw,
+                    "!room:example.com",
+                    "@bob:example.com",
+                    None,
+                    None,
+                    None,
+                )
+                .is_none(),
+                "own-sender {filtered} must stay filtered"
+            );
+        }
+    }
+
+    #[test]
+    fn f9_correlates_answered_outgoing_video_and_incoming_audio_with_duration() {
+        let out_invite = r#"{"type":"m.call.invite","event_id":"$inv_out","sender":"@me:e","origin_server_ts":10000,"content":{"call_id":"c-out","lifetime":60000,"offer":{"type":"offer","sdp":"v=0\r\nm=audio 9\r\nm=video 9\r\n"}}}"#;
+        let out_answer = r#"{"type":"m.call.answer","event_id":"$ans_out","sender":"@bob:e","origin_server_ts":12000,"content":{"call_id":"c-out"}}"#;
+        let out_hangup = r#"{"type":"m.call.hangup","event_id":"$hng_out","sender":"@me:e","origin_server_ts":77000,"content":{"call_id":"c-out"}}"#;
+
+        let in_invite = r#"{"type":"m.call.invite","event_id":"$inv_in","sender":"@bob:e","origin_server_ts":200000,"content":{"call_id":"c-in","lifetime":60000,"offer":{"type":"offer","sdp":"v=0\r\nm=audio 9\r\n"}}}"#;
+        let in_answer = r#"{"type":"m.call.answer","event_id":"$ans_in","sender":"@me:e","origin_server_ts":205000,"content":{"call_id":"c-in"}}"#;
+        let in_hangup = r#"{"type":"m.call.hangup","event_id":"$hng_in","sender":"@bob:e","origin_server_ts":235000,"content":{"call_id":"c-in"}}"#;
+
+        let map = correlate_call_timeline_events(
+            &[out_invite, out_answer, out_hangup, in_invite, in_answer, in_hangup],
+            "@me:e",
+            500_000,
+        );
+
+        let out_call = map.get("$inv_out").expect("outgoing call");
+        assert!(out_call.is_own);
+        assert_eq!(out_call.call_id, "c-out");
+        assert_eq!(out_call.call_kind, "outgoing");
+        assert!(out_call.call_video);
+        assert_eq!(out_call.call_duration_ms, Some(65_000));
+
+        let in_call = map.get("$inv_in").expect("incoming call");
+        assert!(!in_call.is_own);
+        assert_eq!(in_call.call_id, "c-in");
+        assert_eq!(in_call.call_kind, "incoming");
+        assert!(!in_call.call_video);
+        assert_eq!(in_call.call_duration_ms, Some(30_000));
+    }
+
+    #[test]
+    fn f9_correlates_missed_declined_and_cancelled_calls() {
+        let rej_inv = r#"{"type":"m.call.invite","event_id":"$inv_rej","sender":"@bob:e","origin_server_ts":1000,"content":{"call_id":"c-rej","lifetime":60000,"offer":{"sdp":"m=audio 9"}}}"#;
+        let rej_ev = r#"{"type":"m.call.reject","event_id":"$rej","sender":"@me:e","origin_server_ts":3000,"content":{"call_id":"c-rej"}}"#;
+
+        let cancel_inv = r#"{"type":"m.call.invite","event_id":"$inv_can","sender":"@me:e","origin_server_ts":5000,"content":{"call_id":"c-can","lifetime":60000,"offer":{"sdp":"m=audio 9"}}}"#;
+        let cancel_hng = r#"{"type":"m.call.hangup","event_id":"$hng_can","sender":"@me:e","origin_server_ts":9000,"content":{"call_id":"c-can"}}"#;
+
+        let peer_hangup_inv = r#"{"type":"m.call.invite","event_id":"$inv_missed1","sender":"@bob:e","origin_server_ts":10000,"content":{"call_id":"c-m1","lifetime":60000,"offer":{"sdp":"m=audio 9"}}}"#;
+        let peer_hangup = r#"{"type":"m.call.hangup","event_id":"$hng_m1","sender":"@bob:e","origin_server_ts":15000,"content":{"call_id":"c-m1"}}"#;
+
+        let timeout_inv = r#"{"type":"m.call.invite","event_id":"$inv_missed2","sender":"@bob:e","origin_server_ts":20000,"content":{"call_id":"c-m2","lifetime":60000,"offer":{"sdp":"m=video 9"}}}"#;
+
+        let map = correlate_call_timeline_events(
+            &[rej_inv, rej_ev, cancel_inv, cancel_hng, peer_hangup_inv, peer_hangup, timeout_inv],
+            "@me:e",
+            200_000,
+        );
+
+        assert_eq!(map["$inv_rej"].call_kind, "declined");
+        assert_eq!(map["$inv_rej"].call_duration_ms, None);
+
+        assert_eq!(map["$inv_can"].call_kind, "cancelled");
+        assert!(map["$inv_can"].is_own);
+
+        assert_eq!(map["$inv_missed1"].call_kind, "missed");
+        assert!(!map["$inv_missed1"].is_own);
+
+        assert_eq!(map["$inv_missed2"].call_kind, "missed");
+        assert!(map["$inv_missed2"].call_video);
     }
 }

@@ -193,7 +193,7 @@ class _LoginScreenState extends State<LoginScreen> {
             constraints: const BoxConstraints(maxWidth: 380),
             child: Text(
               s.isRtl
-                  ? 'رمز عبور شما توسط مدیر سرور ماتریکس (یا پنل حساب ارائه‌دهنده شما) مدیریت می‌شود. بریسک رمز عبور را ذخیره نمی‌کند و امکان ارسال ایمیل بازیابی مستقیم ندارد.\n\nبرای بازیابی دسترسی با مدیر سرور خود تماس بگیرید. پس از تغییر رمز، برای خواندن پیام‌های رمزگذاری‌شده قبلی به کلید بازیابی خود نیاز خواهید داشت.'
+                  ? 'رمز عبور شما توسط مدیر سرور ماتریکس (یا پنل حساب ارائه‌دهنده شما) مدیریت می‌شود. بی\u200cریسک رمز عبور را ذخیره نمی‌کند و امکان ارسال ایمیل بازیابی مستقیم ندارد.\n\nبرای بازیابی دسترسی با مدیر سرور خود تماس بگیرید. پس از تغییر رمز، برای خواندن پیام‌های رمزگذاری‌شده قبلی به کلید بازیابی خود نیاز خواهید داشت.'
                   : 'Password recovery is managed by your Matrix homeserver administrator or your provider’s account portal. Brisk does not store your password and cannot email a reset link directly.\n\nContact your homeserver administrator to reset your password. Keep your recovery key safe so you can restore encrypted message history afterward.',
               style: BriskType.bodyCompact(
                 isPersian: s.isRtl,

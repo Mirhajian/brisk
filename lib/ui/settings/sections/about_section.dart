@@ -117,7 +117,7 @@ class AboutSettingsSection extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               s.isRtl
-                  ? 'Brisk برای پیام‌رسانی روزمره آرام و پاسخ‌گو، تماس‌های صوتی و تصویری باکیفیت همراه با اشتراک‌گذاری صفحه و جابه‌جایی روان بین چند حساب ساخته شده است — با محافظت رمزنگاری سرتاسری.'
+                  ? 'بی\u200cریسک برای پیام‌رسانی روزمره آرام و پاسخ‌گو، تماس‌های صوتی و تصویری باکیفیت همراه با اشتراک‌گذاری صفحه و جابه‌جایی روان بین چند حساب ساخته شده است — با محافظت رمزنگاری سرتاسری.'
                   : 'Brisk is designed for calm, responsive everyday messaging, crisp voice and video calls with screen sharing, and seamless switching across multiple accounts — protected by end-to-end encryption.',
               style: BriskType.bodyCompact(
                 isPersian: s.isRtl,
@@ -312,7 +312,7 @@ class _SoftwareUpdatesCard extends StatelessWidget {
               SettingsIconTone.success,
               isPersian ? 'به‌روز است' : 'Up to date',
               isPersian
-                  ? 'Brisk شما به‌روز است'
+                  ? 'بی\u200cریسک شما به‌روز است'
                   : 'Brisk is up to date',
               isPersian
                   ? 'آخرین بررسی: ${formatUpdateLastChecked(service.lastCheckedAt, isPersian: true)}'
@@ -398,7 +398,7 @@ class _SoftwareUpdatesCard extends StatelessWidget {
                       ? 'در حال باز کردن نصب‌کننده…'
                       : 'Opening system installer…')
                   : (isPersian
-                      ? 'در حال راه‌اندازی مجدد Brisk…'
+                      ? 'در حال راه‌اندازی مجدد بی\u200cریسک…'
                       : 'Restarting Brisk to install…'),
               updatePlatformNote(service.platform, isPersian: isPersian),
             ),
@@ -419,7 +419,7 @@ class _SoftwareUpdatesCard extends StatelessWidget {
               SettingsIconTone.neutral,
               isPersian ? 'آماده' : 'Ready',
               isPersian
-                  ? 'بررسی برای نسخه‌های جدید Brisk'
+                  ? 'بررسی برای نسخه‌های جدید بی\u200cریسک'
                   : 'Check for new versions of Brisk',
               isPersian
                   ? 'آخرین بررسی: ${formatUpdateLastChecked(service.lastCheckedAt, isPersian: true)}'

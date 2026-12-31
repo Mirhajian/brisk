@@ -16,6 +16,7 @@ class BidiDetector {
   static final LinkedHashMap<String, int> _cache = LinkedHashMap<String, int>();
 
   static final RegExp _codeBlockPattern = RegExp(r'```[\s\S]*?```');
+  static final RegExp _inlineCodePattern = RegExp(r'`[^`\n]+`');
   static final RegExp _urlPattern = RegExp(r'https?://\S+');
   static final RegExp _matrixIdPattern = RegExp(r'[@#!][^\s:]+:[^\s]+');
 
@@ -35,7 +36,8 @@ class BidiDetector {
       (codeUnit >= 0x0370 && codeUnit <= 0x052F);
 
   /// Returns [TextDirection.rtl] if the first strong directional character
-  /// outside fenced code blocks, URLs, and Matrix IDs is RTL; otherwise LTR.
+  /// outside fenced code blocks, inline code spans, URLs, and Matrix IDs is
+  /// RTL; otherwise LTR.
   static TextDirection detect(
     String text, {
     TextDirection fallback = TextDirection.ltr,
@@ -58,6 +60,9 @@ class BidiDetector {
     var cleaned = text;
     if (cleaned.contains('```')) {
       cleaned = cleaned.replaceAll(_codeBlockPattern, ' ');
+    }
+    if (cleaned.contains('`')) {
+      cleaned = cleaned.replaceAll(_inlineCodePattern, ' ');
     }
     if (cleaned.contains('http://') || cleaned.contains('https://')) {
       cleaned = cleaned.replaceAll(_urlPattern, ' ');

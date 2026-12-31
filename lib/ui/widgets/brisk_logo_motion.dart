@@ -336,11 +336,13 @@ class BriskLaunchLogoOverlay extends StatefulWidget {
     required this.child,
     required this.isReady,
     this.enabled = true,
+    this.isPersian,
   });
 
   final Widget child;
   final bool isReady;
   final bool enabled;
+  final bool? isPersian;
 
   @override
   State<BriskLaunchLogoOverlay> createState() => _BriskLaunchLogoOverlayState();
@@ -426,6 +428,10 @@ class _BriskLaunchLogoOverlayState extends State<BriskLaunchLogoOverlay>
     final c = context.briskColors;
     final bg = c.canvas;
     final wordCol = c.textPrimary;
+    final isPersian = widget.isPersian ??
+        (Directionality.maybeOf(context) == TextDirection.rtl ||
+            Localizations.maybeLocaleOf(context)?.languageCode == 'fa');
+    final wordmark = isPersian ? 'بی\u200cریسک' : 'Brisk';
 
     return Stack(
       children: [
@@ -466,11 +472,12 @@ class _BriskLaunchLogoOverlayState extends State<BriskLaunchLogoOverlay>
                             Opacity(
                               opacity: wordOpacity,
                               child: Text(
-                                'Brisk',
+                                wordmark,
                                 style: TextStyle(
+                                  fontFamily: BriskType.fontFamily,
                                   fontSize: 28,
                                   fontWeight: FontWeight.w700,
-                                  letterSpacing: -0.6,
+                                  letterSpacing: isPersian ? 0.0 : -0.6,
                                   color: wordCol,
                                   decoration: TextDecoration.none,
                                 ),

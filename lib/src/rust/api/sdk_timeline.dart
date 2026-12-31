@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `clamp_pagination_limit`, `extract_forwarded_meta_from_json`, `extract_msg_fields_ui`, `extract_original_body_from_json`, `get_or_build_timeline`, `is_edit_sender_allowed`, `latest_cached_event_id`, `load_sdk_timeline_messages`, `map_event_timeline_item`, `map_reactions_by_key`, `paginate_sdk_timeline_backwards`, `sender_display_fallback`
+// These functions are ignored because they are not marked as `pub`: `clamp_pagination_limit`, `classify_sdk_membership_change`, `classify_sdk_other_state_lifecycle`, `extract_forwarded_meta_from_json`, `extract_original_body_from_json`, `finalize_sdk_timeline_messages`, `get_or_build_timeline`, `is_edit_sender_allowed`, `latest_cached_event_id`, `load_sdk_timeline_messages`, `map_event_timeline_item`, `map_reactions_by_key`, `normalize_timeline_limit`, `paginate_sdk_timeline_backwards`, `resolve_forwarded_sender_display_name`, `resolve_sdk_delivery_state`, `resolve_sdk_sender_display_name`, `sender_display_fallback`, `serialize_sdk_poll_state`
 
 Future<void> setUseSdkTimeline({required bool enabled}) =>
     RustLib.instance.api.crateApiSdkTimelineSetUseSdkTimeline(enabled: enabled);

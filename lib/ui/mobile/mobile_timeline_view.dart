@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show jsonDecode;
 import 'dart:io' show File;
 import 'dart:math' as math;
 
@@ -6,33 +7,49 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart' show TileProvider;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:intl/intl.dart' hide TextDirection;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/admin_response_parser.dart';
+import '../../core/blurhash_helper.dart';
 import '../../core/emoji/brisk_emoji.dart';
+import '../../core/link_launcher.dart';
 import '../../core/localization.dart';
 import '../../core/markdown_blocks.dart';
 import '../../core/text_direction.dart';
 import '../../core/wallpapers.dart';
 import '../../services/call_controller.dart';
 import '../../services/call_history_store.dart';
+import '../../services/file_opener_service.dart';
 import '../../services/matrix_service.dart';
 import '../../services/models.dart';
+import '../../services/poll_models.dart';
 import '../../services/presence_store.dart';
+import '../../services/voice_message_service.dart';
 import '../../state/app_controller.dart';
 import '../admin_console_view.dart';
 import '../design/design_system.dart';
 import '../widgets/brisk_confirm_dialog.dart';
 import '../widgets/brisk_icons.dart';
+import '../widgets/brisk_reaction_details.dart';
 import '../widgets/brisk_toast.dart';
 import '../widgets/expression_panel.dart';
 import '../widgets/forward_message_dialog.dart';
+import '../widgets/inline_video_player.dart';
+import '../widgets/location_contact_widgets.dart';
 import '../widgets/media_lightbox.dart';
+import '../widgets/mention_autocomplete.dart';
+import '../widgets/mobile_media_send_sheet.dart';
 import '../widgets/motion.dart';
+import '../widgets/poll_widgets.dart';
+import '../widgets/rich_text_message.dart';
 import '../widgets/saved_messages_panel.dart';
+import '../widgets/timeline_jump_helper.dart';
+import '../widgets/voice_message_widgets.dart';
+import 'mobile_context_menu.dart';
 import 'mobile_motion.dart';
 
 class MobileTimelineView extends StatefulWidget {
@@ -44,6 +61,11 @@ class MobileTimelineView extends StatefulWidget {
     required this.onOpenProfile,
     this.onOpenUserProfile,
     this.onOpenPrivacySettings,
+    this.voiceMessageService,
+    this.fileOpener,
+    this.mediaPickerService,
+    this.videoControllerFactory,
+    this.mapTileProvider,
   });
 
   final AppController controller;
@@ -52,6 +74,11 @@ class MobileTimelineView extends StatefulWidget {
   final VoidCallback onOpenProfile;
   final ValueChanged<String>? onOpenUserProfile;
   final VoidCallback? onOpenPrivacySettings;
+  final VoiceMessageService? voiceMessageService;
+  final BriskFileOpener? fileOpener;
+  final BriskMediaPickerService? mediaPickerService;
+  final BriskVideoControllerFactory? videoControllerFactory;
+  final TileProvider? mapTileProvider;
 
   @override
   State<MobileTimelineView> createState() => _MobileTimelineViewState();
@@ -74,7 +101,10 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     '👎',
   ];
 
-  static final DateFormat _timeFmt = DateFormat('HH:mm');
+  static const Duration _highlightClearDelay = Duration(milliseconds: 900);
+  static const int _stickyScanWindowRadius = 32;
+  static const int _maxRetainedKeys = 256;
+  final Set<String> _visitedMentionIds = <String>{};
 
   static final RegExp _stickerFilenameRegex = RegExp(
     r'^\d{3}_[A-Za-z0-9_-]{6,}(\.(webp|gif|png))?$',
@@ -87,13 +117,32 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _composerController = BriskEmojiTextEditingController();
-  final FocusNode _composerFocus = FocusNode();
+  late final FocusNode _composerFocus = FocusNode(
+    onKeyEvent: _handleComposerNodeKeyEvent,
+  );
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  bool _inChatSearchOpen = false;
+  String _inChatSearchQuery = '';
+  int _inChatSearchMatchIndex = 0;
+  final GlobalKey<BriskMentionAutocompleteState> _mentionAutocompleteKey =
+      GlobalKey<BriskMentionAutocompleteState>();
   final GlobalKey _viewportKey = GlobalKey();
+  final GlobalKey _unreadDividerKey = GlobalKey();
 
   final Map<String, GlobalKey> _dateSepKeys = {};
   final Map<String, GlobalKey> _itemKeys = {};
+  final Set<String> _requestedEventFetches = {};
+  int _activeJumpToken = 0;
   final Map<String, bool> _adminBotThreadByRoom = {};
+  final Map<String, int> _pinnedIndexByRoom = {};
   List<_MobileTimelineEntry> _latestEntries = const [];
+
+  String? _unreadScrollHandledRoomId;
+  bool _unreadScrollScheduled = false;
+  bool _viewportReadCheckScheduled = false;
+  bool? _lastObservedViewportVisible;
+  String? _lastReadCheckSignature;
 
   // Memoized timeline caches to avoid re-merging/re-sorting/re-filtering on
   // scrolling, typing indicators, or presence ticks.
@@ -130,6 +179,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
   String? _activeRoomId;
   String? _lastEditingEventId;
+  int _lastDraftsRevision = -1;
   String? _lastReportedRoomId;
   bool? _lastReportedScrolledUp;
   String _composerText = '';
@@ -150,6 +200,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   int _maxKnownTimestampMs = 0;
   final Set<String> _knownEntryKeys = {};
   final Set<String> _freshEntryKeys = {};
+  final Set<String> _selectedMsgIds = <String>{};
   Timer? _freshClearTimer;
 
   Timer? _stickyHideTimer;
@@ -161,12 +212,30 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   bool _stickyDateVisible = false;
   double _stickyPushOffset = 0.0;
 
+  VoiceMessageService? _ownedVoiceService;
+  late BriskMediaPickerService _mediaPickerService;
+
+  VoiceMessageService? get _activeVoiceService =>
+      widget.voiceMessageService ?? _ownedVoiceService;
+
+  VoiceMessageService _ensureVoiceService() {
+    if (widget.voiceMessageService != null) {
+      return widget.voiceMessageService!;
+    }
+    return _ownedVoiceService ??= VoiceMessageService();
+  }
+
+  BriskFileOpener get _fileOpener =>
+      widget.fileOpener ?? BriskFileOpener.instance;
+
   @override
   void initState() {
     super.initState();
+    _mediaPickerService = widget.mediaPickerService ?? BriskMediaPickerService();
     _scrollController.addListener(_onScroll);
     _composerController.addListener(_onComposerTextChanged);
     _composerFocus.addListener(_onComposerFocusChanged);
+    _searchController.addListener(_onSearchQueryChanged);
     widget.controller.addListener(_onControllerChanged);
     _syncRoomAndDraft(initial: true);
     unawaited(_loadSavedKeyboardHeight());
@@ -216,6 +285,16 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   @override
   void didUpdateWidget(covariant MobileTimelineView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.voiceMessageService != widget.voiceMessageService) {
+      if (widget.voiceMessageService != null && _ownedVoiceService != null) {
+        _ownedVoiceService!.dispose();
+        _ownedVoiceService = null;
+      }
+    }
+    if (oldWidget.mediaPickerService != widget.mediaPickerService) {
+      _mediaPickerService =
+          widget.mediaPickerService ?? BriskMediaPickerService();
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
@@ -229,9 +308,18 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     _highlightTimer?.cancel();
     _freshClearTimer?.cancel();
     _kbSwitchTimer?.cancel();
-    if (_lastReportedRoomId != null &&
-        _lastReportedScrolledUp == true &&
-        !widget.controller.isTimelineVisible) {
+    final roomId = _activeRoomId;
+    final accountId = widget.controller.session?.userId ?? 'local';
+    final voiceService = _activeVoiceService;
+    if (roomId != null && roomId.isNotEmpty) {
+      if (voiceService != null) {
+        unawaited(voiceService.scrubRoom(roomId, accountId: accountId));
+      }
+      unawaited(_fileOpener.scrubRoom(roomId, accountId: accountId));
+    }
+    _ownedVoiceService?.dispose();
+    _ownedVoiceService = null;
+    if (_lastReportedRoomId != null) {
       widget.controller.setTimelineScrolledUp(_lastReportedRoomId!, false);
     }
     widget.controller.removeListener(_onControllerChanged);
@@ -241,7 +329,18 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     _composerController.removeListener(_onComposerTextChanged);
     _composerController.dispose();
     _composerFocus.dispose();
+    _searchController.removeListener(_onSearchQueryChanged);
+    _searchController.dispose();
+    _searchFocus.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _handleComposerNodeKeyEvent(FocusNode _, KeyEvent event) {
+    final mentionState = _mentionAutocompleteKey.currentState;
+    if (mentionState != null && mentionState.isOpen) {
+      return mentionState.handleKeyEvent(event);
+    }
+    return KeyEventResult.ignored;
   }
 
   void _onComposerFocusChanged() {
@@ -296,42 +395,98 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     }
   }
 
-  void _jumpToEventId(String eventId) {
-    if (!mounted || eventId.isEmpty) return;
-    final c = widget.controller;
-    if (c.showingSavedMessages && c.activeSavedTagFilter != null) {
-      c.clearSavedTagFilter();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _scrollAndHighlightEvent(eventId);
-      });
-      return;
-    }
-    _scrollAndHighlightEvent(eventId);
+  void _requestEventLoadIfMissing(String roomId, String eventId) {
+    if (roomId.isEmpty || eventId.isEmpty) return;
+    final key = '$roomId::$eventId';
+    if (!_requestedEventFetches.add(key)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(widget.controller.ensureEventLoaded(roomId, eventId));
+    });
   }
 
-  void _scrollAndHighlightEvent(String eventId) {
-    final key = _itemKeys[eventId];
-    final ctx = key?.currentContext;
-    if (ctx != null) {
-      final disableAnim = !BriskMotion.isEnabled(
-        context,
-        settingEnabled: widget.controller.animationsEnabled,
-      );
-      Scrollable.ensureVisible(
-        ctx,
-        alignment: 0.45,
-        duration: disableAnim
-            ? Duration.zero
-            : const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
+  void _jumpToEventId(String eventId) {
+    if (!mounted || eventId.isEmpty) return;
+    unawaited(_performJumpToEvent(eventId));
+  }
+
+  int _findMobileEntryIndexForEvent(String eventId) {
+    for (var i = 0; i < _latestEntries.length; i++) {
+      final entry = _latestEntries[i];
+      if (entry.id == eventId || entry.message?.id == eventId) {
+        return i;
+      }
     }
+    return -1;
+  }
+
+  Future<void> _performJumpToEvent(String eventId) async {
+    final c = widget.controller;
+    final roomId = c.selectedRoomId;
+    if (!mounted || roomId == null || eventId.isEmpty) return;
+
+    final jumpToken = ++_activeJumpToken;
+
+    if (c.showingSavedMessages && c.activeSavedTagFilter != null) {
+      c.clearSavedTagFilter();
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted ||
+          _activeJumpToken != jumpToken ||
+          c.selectedRoomId != roomId) {
+        return;
+      }
+    }
+
+    var targetIdx = _findMobileEntryIndexForEvent(eventId);
+    if (targetIdx < 0) {
+      final found = await c.jumpToEventOrPaginate(roomId, eventId);
+      if (!mounted ||
+          _activeJumpToken != jumpToken ||
+          c.selectedRoomId != roomId) {
+        return;
+      }
+      if (!found) return;
+      if (c.pendingJumpToEventId == eventId) {
+        _lastJumpNonce = c.pendingJumpNonce;
+        c.consumePendingJumpToEvent();
+      }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted ||
+          _activeJumpToken != jumpToken ||
+          c.selectedRoomId != roomId) {
+        return;
+      }
+      targetIdx = _findMobileEntryIndexForEvent(eventId);
+    }
+
+    if (targetIdx >= 0 && _scrollController.hasClients) {
+      final targetEntryId = _latestEntries[targetIdx].id;
+      final animate = BriskMotion.isEnabled(
+        context,
+        settingEnabled: c.animationsEnabled,
+      );
+      await scrollToTimelineIndex(
+        scrollController: _scrollController,
+        targetIndex: targetIdx + 1,
+        itemCount: _latestEntries.length + 1,
+        reverse: true,
+        alignment: 0.4,
+        animate: animate,
+        resolveTargetContext: () => _itemKeys[targetEntryId]?.currentContext,
+      );
+      if (!mounted ||
+          _activeJumpToken != jumpToken ||
+          c.selectedRoomId != roomId) {
+        return;
+      }
+    }
+
     _highlightTimer?.cancel();
     setState(() {
       _highlightedEventId = eventId;
       _highlightPulseNonce++;
     });
-    _highlightTimer = Timer(BriskDurations.jump, () {
+    _highlightTimer = Timer(_highlightClearDelay, () {
       if (!mounted) return;
       setState(() {
         if (_highlightedEventId == eventId) _highlightedEventId = null;
@@ -406,6 +561,14 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
         } else if (currentRoomId != null) {
           _setComposerText(c.draftFor(currentRoomId));
         }
+      } else if (c.draftsRevision != _lastDraftsRevision) {
+        _lastDraftsRevision = c.draftsRevision;
+        if (currentRoomId != null &&
+            editing == null &&
+            _composerController.text.isEmpty &&
+            c.draftFor(currentRoomId).isNotEmpty) {
+          _setComposerText(c.draftFor(currentRoomId));
+        }
       }
     }
     if (mounted) {
@@ -416,6 +579,21 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   void _syncRoomAndDraft({required bool initial}) {
     final c = widget.controller;
     final nextRoomId = c.selectedRoomId;
+    final prevRoomId = _activeRoomId;
+    if (!initial &&
+        prevRoomId != null &&
+        prevRoomId.isNotEmpty &&
+        prevRoomId != nextRoomId) {
+      final accountId = c.session?.userId ?? 'local';
+      final voiceService = _activeVoiceService;
+      if (voiceService != null) {
+        if (voiceService.isRecordingActive) {
+          unawaited(voiceService.cancelRecording());
+        }
+        unawaited(voiceService.scrubRoom(prevRoomId, accountId: accountId));
+      }
+      unawaited(_fileOpener.scrubRoom(prevRoomId, accountId: accountId));
+    }
     if (!initial &&
         _lastReportedRoomId != null &&
         _lastReportedRoomId != nextRoomId) {
@@ -427,16 +605,24 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     _lastEditingEventId = c.editingMessage?.id;
     _dateSepKeys.clear();
     _itemKeys.clear();
+    _requestedEventFetches.clear();
+    _activeJumpToken++;
     _entranceRoomId = nextRoomId;
     _entranceSeeded = false;
     _maxKnownTimestampMs = 0;
     _knownEntryKeys.clear();
     _freshEntryKeys.clear();
+    _selectedMsgIds.clear();
+    _inChatSearchOpen = false;
+    _inChatSearchQuery = '';
+    _inChatSearchMatchIndex = 0;
+    _searchController.clear();
     _freshClearTimer?.cancel();
     _stickyDateLabel = null;
     _stickyDateVisible = false;
     _stickyPushOffset = 0.0;
     _showScrollToBottom = false;
+    _visitedMentionIds.clear();
     _lastScrollOffset = null;
     _lastStickyMeasuredOffset = null;
     _lastTopVisibleIdx = 0;
@@ -453,17 +639,25 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     _showExpressionPanel = false;
     _customPanelHeight = null;
     _pendingKeyboardSwitchHeight = null;
+    _unreadScrollHandledRoomId = null;
+    _unreadScrollScheduled = false;
+    _viewportReadCheckScheduled = false;
+    _lastObservedViewportVisible = null;
+    _lastReadCheckSignature = null;
 
     if (nextRoomId != null) {
-      c.setTimelineScrolledUp(nextRoomId, false);
-      _lastReportedScrolledUp = false;
+      final hasUnreadDivider = c.unreadDividerForRoom(nextRoomId) != null;
+      if (!hasUnreadDivider) {
+        c.setTimelineScrolledUp(nextRoomId, false);
+        _lastReportedScrolledUp = false;
+        _scheduleViewportReadCheck();
+      }
       final savedThread = _adminBotThreadByRoom[nextRoomId];
       if (savedThread != null && c.adminBotThread != savedThread) {
         c.setAdminBotThread(savedThread);
       } else {
         _adminBotThreadByRoom.putIfAbsent(nextRoomId, () => c.adminBotThread);
       }
-      c.markSelectedRoomReadIfVisible();
     }
 
     final nextText = c.editingMessage?.body ??
@@ -541,6 +735,24 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   }
 
   static bool _shouldSuppressCaption(ChatMessage msg) {
+    if (msg.pollJson != null && msg.pollJson!.trim().isNotEmpty) {
+      return true;
+    }
+    if (msg.isVoiceMessage ||
+        msg.mediaKind == 'audio' ||
+        msg.mediaKind == 'voice') {
+      final trimmedBody = msg.body.trim();
+      if (trimmedBody.isEmpty) return true;
+      if (msg.mediaFilename != null &&
+          trimmedBody.toLowerCase() ==
+              msg.mediaFilename!.trim().toLowerCase()) {
+        return true;
+      }
+      return RegExp(
+        r'^voice[_-]?\d*\.(m4a|ogg|opus|mp3|wav|webm)$',
+        caseSensitive: false,
+      ).hasMatch(trimmedBody);
+    }
     final kind = msg.mediaKind;
     if (kind != 'image' && kind != 'video' && kind != 'sticker') {
       return false;
@@ -564,9 +776,31 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   }
 
   static bool _shouldGroup(ChatMessage a, ChatMessage b) {
+    if (a.isPinSystemEvent || b.isPinSystemEvent) return false;
+    if (a.isLifecycleNotice || b.isLifecycleNotice) return false;
+    if (a.isCall || b.isCall) return false;
     if (a.senderId != b.senderId) return false;
     if (!_isSameDay(a.timestamp, b.timestamp)) return false;
     return (b.timestampMs - a.timestampMs).abs() <= 5 * 60 * 1000;
+  }
+
+  void _pruneMobileKeys(List<_MobileTimelineEntry> entries) {
+    if (_itemKeys.isEmpty && _dateSepKeys.isEmpty) return;
+    if (entries.isEmpty) {
+      _itemKeys.clear();
+      _dateSepKeys.clear();
+      return;
+    }
+    final activeIds = <String>{for (final e in entries) e.id};
+    final activeDays = <String>{for (final e in entries) _dayKey(e.timestamp)};
+    _itemKeys.removeWhere((k, _) => !activeIds.contains(k));
+    _dateSepKeys.removeWhere((k, _) => !activeDays.contains(k));
+    if (_itemKeys.length > _maxRetainedKeys) {
+      _itemKeys.removeWhere((_, v) => v.currentContext == null);
+    }
+    if (_dateSepKeys.length > _maxRetainedKeys) {
+      _dateSepKeys.removeWhere((_, v) => v.currentContext == null);
+    }
   }
 
   String _dayKey(DateTime dt) {
@@ -575,6 +809,14 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   }
 
   void _updateStickyDate({required bool fromScrollActivity}) {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _updateStickyDate(fromScrollActivity: fromScrollActivity);
+      });
+      return;
+    }
     final entries = _latestEntries;
     if (entries.isEmpty) {
       if (_stickyDateVisible || _stickyDateLabel != null) {
@@ -599,31 +841,12 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     int? topVisibleIdx;
     double? topSepTopRelative;
 
-    final startHint = (_lastTopVisibleIdx - 24).clamp(0, entries.length - 1);
-    for (var i = startHint; i < entries.length; i++) {
-      final entry = entries[i];
-      final rowObj = _itemKeys[entry.id]?.currentContext?.findRenderObject();
-      if (rowObj is! RenderBox || !rowObj.hasSize || !rowObj.attached) continue;
-      final rowTop = rowObj.localToGlobal(Offset.zero).dy;
-      final rowBottom = rowTop + rowObj.size.height;
-      if (rowBottom > bandTop + 4.0) {
-        topVisibleIdx = i;
-        final isFirstOfDay =
-            i == 0 || !_isSameDay(entries[i - 1].timestamp, entry.timestamp);
-        if (isFirstOfDay) {
-          final sepObj = _dateSepKeys[_dayKey(entry.timestamp)]
-              ?.currentContext
-              ?.findRenderObject();
-          if (sepObj is RenderBox && sepObj.hasSize && sepObj.attached) {
-            topSepTopRelative = sepObj.localToGlobal(Offset.zero).dy - bandTop;
-          }
-        }
-        break;
-      }
-    }
-
-    if (topVisibleIdx == null && startHint > 0) {
-      for (var i = 0; i < startHint; i++) {
+    bool scanWindow(int center) {
+      final winStart =
+          (center - _stickyScanWindowRadius).clamp(0, entries.length - 1);
+      final winEnd =
+          (center + _stickyScanWindowRadius).clamp(0, entries.length - 1);
+      for (var i = winStart; i <= winEnd; i++) {
         final entry = entries[i];
         final rowObj = _itemKeys[entry.id]?.currentContext?.findRenderObject();
         if (rowObj is! RenderBox || !rowObj.hasSize || !rowObj.attached) {
@@ -644,25 +867,41 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                   sepObj.localToGlobal(Offset.zero).dy - bandTop;
             }
           }
-          break;
+          return true;
         }
       }
+      return false;
+    }
+
+    final clampedLast = _lastTopVisibleIdx.clamp(0, entries.length - 1);
+    if (!scanWindow(clampedLast) &&
+        _scrollController.hasClients &&
+        entries.length > 1) {
+      final pos = _scrollController.position;
+      final maxExt = pos.maxScrollExtent;
+      final ratio = maxExt > 0 ? (pos.pixels / maxExt).clamp(0.0, 1.0) : 0.0;
+      final estimatedIdx = ((1.0 - ratio) * (entries.length - 1)).round();
+      scanWindow(estimatedIdx);
     }
 
     if (topVisibleIdx == null) return;
-    _lastTopVisibleIdx = topVisibleIdx;
+    _lastTopVisibleIdx = topVisibleIdx!;
 
-    final topEntry = entries[topVisibleIdx];
+    final topEntry = entries[topVisibleIdx!];
     final nextLabel =
         _formatDateHeader(topEntry.timestamp, widget.controller.strings.isRtl);
 
     final inlineSepAtTop = topSepTopRelative != null &&
-        topSepTopRelative >= -4.0 &&
-        topSepTopRelative < 46.0;
+        topSepTopRelative! >= -4.0 &&
+        topSepTopRelative! < 46.0;
 
     double nextPushOffset = 0.0;
     if (!inlineSepAtTop) {
-      for (var i = topVisibleIdx + 1; i < entries.length; i++) {
+      final pushEnd = math.min(
+        entries.length,
+        topVisibleIdx! + _stickyScanWindowRadius + 1,
+      );
+      for (var i = topVisibleIdx! + 1; i < pushEnd; i++) {
         if (!_isSameDay(entries[i - 1].timestamp, entries[i].timestamp)) {
           final sepObj = _dateSepKeys[_dayKey(entries[i].timestamp)]
               ?.currentContext
@@ -714,6 +953,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       if (!room.isInvite &&
           !(room.isAdminRoom && c.adminConsoleMode) &&
           !c.isLoadingOlderMessages &&
+          !c.hasReachedHistoryStart(room.id) &&
           pos.maxScrollExtent > 0 &&
           pos.pixels >= pos.maxScrollExtent - 300) {
         c.loadOlderMessages(room.id);
@@ -728,18 +968,197 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
         _lastScrollOffset == null || (offset - _lastScrollOffset!).abs() > 1.0;
     if (offsetChanged) {
       _lastScrollOffset = offset;
-      if (hasClients &&
-          room != null &&
-          mounted &&
-          (_lastStickyMeasuredOffset == null ||
-              (offset - _lastStickyMeasuredOffset!).abs() > 1.0)) {
-        _lastStickyMeasuredOffset = offset;
-        _updateStickyDate(fromScrollActivity: true);
-        if (!_isActivelyDragging) {
-          _scheduleStickyHide();
+      if (hasClients && room != null && mounted) {
+        _scheduleViewportReadCheck();
+        if (_lastStickyMeasuredOffset == null ||
+            (offset - _lastStickyMeasuredOffset!).abs() > 1.0) {
+          _lastStickyMeasuredOffset = offset;
+          _updateStickyDate(fromScrollActivity: true);
+          if (!_isActivelyDragging) {
+            _scheduleStickyHide();
+          }
         }
       }
     }
+  }
+
+  void _scheduleViewportReadCheck() {
+    if (_viewportReadCheckScheduled || !mounted) return;
+    _viewportReadCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _viewportReadCheckScheduled = false;
+      if (!mounted) return;
+      _checkVisibleMessagesRead();
+    });
+  }
+
+  void _checkVisibleMessagesRead() {
+    final c = widget.controller;
+    final room = c.selectedRoom;
+    if (room == null ||
+        room.isInvite ||
+        (room.isAdminRoom && c.adminConsoleMode)) {
+      return;
+    }
+    if (!c.isRoomViewportVisible(room.id)) return;
+    // Never mark bottom messages read before initial unread-divider jump runs.
+    if (c.unreadDividerForRoom(room.id) != null &&
+        _unreadScrollHandledRoomId != room.id) {
+      return;
+    }
+    if (_unreadScrollScheduled) return;
+
+    final entries = _latestEntries;
+    if (entries.isEmpty) {
+      if (room.unreadCount > 0) {
+        _reportScrolledUp(room.id, false);
+        unawaited(
+          c.markVisibleMessageRead(
+            roomId: room.id,
+            eventId: '',
+            reachedLatest: true,
+          ),
+        );
+      }
+      return;
+    }
+
+    final viewportObj = _viewportKey.currentContext?.findRenderObject();
+    if (viewportObj is! RenderBox ||
+        !viewportObj.hasSize ||
+        !viewportObj.attached) {
+      return;
+    }
+    final viewportTop = viewportObj.localToGlobal(Offset.zero).dy;
+    final viewportBottom = viewportTop + viewportObj.size.height;
+
+    String? newestNonLocalId;
+    String? highestVisibleId;
+
+    // Scan from newest to oldest so we find the highest visible non-local
+    // message in O(visible) without touching RenderObjects for unmounted rows.
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final entry = entries[i];
+      final msg = entry.message;
+      if (msg == null || msg.isPendingLocal) continue;
+      newestNonLocalId ??= msg.id;
+
+      final rowCtx = _itemKeys[entry.id]?.currentContext;
+      if (rowCtx == null) continue;
+      final rowObj = rowCtx.findRenderObject();
+      if (rowObj is! RenderBox || !rowObj.hasSize || !rowObj.attached) continue;
+
+      final rowTop = rowObj.localToGlobal(Offset.zero).dy;
+      final rowBottom = rowTop + rowObj.size.height;
+      final overlap =
+          math.min(rowBottom, viewportBottom) - math.max(rowTop, viewportTop);
+      final threshold = math.min(24.0, rowObj.size.height * 0.5);
+      if (rowObj.size.height > 0 && overlap >= threshold) {
+        highestVisibleId = msg.id;
+        break;
+      }
+    }
+
+    if (highestVisibleId == null) return;
+    final isNewestVisible =
+        newestNonLocalId != null && highestVisibleId == newestNonLocalId;
+    if (isNewestVisible) {
+      _reportScrolledUp(room.id, false);
+    }
+    unawaited(
+      c.markVisibleMessageRead(
+        roomId: room.id,
+        eventId: highestVisibleId,
+        reachedLatest: isNewestVisible,
+      ),
+    );
+  }
+
+  void _scheduleInitialUnreadScroll(
+    String roomId,
+    String firstUnreadEventId,
+    List<_MobileTimelineEntry> entries, {
+    int attempt = 0,
+  }) {
+    if (_unreadScrollScheduled || !mounted) return;
+    _unreadScrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _unreadScrollScheduled = false;
+      if (!mounted) return;
+      final c = widget.controller;
+      if (c.selectedRoomId != roomId || !_scrollController.hasClients) return;
+      _unreadScrollHandledRoomId = roomId;
+
+      final dividerIdx =
+          entries.indexWhere((e) => e.message?.id == firstUnreadEventId);
+      if (dividerIdx == -1) {
+        _reportScrolledUp(roomId, false);
+        _checkVisibleMessagesRead();
+        return;
+      }
+
+      final viewportObj = _viewportKey.currentContext?.findRenderObject();
+      if (viewportObj is! RenderBox ||
+          !viewportObj.hasSize ||
+          !viewportObj.attached) {
+        return;
+      }
+      final viewportTop = viewportObj.localToGlobal(Offset.zero).dy;
+      final targetCtx = _unreadDividerKey.currentContext ??
+          _itemKeys[firstUnreadEventId]?.currentContext;
+      final targetObj = targetCtx?.findRenderObject();
+      final pos = _scrollController.position;
+
+      if (targetObj is RenderBox && targetObj.hasSize && targetObj.attached) {
+        final targetTop = targetObj.localToGlobal(Offset.zero).dy;
+        final desiredTop = viewportTop + 12.0;
+        if (attempt == 0 && targetTop >= viewportTop - 4.0) {
+          // All unread messages already fit in the viewport: stay at bottom
+          // so visibility marking clears unread cleanly.
+          _reportScrolledUp(roomId, false);
+          _checkVisibleMessagesRead();
+          return;
+        }
+        final delta = desiredTop - targetTop;
+        final nextOffset = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+        if ((nextOffset - pos.pixels).abs() > 1.0) {
+          _scrollController.jumpTo(nextOffset);
+          _reportScrolledUp(roomId, nextOffset > 80.0);
+          _scheduleViewportReadCheck();
+        } else {
+          _reportScrolledUp(roomId, pos.pixels > 80.0);
+          _checkVisibleMessagesRead();
+        }
+        return;
+      }
+
+      if (attempt < 3 && pos.maxScrollExtent > 0) {
+        double sumH = 0;
+        int countH = 0;
+        for (final key in _itemKeys.values) {
+          final obj = key.currentContext?.findRenderObject();
+          if (obj is RenderBox && obj.hasSize && obj.attached) {
+            sumH += obj.size.height;
+            countH++;
+          }
+        }
+        final avgH = countH > 0 ? (sumH / countH) : 68.0;
+        final reverseIdx = entries.length - 1 - dividerIdx;
+        final est = (reverseIdx * avgH - viewportObj.size.height * 0.72)
+            .clamp(0.0, pos.maxScrollExtent);
+        if ((est - pos.pixels).abs() > 1.0) {
+          _scrollController.jumpTo(est);
+        }
+        _scheduleInitialUnreadScroll(
+          roomId,
+          firstUnreadEventId,
+          entries,
+          attempt: attempt + 1,
+        );
+      } else {
+        _checkVisibleMessagesRead();
+      }
+    });
   }
 
   void _scrollToBottom() {
@@ -805,12 +1224,255 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     final explicitBot =
         raw.trim().startsWith('@conduit:') || raw.trim().startsWith('!admin');
     final sendAsBot = room?.isAdminRoom == true && (isBotThread || explicitBot);
-    _setComposerText('');
+    final wasEditing = c.editingMessage != null;
+    if (wasEditing && room != null) {
+      _setComposerText(c.draftFor(room.id));
+    } else {
+      _setComposerText('');
+    }
     await c.sendMessage(
       raw,
       forcePlainText: room?.isAdminRoom == true && !sendAsBot,
     );
     if (mounted) _scrollToBottom();
+  }
+
+  Future<void> _sendCurrentTextSilently(RoomSummary room) async {
+    final c = widget.controller;
+    final raw = _composerController.text.trim();
+    if (raw.isEmpty || c.editingMessage != null) return;
+    final replyToId = c.replyingTo?.id;
+    _setComposerText('');
+    c.updateDraft(room.id, '');
+    if (replyToId != null) {
+      c.cancelReply();
+    }
+    await c.matrixService.sendSilentTextMessage(
+      roomId: room.id,
+      body: raw,
+      replyToEventId: replyToId,
+    );
+    if (mounted) _scrollToBottom();
+  }
+
+  Future<void> _showMobileSendOptionsMenu(
+    Offset globalPosition,
+    RoomSummary room,
+  ) async {
+    final c = widget.controller;
+    if (c.editingMessage != null || _composerController.text.trim().isEmpty) {
+      return;
+    }
+    final colors = context.briskColors;
+    final s = c.strings;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    MobileHaptics.tap();
+    final choice = await showMenu<String>(
+      context: context,
+      color: colors.elevated,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BriskRadius.md,
+        side: BorderSide(color: colors.borderSubtle),
+      ),
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          key: const ValueKey('mobile-send-silently-item'),
+          value: 'silent',
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                LucideIcons.bellOff,
+                size: 16,
+                color: colors.textSecondary,
+              ),
+              const SizedBox(width: BriskSpacing.sp8),
+              Text(
+                s.isRtl ? 'ارسال بی‌صدا' : 'Send silently',
+                style: BriskType.bodyCompact(
+                  isPersian: s.isRtl,
+                  color: colors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (choice == 'silent' && mounted) {
+      await _sendCurrentTextSilently(room);
+    }
+  }
+
+  Future<void> _openShareLocationFlow(RoomSummary room) async {
+    final c = widget.controller;
+    final picked = await showLocationPickerDialog(
+      context,
+      isPersian: c.strings.isRtl,
+      tileProvider: widget.mapTileProvider,
+    );
+    if (picked == null || !mounted) return;
+    final label = (picked.label != null && picked.label!.trim().isNotEmpty)
+        ? picked.label!.trim()
+        : picked.formatCoordinates();
+    await c.matrixService.sendLocationMessage(
+      roomId: room.id,
+      latitude: picked.latitude,
+      longitude: picked.longitude,
+      label: label,
+    );
+  }
+
+  Future<void> _openShareContactFlow(RoomSummary room) async {
+    final c = widget.controller;
+    final seen = <String>{};
+    final contacts = <ContactCardData>[];
+    void addContact(String userId, String displayName, {String? avatarUrl}) {
+      final uid = userId.trim();
+      if (!ContactCardData.isValidMatrixUserId(uid) || !seen.add(uid)) return;
+      contacts.add(
+        ContactCardData(
+          userId: uid,
+          displayName: displayName.trim().isNotEmpty ? displayName.trim() : uid,
+          avatarUrl: avatarUrl,
+        ),
+      );
+    }
+
+    for (final m in c.membersForRoom(room.id)) {
+      addContact(m.userId, m.displayName, avatarUrl: m.avatarUrl);
+    }
+    for (final r in c.allRooms) {
+      if (r.isDirect && r.directPeerUserId != null) {
+        addContact(r.directPeerUserId!, r.displayName, avatarUrl: r.avatarUrl);
+      }
+    }
+
+    final picked = await showShareContactDialog(
+      context,
+      contacts: contacts,
+      isPersian: c.strings.isRtl,
+    );
+    if (picked == null || !mounted) return;
+    await c.matrixService.sendContactCard(
+      roomId: room.id,
+      contactUserId: picked.userId,
+      displayName: picked.effectiveName,
+    );
+  }
+
+  static bool _isMessageMentionForSelf(
+    ChatMessage msg, {
+    required String myUserId,
+    String? myDisplayName,
+  }) {
+    if (msg.isOwn ||
+        msg.isCall ||
+        msg.isPinSystemEvent ||
+        msg.isLifecycleNotice) {
+      return false;
+    }
+    final haystack =
+        msg.formattedBody != null && msg.formattedBody!.isNotEmpty
+            ? '${msg.body}\n${msg.formattedBody}'
+            : msg.body;
+    if (haystack.trim().isEmpty) return false;
+    final lower = haystack.toLowerCase();
+    final trimmedUid = myUserId.trim().toLowerCase();
+    if (trimmedUid.isNotEmpty) {
+      if (lower.contains(trimmedUid)) return true;
+      final clean =
+          trimmedUid.startsWith('@') ? trimmedUid.substring(1) : trimmedUid;
+      final colonIdx = clean.indexOf(':');
+      final localpart = colonIdx > 0 ? clean.substring(0, colonIdx) : clean;
+      if (localpart.isNotEmpty) {
+        final escapedLocal = RegExp.escape(localpart);
+        final localPattern = RegExp(
+          '(^|[\\s(\\[{\'"،,])@$escapedLocal(?![a-z0-9._=-])',
+          caseSensitive: false,
+        );
+        if (localPattern.hasMatch(haystack)) return true;
+      }
+    }
+    final roomPattern = RegExp(
+      r'(^|[\s(\[{\x27",،])@room(?![a-z0-9._=-])',
+      caseSensitive: false,
+    );
+    if (roomPattern.hasMatch(haystack)) return true;
+
+    final trimmedName = (myDisplayName ?? '').trim();
+    if (trimmedName.isNotEmpty) {
+      final escapedName = RegExp.escape(trimmedName);
+      final namePattern = RegExp(
+        '(^|[\\s(\\[{\'"،,])@$escapedName(?![\\p{L}\\p{N}_-])',
+        caseSensitive: false,
+        unicode: true,
+      );
+      if (namePattern.hasMatch(haystack)) return true;
+    }
+    return false;
+  }
+
+  List<String> _computeUnreadMentionIds({
+    required RoomSummary room,
+    required List<ChatMessage> messages,
+    required UnreadDividerState? unreadDivider,
+  }) {
+    final c = widget.controller;
+    final myUid = c.session?.userId ?? '';
+    if (myUid.isEmpty || messages.isEmpty) return const <String>[];
+
+    List<ChatMessage> unreadSlice = const <ChatMessage>[];
+    if (unreadDivider != null) {
+      final idx =
+          messages.indexWhere((m) => m.id == unreadDivider.firstUnreadEventId);
+      if (idx != -1) {
+        unreadSlice = messages.sublist(idx);
+      }
+    }
+    if (unreadSlice.isEmpty &&
+        room.ownLastReadEventId != null &&
+        room.ownLastReadEventId!.isNotEmpty) {
+      final idx = messages.indexWhere((m) => m.id == room.ownLastReadEventId);
+      if (idx != -1 && idx + 1 < messages.length) {
+        unreadSlice = messages.sublist(idx + 1);
+      }
+    }
+    if (unreadSlice.isEmpty && room.unreadCount > 0) {
+      final nonOwn = messages
+          .where((m) =>
+              !m.isOwn &&
+              !m.isCall &&
+              !m.isPinSystemEvent &&
+              !m.isLifecycleNotice)
+          .toList(growable: false);
+      if (nonOwn.isNotEmpty) {
+        final take = math.min(room.unreadCount, nonOwn.length);
+        unreadSlice = nonOwn.sublist(nonOwn.length - take);
+      }
+    }
+    if (unreadSlice.isEmpty) return const <String>[];
+
+    final myName = c.myProfile?.displayName;
+    final result = <String>[];
+    for (final m in unreadSlice) {
+      if (_visitedMentionIds.contains(m.id)) continue;
+      if (_isMessageMentionForSelf(
+        m,
+        myUserId: myUid,
+        myDisplayName: myName,
+      )) {
+        result.add(m.id);
+      }
+    }
+    return result;
   }
 
   Future<void> _retryFailedMessage(ChatMessage msg) async {
@@ -820,6 +1482,20 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
         await c.retryPending(item);
         return;
       }
+    }
+    if (msg.isPendingLocal && !msg.id.startsWith('local-')) {
+      await c.retryPending(
+        PendingOutgoing(
+          localId: msg.id,
+          roomId: msg.roomId,
+          body: msg.body,
+          replyToEventId: msg.replyToEventId,
+          status: PendingSendStatus.failedPermanent,
+          error: msg.sendError ?? '',
+          isMedia: msg.mediaKind != null,
+        ),
+      );
+      return;
     }
     if (msg.body.trim().isNotEmpty) {
       await c.sendMessage(msg.body);
@@ -863,6 +1539,188 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     if (mounted) _scrollToBottom();
   }
 
+  Future<Uint8List?> _loadOptionalMediaBytes(ChatMessage msg) async {
+    final src = msg.mediaSourceJson;
+    if (src == null || src.isEmpty) return null;
+    if (src.startsWith('file://')) {
+      final uri = Uri.tryParse(src);
+      final file = (uri != null && uri.scheme == 'file')
+          ? File.fromUri(uri)
+          : File(Uri.decodeFull(src.substring('file://'.length)));
+      if (await file.exists()) {
+        return file.readAsBytes();
+      }
+      return null;
+    }
+    return widget.controller.getMediaBytes(
+      src,
+      roomId: msg.roomId,
+      mediaKind: msg.mediaKind,
+    );
+  }
+
+  Future<Uint8List> _loadRequiredMediaBytes(ChatMessage msg) async {
+    final bytes = await _loadOptionalMediaBytes(msg);
+    if (bytes == null || bytes.isEmpty) {
+      throw StateError('Media bytes unavailable for ${msg.id}');
+    }
+    return bytes;
+  }
+
+  Future<void> _openFileAttachment(ChatMessage msg) async {
+    final c = widget.controller;
+    final s = c.strings;
+    final bytes = await _loadOptionalMediaBytes(msg);
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      BriskToast.show(
+        context,
+        message: s.isRtl ? 'دانلود فایل ناموفق بود.' : 'Could not download file.',
+        kind: BriskToastKind.error,
+        top: true,
+      );
+      return;
+    }
+    final filename = (msg.mediaFilename?.trim().isNotEmpty == true)
+        ? msg.mediaFilename!.trim()
+        : (msg.body.trim().isNotEmpty ? msg.body.trim() : 'attachment');
+    final result = await _fileOpener.openBytes(
+      bytes: bytes,
+      filename: filename,
+      accountId: c.session?.userId ?? 'local',
+      roomId: msg.roomId,
+      mimeType: _guessMime(filename),
+    );
+    if (!mounted) return;
+    if (!result.isSuccess) {
+      BriskToast.show(
+        context,
+        message: result.localizedMessage(isRtl: s.isRtl),
+        kind: BriskToastKind.error,
+        top: true,
+      );
+    }
+  }
+
+  Future<void> _startVoiceRecording(RoomSummary room) async {
+    final c = widget.controller;
+    final accountId = c.session?.userId ?? 'local';
+    final voiceService = _ensureVoiceService();
+    if (_showExpressionPanel) {
+      setState(() {
+        _showExpressionPanel = false;
+        _customPanelHeight = null;
+      });
+    }
+    _composerFocus.unfocus();
+    final started = await voiceService.startRecording(
+      accountId: accountId,
+      roomId: room.id,
+    );
+    if (!mounted) return;
+    if (started) {
+      setState(() {});
+      return;
+    }
+    final s = c.strings;
+    final errMsg = voiceService.lastRecorderError == 'permission_denied'
+        ? (s.isRtl
+            ? 'دسترسی میکروفون رد شد.'
+            : 'Microphone permission denied.')
+        : (s.isRtl
+            ? 'شروع ضبط صدا ناموفق بود.'
+            : 'Could not start voice recording.');
+    BriskToast.show(
+      context,
+      message: errMsg,
+      kind: BriskToastKind.error,
+      top: true,
+    );
+  }
+
+  Future<void> _sendRecordedVoiceNote(RecordedVoiceNote note) async {
+    final c = widget.controller;
+    final room = c.selectedRoom;
+    if (room == null) return;
+    await c.sendVoiceMessage(
+      roomId: room.id,
+      filename: note.filename,
+      bytes: note.bytes,
+      durationMs: note.duration.inMilliseconds,
+      waveform: note.toMatrixWaveform(),
+    );
+    if (mounted) _scrollToBottom();
+  }
+
+  Future<void> _pickFromCameraAndPreview() async {
+    final picked = await _mediaPickerService.pickFromCamera();
+    if (picked == null || !mounted) return;
+    await _openMediaSendSheet(<BriskPickedMediaItem>[picked]);
+  }
+
+  Future<void> _pickFromGalleryAndPreview() async {
+    final picked = await _mediaPickerService.pickFromGallery();
+    if (picked.isEmpty || !mounted) return;
+    await _openMediaSendSheet(picked);
+  }
+
+  Future<void> _openMediaSendSheet(List<BriskPickedMediaItem> items) async {
+    final c = widget.controller;
+    final room = c.selectedRoom;
+    if (room == null || items.isEmpty) return;
+    final result = await showBriskMobileMediaSendSheet(
+      context,
+      items: items,
+      isRtl: c.strings.isRtl,
+      pickerService: _mediaPickerService,
+    );
+    if (result == null || result.items.isEmpty || !mounted) return;
+    for (var i = 0; i < result.items.length; i++) {
+      final item = result.items[i];
+      var width = item.width;
+      var height = item.height;
+      var blurHash = item.blurHash;
+      if (item.isImage &&
+          (width == null || height == null || blurHash == null)) {
+        final meta = BriskBlurHashHelper.extractMetadata(item.bytes);
+        width ??= meta?.width;
+        height ??= meta?.height;
+        blurHash ??= meta?.blurHash;
+      }
+      final inlineCaption =
+          (i == 0 && result.caption.isNotEmpty) ? result.caption : null;
+      await c.sendRichMediaFile(
+        roomId: room.id,
+        filename: item.filename,
+        bytes: item.bytes,
+        mimeType: item.mimeType,
+        caption: inlineCaption,
+        width: width,
+        height: height,
+        blurhash: blurHash,
+      );
+    }
+    if (mounted) _scrollToBottom();
+  }
+
+  Future<void> _openCreatePollFlow() async {
+    final c = widget.controller;
+    final room = c.selectedRoom;
+    if (room == null) return;
+    final result = await showCreatePollDialog(
+      context,
+      isPersian: c.strings.isRtl,
+    );
+    if (result == null || !mounted) return;
+    await c.sendPollStart(
+      roomId: room.id,
+      question: result.question,
+      options: result.options,
+      disclosed: result.kind == PollKind.disclosed,
+    );
+    if (mounted) _scrollToBottom();
+  }
+
   Future<void> _openAttachmentSheet() async {
     final colors = context.briskColors;
     final brightness = Theme.of(context).brightness;
@@ -871,6 +1729,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       barrierColor: colors.scrim,
       builder: (ctx) => Directionality(
@@ -892,9 +1751,10 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
               borderRadius: BriskRadius.lg,
               child: Material(
                 color: Colors.transparent,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                     const SizedBox(height: BriskSpacing.sp8),
                     Container(
                       width: 36,
@@ -906,17 +1766,18 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                     ),
                     const SizedBox(height: BriskSpacing.sp8),
                     _AttachmentSheetRow(
-                      icon: Icons.photo_library_rounded,
+                      key: const ValueKey('mobile-attach-camera'),
+                      icon: LucideIcons.camera,
                       iconColor: colors.brandPrimary,
                       iconBg: colors.brandSubtle,
-                      title: s.isRtl ? 'عکس یا ویدیو' : 'Photo / Video',
+                      title: s.isRtl ? 'دوربین' : 'Camera',
                       subtitle: s.isRtl
-                          ? 'انتخاب تصویر یا ویدیو از دستگاه'
-                          : 'Share images or videos',
+                          ? 'گرفتن عکس با دوربین دستگاه'
+                          : 'Take a photo with camera',
                       isPersian: s.isRtl,
                       onTap: () {
                         Navigator.of(ctx).pop();
-                        unawaited(_pickAttachment(mediaOnly: true));
+                        unawaited(_pickFromCameraAndPreview());
                       },
                     ),
                     Divider(
@@ -927,6 +1788,29 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                       color: colors.borderSubtle,
                     ),
                     _AttachmentSheetRow(
+                      key: const ValueKey('mobile-attach-gallery'),
+                      icon: Icons.photo_library_rounded,
+                      iconColor: colors.brandPrimary,
+                      iconBg: colors.brandSubtle,
+                      title: s.isRtl ? 'عکس‌ها / گالری' : 'Photos / Gallery',
+                      subtitle: s.isRtl
+                          ? 'انتخاب یک یا چند تصویر با پیش‌نمایش و توضیح'
+                          : 'Pick one or more photos with preview & caption',
+                      isPersian: s.isRtl,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        unawaited(_pickFromGalleryAndPreview());
+                      },
+                    ),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 64,
+                      endIndent: 16,
+                      color: colors.borderSubtle,
+                    ),
+                    _AttachmentSheetRow(
+                      key: const ValueKey('mobile-attach-file'),
                       icon: Icons.insert_drive_file_rounded,
                       iconColor: colors.glacierAccent,
                       iconBg: colors.glacierSubtle,
@@ -940,8 +1824,81 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                         unawaited(_pickAttachment(mediaOnly: false));
                       },
                     ),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 64,
+                      endIndent: 16,
+                      color: colors.borderSubtle,
+                    ),
+                    _AttachmentSheetRow(
+                      key: const ValueKey('mobile-attach-poll'),
+                      icon: LucideIcons.chartBar,
+                      iconColor: colors.glacierAccent,
+                      iconBg: colors.glacierSubtle,
+                      title: s.isRtl ? 'نظرسنجی' : 'Poll',
+                      subtitle: s.isRtl
+                          ? 'ساخت نظرسنجی تعاملی در گفتگو'
+                          : 'Create an interactive poll',
+                      isPersian: s.isRtl,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        unawaited(_openCreatePollFlow());
+                      },
+                    ),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 64,
+                      endIndent: 16,
+                      color: colors.borderSubtle,
+                    ),
+                    _AttachmentSheetRow(
+                      key: const ValueKey('mobile-attach-location'),
+                      icon: LucideIcons.mapPin,
+                      iconColor: colors.brandPrimary,
+                      iconBg: colors.brandSubtle,
+                      title: s.isRtl ? 'ارسال موقعیت' : 'Share location',
+                      subtitle: s.isRtl
+                          ? 'انتخاب و ارسال موقعیت مکانی روی نقشه'
+                          : 'Pick and share a map location',
+                      isPersian: s.isRtl,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        final r = widget.controller.selectedRoom;
+                        if (r != null) {
+                          unawaited(_openShareLocationFlow(r));
+                        }
+                      },
+                    ),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 64,
+                      endIndent: 16,
+                      color: colors.borderSubtle,
+                    ),
+                    _AttachmentSheetRow(
+                      key: const ValueKey('mobile-attach-contact'),
+                      icon: LucideIcons.contact,
+                      iconColor: colors.glacierAccent,
+                      iconBg: colors.glacierSubtle,
+                      title: s.isRtl ? 'ارسال مخاطب' : 'Share contact',
+                      subtitle: s.isRtl
+                          ? 'اشتراک‌گذاری کارت مخاطب در گفتگو'
+                          : 'Share a contact card in chat',
+                      isPersian: s.isRtl,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        final r = widget.controller.selectedRoom;
+                        if (r != null) {
+                          unawaited(_openShareContactFlow(r));
+                        }
+                      },
+                    ),
                     const SizedBox(height: BriskSpacing.sp8),
                   ],
+                ),
                 ),
               ),
             ),
@@ -967,6 +1924,219 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     if (!confirmed || !mounted) return;
     MobileHaptics.impact();
     await widget.controller.deleteMessage(msg);
+    if (mounted && _selectedMsgIds.contains(msg.id)) {
+      setState(() => _selectedMsgIds.remove(msg.id));
+    }
+  }
+
+  List<ChatMessage> _computeSearchMatches(
+    List<ChatMessage> messages,
+    String rawQuery,
+  ) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty) return const <ChatMessage>[];
+    final matches = <ChatMessage>[];
+    for (final m in messages) {
+      if (m.isPinSystemEvent || m.isLifecycleNotice || m.isCall) continue;
+      final bodyMatches = m.body.toLowerCase().contains(q);
+      final fileMatches = (m.mediaFilename ?? '').toLowerCase().contains(q);
+      if (bodyMatches || fileMatches) {
+        matches.add(m);
+      }
+    }
+    return matches;
+  }
+
+  void _openInChatSearch() {
+    if (_inChatSearchOpen) {
+      _searchFocus.requestFocus();
+      return;
+    }
+    setState(() {
+      _inChatSearchOpen = true;
+      _inChatSearchQuery = '';
+      _inChatSearchMatchIndex = 0;
+    });
+    _searchController.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _inChatSearchOpen) {
+        _searchFocus.requestFocus();
+      }
+    });
+  }
+
+  void _closeInChatSearch() {
+    if (!_inChatSearchOpen && _inChatSearchQuery.isEmpty) return;
+    _searchFocus.unfocus();
+    _searchController.clear();
+    setState(() {
+      _inChatSearchOpen = false;
+      _inChatSearchQuery = '';
+      _inChatSearchMatchIndex = 0;
+    });
+  }
+
+  void _onSearchQueryChanged() {
+    final next = _searchController.text;
+    if (next == _inChatSearchQuery) return;
+    final currentMsgs = _latestEntries
+        .where((e) => e.message != null)
+        .map((e) => e.message!)
+        .toList(growable: false);
+    final matches = _computeSearchMatches(currentMsgs, next);
+    setState(() {
+      _inChatSearchQuery = next;
+      _inChatSearchMatchIndex = 0;
+    });
+    if (matches.isNotEmpty) {
+      _jumpToEventId(matches.first.id);
+    }
+  }
+
+  void _stepInChatSearch(List<ChatMessage> matches, int delta) {
+    if (matches.isEmpty) return;
+    final n = matches.length;
+    final current = _inChatSearchMatchIndex.clamp(0, n - 1);
+    final nextIdx = (current + delta + n) % n;
+    setState(() {
+      _inChatSearchMatchIndex = nextIdx;
+    });
+    _jumpToEventId(matches[nextIdx].id);
+  }
+
+  void _clearSelection() {
+    if (_selectedMsgIds.isEmpty) return;
+    setState(() => _selectedMsgIds.clear());
+  }
+
+  bool _isSelectableMessage(ChatMessage msg) =>
+      !msg.isPendingLocal &&
+      !msg.isCall &&
+      !msg.isPinSystemEvent &&
+      msg.systemEventKind == null;
+
+  void _startSelection(ChatMessage msg) {
+    if (!_isSelectableMessage(msg)) return;
+    MobileHaptics.tap();
+    setState(() => _selectedMsgIds.add(msg.id));
+  }
+
+  void _toggleSelection(ChatMessage msg) {
+    if (!_isSelectableMessage(msg)) return;
+    MobileHaptics.tap();
+    setState(() {
+      if (!_selectedMsgIds.remove(msg.id)) {
+        _selectedMsgIds.add(msg.id);
+      }
+    });
+  }
+
+  void _copySelectedMessages(List<ChatMessage> msgs) {
+    if (msgs.isEmpty) return;
+    final text = msgs
+        .map((m) {
+          final body = m.body.trim();
+          if (body.isNotEmpty) return body;
+          return m.mediaFilename ?? '';
+        })
+        .where((s) => s.isNotEmpty)
+        .join('\n');
+    if (text.isNotEmpty) {
+      Clipboard.setData(ClipboardData(text: text));
+    }
+    final s = widget.controller.strings;
+    BriskToast.show(
+      context,
+      message: s.isRtl
+          ? '${BriskDigits.localize('${msgs.length}', isPersian: true)} پیام کپی شد'
+          : '${msgs.length} message${msgs.length == 1 ? '' : 's'} copied',
+      kind: BriskToastKind.info,
+      top: true,
+    );
+    _clearSelection();
+  }
+
+  Future<void> _forwardSelectedMessages(List<ChatMessage> msgs) async {
+    if (msgs.isEmpty) return;
+    final c = widget.controller;
+    final result = await showForwardMessageDialog(
+      context: context,
+      rooms: c.allRooms,
+      message: msgs.first,
+      currentRoomId: msgs.first.roomId,
+      isRtl: c.strings.isRtl,
+      animate: c.animationsEnabled,
+      avatarBytesForRoom: (r) => c.cachedAvatarBytes(r.avatarUrl),
+      avatarLoaderForRoom: (r) async =>
+          r.avatarUrl != null ? c.getAvatarBytes(r.avatarUrl!) : null,
+    );
+    if (result == null) return;
+    var hadFailure = false;
+    for (var i = 0; i < msgs.length; i++) {
+      final failed = await c.forwardMessageToTargets(
+        message: msgs[i],
+        targetRoomIds: result.targetRoomIds,
+        includeSavedMessages: result.includeSavedMessages,
+        hideSender: result.hideSender,
+        comment: i == msgs.length - 1 ? result.comment : '',
+        clearPreviousError: i == 0 && !hadFailure,
+      );
+      if (failed.isNotEmpty) hadFailure = true;
+    }
+    _clearSelection();
+    if (!mounted) return;
+    if (!hadFailure) {
+      BriskToast.show(
+        context,
+        message: c.strings.isRtl
+            ? (msgs.length == 1
+                ? 'پیام فوروارد شد'
+                : '${BriskDigits.localize('${msgs.length}', isPersian: true)} پیام فوروارد شد')
+            : (msgs.length == 1
+                ? 'Message forwarded'
+                : '${msgs.length} messages forwarded'),
+        kind: BriskToastKind.success,
+        top: true,
+      );
+    } else {
+      BriskToast.show(
+        context,
+        message: c.sendError ??
+            (c.strings.isRtl
+                ? 'فوروارد پیام به برخی گفتگوها ناموفق بود'
+                : 'Failed to forward message to some chats'),
+        kind: BriskToastKind.error,
+        top: true,
+      );
+    }
+  }
+
+  Future<void> _confirmDeleteSelectedMessages(List<ChatMessage> msgs) async {
+    if (msgs.isEmpty) return;
+    if (msgs.length == 1) {
+      await _confirmDeleteMessage(msgs.first);
+      return;
+    }
+    final c = widget.controller;
+    final s = c.strings;
+    final countLabel = BriskDigits.localize('${msgs.length}', isPersian: s.isRtl);
+    final confirmed = await showBriskDeleteConfirmDialog(
+      context,
+      title: s.isRtl ? 'حذف $countLabel پیام' : 'Delete $countLabel messages',
+      message: s.isRtl
+          ? 'آیا از حذف این پیام‌ها مطمئن هستید؟ این عملیات قابل بازگشت نیست.'
+          : 'Are you sure you want to delete these messages? This cannot be undone.',
+      confirmLabel: s.delete,
+      cancelLabel: s.cancel,
+      destructive: true,
+      isRtl: s.isRtl,
+    );
+    if (!confirmed || !mounted) return;
+    MobileHaptics.impact();
+    for (final msg in msgs) {
+      await c.deleteMessage(msg);
+    }
+    if (mounted) _clearSelection();
   }
 
   Future<void> _confirmDeclineInvite(RoomSummary room) async {
@@ -1016,7 +2186,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
           r.avatarUrl != null ? c.getAvatarBytes(r.avatarUrl!) : null,
     );
     if (result == null) return;
-    await c.forwardMessageToTargets(
+    final failed = await c.forwardMessageToTargets(
       message: msg,
       targetRoomIds: result.targetRoomIds,
       includeSavedMessages: result.includeSavedMessages,
@@ -1024,12 +2194,24 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       comment: result.comment,
     );
     if (!mounted) return;
-    BriskToast.show(
-      context,
-      message: c.strings.isRtl ? 'پیام فوروارد شد' : 'Message forwarded',
-      kind: BriskToastKind.success,
-      top: true,
-    );
+    if (failed.isEmpty) {
+      BriskToast.show(
+        context,
+        message: c.strings.isRtl ? 'پیام فوروارد شد' : 'Message forwarded',
+        kind: BriskToastKind.success,
+        top: true,
+      );
+    } else {
+      BriskToast.show(
+        context,
+        message: c.sendError ??
+            (c.strings.isRtl
+                ? 'فوروارد پیام به برخی گفتگوها ناموفق بود'
+                : 'Failed to forward message to some chats'),
+        kind: BriskToastKind.error,
+        top: true,
+      );
+    }
   }
 
   Future<void> _saveMessageToSaved(RoomSummary room, ChatMessage msg) async {
@@ -1066,7 +2248,10 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       return MediaLightboxItem(
         loader: loader,
         title: m.senderName,
-        subtitle: _timeFmt.format(m.timestamp),
+        subtitle: BriskDateFormatter.formatMessageTime(
+          m.timestamp,
+          isPersian: c.strings.isRtl,
+        ),
         caption: (caption != null && caption.isNotEmpty) ? caption : null,
         filename: m.mediaFilename,
       );
@@ -1077,6 +2262,691 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       context: context,
       items: items,
       initialIndex: idx < 0 ? 0 : idx,
+    );
+  }
+
+  static String? _formatReceiptTime(
+    MessageReadReceipt receipt,
+    bool isRtl,
+  ) {
+    final ts = receipt.timestamp;
+    if (ts == null) return null;
+    final now = DateTime.now();
+    final time = BriskDateFormatter.formatMessageTime(ts, isPersian: isRtl);
+    if (_isSameDay(ts, now)) return time;
+    final date =
+        BriskDateFormatter.formatDateSeparator(ts, isPersian: isRtl, now: now);
+    return '$date · $time';
+  }
+
+  static String _formatSentTime(DateTime dt, bool isRtl) {
+    final now = DateTime.now();
+    final time = BriskDateFormatter.formatMessageTime(dt, isPersian: isRtl);
+    if (_isSameDay(dt, now)) return time;
+    final date =
+        BriskDateFormatter.formatDateSeparator(dt, isPersian: isRtl, now: now);
+    return '$date · $time';
+  }
+
+  Future<void> _showReadReceiptsSheet(
+    List<MessageReadReceipt> receipts, {
+    required bool isRtl,
+  }) async {
+    final c = widget.controller;
+    final colors = context.briskColors;
+    final brightness = Theme.of(context).brightness;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final countStr = BriskDigits.localize('${receipts.length}', isPersian: isRtl);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: colors.scrim,
+      isScrollControlled: true,
+      builder: (ctx) => Directionality(
+        textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            BriskSpacing.sp12,
+            0,
+            BriskSpacing.sp12,
+            math.max(BriskSpacing.sp12, bottomInset + 6),
+          ),
+          child: DecoratedBox(
+            key: const ValueKey('mobile-read-receipts-sheet'),
+            decoration: BoxDecoration(
+              color: colors.elevated,
+              borderRadius: BriskRadius.lg,
+              boxShadow: BriskElevation.floating(brightness),
+            ),
+            child: ClipRRect(
+              borderRadius: BriskRadius.lg,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.62,
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(height: BriskSpacing.sp8),
+                      Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: colors.borderStrong,
+                          borderRadius: BriskRadius.full,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          BriskSpacing.sp16,
+                          BriskSpacing.sp12,
+                          BriskSpacing.sp8,
+                          BriskSpacing.sp8,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              LucideIcons.checkCheck,
+                              size: 18,
+                              color: colors.brandPrimary,
+                            ),
+                            const SizedBox(width: BriskSpacing.sp8),
+                            Expanded(
+                              child: Text(
+                                isRtl
+                                    ? 'دیده‌شده توسط $countStr نفر'
+                                    : 'Seen by $countStr',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: BriskType.sectionTitle(
+                                  isPersian: isRtl,
+                                  color: colors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            BriskIconButton(
+                              icon: const Icon(LucideIcons.x),
+                              tooltip: isRtl ? 'بستن' : 'Close',
+                              size: BriskSpacing.minTouchTarget,
+                              iconSize: 18,
+                              color: colors.textSecondary,
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+                      Flexible(
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.symmetric(
+                            vertical: BriskSpacing.sp8,
+                          ),
+                          itemCount: receipts.length,
+                          separatorBuilder: (_, _) => Divider(
+                            height: 1,
+                            thickness: 1,
+                            indent: 60,
+                            endIndent: 16,
+                            color: colors.borderSubtle,
+                          ),
+                          itemBuilder: (_, i) {
+                            final r = receipts[i];
+                            final seenTime = _formatReceiptTime(r, isRtl);
+                            final nameDir = BidiDetector.detect(
+                              r.displayName,
+                              fallback:
+                                  isRtl ? TextDirection.rtl : TextDirection.ltr,
+                            );
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: BriskSpacing.sp16,
+                                vertical: BriskSpacing.sp8,
+                              ),
+                              child: Row(
+                                children: [
+                                  BriskAvatar(
+                                    initials: BriskAvatarHelper.initialsFor(
+                                      r.displayName,
+                                    ),
+                                    color: BriskAvatarHelper.toneFor(
+                                      r.userId,
+                                      colors,
+                                    ),
+                                    size: 32,
+                                    fontSize: 11.5,
+                                    imageBytes: c.cachedAvatarBytes(r.avatarUrl),
+                                    imageKey: r.avatarUrl,
+                                    imageLoader: r.avatarUrl != null &&
+                                            r.avatarUrl!.isNotEmpty
+                                        ? () => c.getAvatarBytes(r.avatarUrl!)
+                                        : null,
+                                    semanticsLabel: r.displayName,
+                                  ),
+                                  const SizedBox(width: BriskSpacing.sp12),
+                                  Expanded(
+                                    child: Text(
+                                      r.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textDirection: nameDir,
+                                      style: BriskType.bodyCompact(
+                                        isPersian: BidiDetector.containsRtl(
+                                          r.displayName,
+                                        ),
+                                        color: colors.textPrimary,
+                                        weight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: BriskSpacing.sp8),
+                                  Text(
+                                    seenTime ?? (isRtl ? 'دیده‌شده' : 'Seen'),
+                                    style: BriskType.caption(
+                                      isPersian: isRtl,
+                                      color: colors.textSecondary,
+                                      tabular: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openPinnedMessagesSheet(
+    RoomSummary room,
+    List<({String id, ChatMessage? message})> pinnedEntries,
+    AppStrings s,
+  ) async {
+    final c = widget.controller;
+    final colors = context.briskColors;
+    final brightness = Theme.of(context).brightness;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final isRtl = s.isRtl;
+    final countStr =
+        BriskDigits.localize('${pinnedEntries.length}', isPersian: isRtl);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: colors.scrim,
+      isScrollControlled: true,
+      builder: (ctx) => Directionality(
+        textDirection: s.direction,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            BriskSpacing.sp12,
+            0,
+            BriskSpacing.sp12,
+            math.max(BriskSpacing.sp12, bottomInset + 6),
+          ),
+          child: DecoratedBox(
+            key: const ValueKey('mobile-pinned-messages-sheet'),
+            decoration: BoxDecoration(
+              color: colors.elevated,
+              borderRadius: BriskRadius.lg,
+              boxShadow: BriskElevation.floating(brightness),
+            ),
+            child: ClipRRect(
+              borderRadius: BriskRadius.lg,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.68,
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(height: BriskSpacing.sp8),
+                      Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: colors.borderStrong,
+                          borderRadius: BriskRadius.full,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          BriskSpacing.sp16,
+                          BriskSpacing.sp12,
+                          BriskSpacing.sp8,
+                          BriskSpacing.sp8,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              LucideIcons.pin,
+                              size: 18,
+                              color: colors.glacierAccent,
+                            ),
+                            const SizedBox(width: BriskSpacing.sp8),
+                            Expanded(
+                              child: Text(
+                                isRtl
+                                    ? 'پیام‌های سنجاق‌شده ($countStr)'
+                                    : 'Pinned messages ($countStr)',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: BriskType.sectionTitle(
+                                  isPersian: isRtl,
+                                  color: colors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            BriskIconButton(
+                              icon: const Icon(LucideIcons.x),
+                              tooltip: isRtl ? 'بستن' : 'Close',
+                              size: BriskSpacing.minTouchTarget,
+                              iconSize: 18,
+                              color: colors.textSecondary,
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!room.canPinMessages) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            BriskSpacing.sp16,
+                            0,
+                            BriskSpacing.sp16,
+                            BriskSpacing.sp8,
+                          ),
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: BriskSpacing.sp12,
+                              vertical: BriskSpacing.sp8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.surface2,
+                              borderRadius: BriskRadius.sm,
+                              border: Border.all(
+                                color: colors.borderSubtle,
+                                width: 1.0,
+                              ),
+                            ),
+                            child: Text(
+                              isRtl
+                                  ? 'اجازه سنجاق کردن پیام را ندارید'
+                                  : "You don't have permission to pin messages",
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: BriskType.caption(
+                                isPersian: isRtl,
+                                color: colors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+                      Flexible(
+                        child: ListenableBuilder(
+                          listenable: widget.controller,
+                          builder: (_, _) => ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: pinnedEntries.length,
+                            separatorBuilder: (_, _) => Divider(
+                              height: 1,
+                              thickness: 1,
+                              color: colors.borderSubtle,
+                            ),
+                            itemBuilder: (_, i) {
+                              final item = pinnedEntries[i];
+                              final m = widget.controller
+                                      .findMessageById(room.id, item.id) ??
+                                  item.message;
+                              if (m == null) {
+                                _requestEventLoadIfMissing(room.id, item.id);
+                              }
+                            final preview = m != null
+                                ? (m.body.trim().isNotEmpty
+                                    ? m.body.trim()
+                                    : (m.mediaFilename ?? s.pinnedMessage))
+                                : (isRtl
+                                    ? 'پیام سنجاق‌شده'
+                                    : 'Pinned message');
+                            final sender = m?.senderName ?? '';
+                            final timeStr = m != null
+                                ? BriskDateFormatter.formatMessageTime(
+                                    m.timestamp,
+                                    isPersian: isRtl,
+                                  )
+                                : null;
+                            final previewDir = BidiDetector.detect(
+                              preview,
+                              fallback: s.direction,
+                            );
+                            return InkWell(
+                              onTap: () {
+                                Navigator.of(ctx).pop();
+                                setState(() => _pinnedIndexByRoom[room.id] = i);
+                                _jumpToEventId(item.id);
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  BriskSpacing.sp16,
+                                  BriskSpacing.sp12,
+                                  BriskSpacing.sp8,
+                                  BriskSpacing.sp12,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (sender.isNotEmpty ||
+                                              timeStr != null)
+                                            Row(
+                                              children: [
+                                                if (sender.isNotEmpty)
+                                                  Flexible(
+                                                    child: Text(
+                                                      sender,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: BriskType.caption(
+                                                        isPersian: BidiDetector
+                                                            .containsRtl(
+                                                          sender,
+                                                        ),
+                                                        color: colors
+                                                            .glacierAccent,
+                                                        weight: FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (sender.isNotEmpty &&
+                                                    timeStr != null)
+                                                  Text(
+                                                    ' · ',
+                                                    style: BriskType.micro(
+                                                      color: colors.textMuted,
+                                                    ),
+                                                  ),
+                                                if (timeStr != null)
+                                                  Text(
+                                                    timeStr,
+                                                    style: BriskType.micro(
+                                                      isPersian: isRtl,
+                                                      color: colors.textMuted,
+                                                      tabular: true,
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          const SizedBox(height: 2),
+                                          BriskEmojiText(
+                                            preview,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            textDirection: previewDir,
+                                            style: BriskType.bodyCompact(
+                                              isPersian:
+                                                  BidiDetector.containsRtl(
+                                                preview,
+                                              ),
+                                              color: colors.textPrimary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    BriskIconButton(
+                                      icon: const Icon(LucideIcons.cornerDownRight),
+                                      tooltip: isRtl ? 'رفتن به پیام' : 'Jump',
+                                      size: BriskSpacing.minTouchTarget,
+                                      iconSize: 17,
+                                      color: colors.textSecondary,
+                                      onPressed: () {
+                                        Navigator.of(ctx).pop();
+                                        setState(
+                                          () => _pinnedIndexByRoom[room.id] = i,
+                                        );
+                                        _jumpToEventId(item.id);
+                                      },
+                                    ),
+                                    if (room.canPinMessages && m != null)
+                                      BriskIconButton(
+                                        icon: const Icon(LucideIcons.pinOff),
+                                        tooltip: s.unpin,
+                                        size: BriskSpacing.minTouchTarget,
+                                        iconSize: 17,
+                                        color: colors.textSecondary,
+                                        onPressed: () {
+                                          Navigator.of(ctx).pop();
+                                          unawaited(c.togglePin(room, m));
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildContextMenuInfoHeader(RoomSummary room, ChatMessage msg) {
+    final c = widget.controller;
+    final isRtl = c.strings.isRtl;
+    if (!msg.isOwn || msg.isPinSystemEvent || msg.isPendingLocal) {
+      return null;
+    }
+    final colors = context.briskColors;
+    final sentLabel = _formatSentTime(msg.timestamp, isRtl);
+    final receipts = msg.readReceipts;
+
+    Widget? seenRow;
+    if (receipts.isNotEmpty) {
+      if (room.isDirect) {
+        final seenTime = _formatReceiptTime(receipts.first, isRtl);
+        seenRow = Padding(
+          key: const ValueKey('mobile-context-menu-seen-row'),
+          padding: const EdgeInsets.fromLTRB(
+            BriskSpacing.sp16,
+            0,
+            BriskSpacing.sp16,
+            10,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                LucideIcons.checkCheck,
+                size: 16,
+                color: colors.brandPrimary,
+              ),
+              const SizedBox(width: BriskSpacing.sp8),
+              Expanded(
+                child: Text(
+                  seenTime != null
+                      ? (isRtl ? 'دیده‌شده · $seenTime' : 'Seen · $seenTime')
+                      : (isRtl ? 'دیده‌شده' : 'Seen'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.caption(
+                    isPersian: isRtl,
+                    color: colors.textPrimary,
+                    weight: FontWeight.w500,
+                    tabular: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      } else {
+        final countStr = BriskDigits.localize('${receipts.length}', isPersian: isRtl);
+        final previewReaders = receipts.take(3).toList(growable: false);
+        final stackW = 20.0 + (previewReaders.length - 1) * 12.0;
+        seenRow = InkWell(
+          key: const ValueKey('mobile-context-menu-seen-row'),
+          onTap: () {
+            MobileHaptics.tap();
+            Navigator.of(context).pop();
+            unawaited(_showReadReceiptsSheet(receipts, isRtl: isRtl));
+          },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: BriskSpacing.sp16,
+                vertical: 6,
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    LucideIcons.checkCheck,
+                    size: 16,
+                    color: colors.brandPrimary,
+                  ),
+                  const SizedBox(width: BriskSpacing.sp8),
+                  Expanded(
+                    child: Text(
+                      isRtl
+                          ? 'دیده‌شده توسط $countStr نفر'
+                          : 'Seen by $countStr',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: BriskType.caption(
+                        isPersian: isRtl,
+                        color: colors.textPrimary,
+                        weight: FontWeight.w500,
+                        tabular: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: BriskSpacing.sp8),
+                  SizedBox(
+                    width: stackW,
+                    height: 22,
+                    child: Stack(
+                      children: [
+                        for (var i = 0; i < previewReaders.length; i++)
+                          PositionedDirectional(
+                            start: i * 12.0,
+                            top: 1,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: colors.elevated,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: BriskAvatar(
+                                initials: BriskAvatarHelper.initialsFor(
+                                  previewReaders[i].displayName,
+                                ),
+                                color: BriskAvatarHelper.toneFor(
+                                  previewReaders[i].userId,
+                                  colors,
+                                ),
+                                size: 17,
+                                fontSize: 8,
+                                imageBytes: c.cachedAvatarBytes(
+                                  previewReaders[i].avatarUrl,
+                                ),
+                                imageKey: previewReaders[i].avatarUrl,
+                                imageLoader: previewReaders[i].avatarUrl !=
+                                            null &&
+                                        previewReaders[i].avatarUrl!.isNotEmpty
+                                    ? () => c.getAvatarBytes(
+                                          previewReaders[i].avatarUrl!,
+                                        )
+                                    : null,
+                                semanticsLabel: previewReaders[i].displayName,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    LucideIcons.chevronRightDir,
+                    size: 14,
+                    color: colors.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    return Column(
+      key: const ValueKey('mobile-context-menu-info-header'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          key: const ValueKey('mobile-context-menu-sent-row'),
+          padding: EdgeInsets.fromLTRB(
+            BriskSpacing.sp16,
+            10,
+            BriskSpacing.sp16,
+            seenRow != null && room.isDirect ? 6 : (seenRow != null ? 2 : 10),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                LucideIcons.check,
+                size: 15,
+                color: colors.textSecondary,
+              ),
+              const SizedBox(width: BriskSpacing.sp8),
+              Expanded(
+                child: Text(
+                  isRtl ? 'ارسال · $sentLabel' : 'Sent · $sentLabel',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.caption(
+                    isPersian: isRtl,
+                    color: colors.textSecondary,
+                    tabular: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        ?seenRow,
+      ],
     );
   }
 
@@ -1091,19 +2961,40 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
   }) {
     final c = widget.controller;
     final s = c.strings;
-    final colors = context.briskColors;
-    final brightness = Theme.of(context).brightness;
-    final isLocalUnsent = msg.id.startsWith('local-');
+    final isLocalUnsent = msg.isPendingLocal;
+    final infoHeader = _buildContextMenuInfoHeader(room, msg);
+    final VoidCallback? callBackAction =
+        (msg.isCall && widget.callController != null)
+            ? () {
+                MobileHaptics.tap();
+                unawaited(
+                  widget.callController!.startCall(
+                    targetRoomId: room.id,
+                    targetPeerName: room.displayName,
+                    video: msg.callVideo ?? false,
+                    isGroupCall: !room.isDirect,
+                  ),
+                );
+              }
+            : null;
 
-    final actions = <_ContextMenuAction>[
+    final actions = <MobileContextAction>[
+      if (callBackAction != null)
+        MobileContextAction(
+          label: s.isRtl ? 'تماس مجدد' : 'Call back',
+          icon: (msg.callVideo ?? false)
+              ? LucideIcons.video
+              : LucideIcons.phone,
+          onTap: callBackAction,
+        ),
       if (msg.isOwn && msg.deliveryStatus == DeliveryStatus.failed)
-        _ContextMenuAction(
+        MobileContextAction(
           label: s.retry,
           icon: Icons.refresh_rounded,
           onTap: () => unawaited(_retryFailedMessage(msg)),
         ),
       if (!isLocalUnsent)
-        _ContextMenuAction(
+        MobileContextAction(
           label: s.reply,
           icon: Icons.reply_rounded,
           onTap: () {
@@ -1111,50 +3002,69 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
             _composerFocus.requestFocus();
           },
         ),
-      _ContextMenuAction(
-        label: s.copy,
-        icon: Icons.copy_rounded,
-        onTap: () {
-          final copyText =
-              msg.body.trim().isNotEmpty ? msg.body : (msg.mediaFilename ?? '');
-          if (copyText.isNotEmpty) {
-            Clipboard.setData(ClipboardData(text: copyText));
-            BriskToast.show(
-              context,
-              message: s.copied,
-              kind: BriskToastKind.info,
-              top: true,
-            );
-          }
-        },
-      ),
-      if (!isLocalUnsent && c.isSavedMessagesRoom(room.id))
-        _ContextMenuAction(
+      if (!msg.isCall)
+        MobileContextAction(
+          label: s.copy,
+          icon: Icons.copy_rounded,
+          onTap: () {
+            final copyText = msg.body.trim().isNotEmpty
+                ? msg.body
+                : (msg.mediaFilename ?? '');
+            if (copyText.isNotEmpty) {
+              Clipboard.setData(ClipboardData(text: copyText));
+              BriskToast.show(
+                context,
+                message: s.copied,
+                kind: BriskToastKind.info,
+                top: true,
+              );
+            }
+          },
+        ),
+      if (!isLocalUnsent && !msg.isCall && c.isSavedMessagesRoom(room.id))
+        MobileContextAction(
           label: s.isRtl ? 'برچسب‌ها' : 'Tags',
           icon: LucideIcons.hash,
           onTap: () => unawaited(_openTagsEditor(msg)),
         ),
-      if (!c.isSavedMessagesRoom(room.id))
-        _ContextMenuAction(
+      if (!msg.isCall && !c.isSavedMessagesRoom(room.id))
+        MobileContextAction(
           label: s.isRtl ? 'ذخیره در پیام‌های ذخیره‌شده' : 'Save to Saved Messages',
           icon: Icons.bookmark_add_outlined,
           onTap: () => _saveMessageToSaved(room, msg),
         ),
-      _ContextMenuAction(
-        label: s.forward,
-        icon: Icons.shortcut_rounded,
-        onTap: () => unawaited(_openForwardDialog(msg)),
-      ),
-      if (!isLocalUnsent)
-        _ContextMenuAction(
-          label: room.pinnedEventIds.contains(msg.id) ? s.unpin : s.pin,
-          icon: room.pinnedEventIds.contains(msg.id)
-              ? Icons.push_pin_rounded
-              : Icons.push_pin_outlined,
-          onTap: () => unawaited(c.togglePin(room, msg)),
+      if (!msg.isCall)
+        MobileContextAction(
+          label: s.forward,
+          icon: Icons.shortcut_rounded,
+          onTap: () => unawaited(_openForwardDialog(msg)),
         ),
-      if (!isLocalUnsent && msg.isOwn && msg.mediaKind == null)
-        _ContextMenuAction(
+      if (_isSelectableMessage(msg))
+        MobileContextAction(
+          label: s.isRtl ? 'انتخاب' : 'Select',
+          icon: Icons.check_circle_outline_rounded,
+          onTap: () => _startSelection(msg),
+        ),
+      if (!isLocalUnsent && !msg.isCall)
+        if (room.canPinMessages)
+          MobileContextAction(
+            label: room.pinnedEventIds.contains(msg.id) ? s.unpin : s.pin,
+            icon: room.pinnedEventIds.contains(msg.id)
+                ? Icons.push_pin_rounded
+                : Icons.push_pin_outlined,
+            onTap: () => unawaited(c.togglePin(room, msg)),
+          )
+        else
+          MobileContextAction(
+            label: s.isRtl
+                ? 'اجازه سنجاق کردن پیام را ندارید'
+                : "You don't have permission to pin messages",
+            icon: LucideIcons.pinOff,
+            enabled: false,
+            onTap: () {},
+          ),
+      if (!isLocalUnsent && !msg.isCall && msg.isOwn && msg.mediaKind == null)
+        MobileContextAction(
           label: s.edit,
           icon: Icons.edit_outlined,
           onTap: () {
@@ -1163,8 +3073,8 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
             _composerFocus.requestFocus();
           },
         ),
-      if (msg.isOwn)
-        _ContextMenuAction(
+      if (c.canDeleteMessage(msg))
+        MobileContextAction(
           label: s.delete,
           icon: Icons.delete_outline_rounded,
           destructive: true,
@@ -1174,170 +3084,61 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
     final preview = _MobileMessageBubble(
       message: msg,
-      showSender: showSender,
-      showAvatar: !room.isDirect,
+      showSender: !msg.isOwn && !room.isDirect,
+      showAvatar: false,
       senderAvatarUrl: avatarUrl,
       senderAvatarBytes: c.cachedAvatarBytes(avatarUrl),
       senderAvatarLoader: avatarUrl != null && avatarUrl.isNotEmpty
           ? () => c.getAvatarBytes(avatarUrl)
           : null,
-      groupedWithPrev: groupedWithPrev,
-      groupedWithNext: groupedWithNext,
+      groupedWithPrev: false,
+      groupedWithNext: false,
       strings: s,
       fontSize: c.messageFontSize,
       animationsEnabled: false,
       isPinned: room.pinnedEventIds.contains(msg.id),
       repliedMessage: replied,
       mediaLoader: c.getMediaBytes,
+      loadRequiredMediaBytes: _loadRequiredMediaBytes,
+      voiceMessageService:
+          (msg.isVoiceMessage ||
+                  msg.mediaKind == 'audio' ||
+                  msg.mediaKind == 'voice')
+              ? _ensureVoiceService()
+              : _activeVoiceService,
+      fileOpener: _fileOpener,
+      videoControllerFactory: widget.videoControllerFactory,
+      accountId: c.session?.userId ?? 'local',
+      canEndPoll: msg.isOwn || room.canRedactOthers,
       avatarColorFor: _avatarColorFor,
-      formattedTime: _timeFmt.format(msg.timestamp),
+      formattedTime: BriskDateFormatter.formatMessageTime(
+        msg.timestamp,
+        isPersian: s.isRtl,
+      ),
       isSticker: _isStickerMessage(msg),
       suppressCaption: _shouldSuppressCaption(msg),
+      isContextMenuPreview: true,
     );
 
-    MobileHaptics.menuOpen();
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final animate = c.animationsEnabled && !reducedMotion;
+    final activeReactions = msg.reactions
+        .where((r) => r.reactedByMe)
+        .map((r) => r.key)
+        .toSet();
 
     unawaited(
-      showGeneralDialog<void>(
-        context: context,
-        barrierDismissible: true,
-        barrierLabel: s.close,
-        barrierColor: colors.scrim,
-        transitionDuration:
-            animate ? const Duration(milliseconds: 180) : Duration.zero,
-        transitionBuilder: (_, anim, _, child) => FadeTransition(
-          opacity: CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
-          child: child,
-        ),
-        pageBuilder: (ctx, _, _) {
-          return Directionality(
-            textDirection: s.direction,
-            child: Material(
-              color: Colors.transparent,
-              child: SafeArea(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => Navigator.of(ctx).pop(),
-                  child: Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: BriskSpacing.sp16,
-                        vertical: BriskSpacing.sp24,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (!isLocalUnsent) ...[
-                            Align(
-                              alignment: msg.isOwn
-                                  ? Alignment.centerRight
-                                  : Alignment.centerLeft,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: colors.elevated,
-                                  borderRadius: BriskRadius.full,
-                                  boxShadow: BriskElevation.floating(brightness),
-                                ),
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: BriskSpacing.sp8,
-                                    vertical: BriskSpacing.sp4,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      for (final emoji in _quickReactionEmojis)
-                                        Semantics(
-                                          button: true,
-                                          label: emoji,
-                                          child: InkWell(
-                                            borderRadius: BriskRadius.full,
-                                            onTap: () {
-                                              MobileHaptics.selection();
-                                              Navigator.of(ctx).pop();
-                                              unawaited(
-                                                c.reactToMessage(msg, emoji),
-                                              );
-                                            },
-                                            child: SizedBox(
-                                              width: BriskSpacing.minTouchTarget,
-                                              height:
-                                                  BriskSpacing.minTouchTarget,
-                                              child: Center(
-                                                child: BriskEmojiGlyph(
-                                                  emoji: emoji,
-                                                  size: 24,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: BriskSpacing.sp12),
-                          ],
-                          AbsorbPointer(child: preview),
-                          const SizedBox(height: BriskSpacing.sp12),
-                          Align(
-                            alignment: msg.isOwn
-                                ? Alignment.centerRight
-                                : Alignment.centerLeft,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                minWidth: 220,
-                                maxWidth: 280,
-                              ),
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: colors.elevated,
-                                  borderRadius: BriskRadius.lg,
-                                  boxShadow: BriskElevation.floating(brightness),
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BriskRadius.lg,
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      for (var i = 0; i < actions.length; i++) ...[
-                                        if (i > 0)
-                                          Divider(
-                                            height: 1,
-                                            thickness: 1,
-                                            color: colors.borderSubtle,
-                                          ),
-                                        _ContextMenuRow(
-                                          action: actions[i],
-                                          isPersian: s.isRtl,
-                                          onTap: () {
-                                            MobileHaptics.tap();
-                                            final cb = actions[i].onTap;
-                                            Navigator.of(ctx).pop();
-                                            cb();
-                                          },
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
+      showMobileMessageContextMenu(
+        context,
+        previewChild: preview,
+        infoHeader: infoHeader,
+        actions: actions,
+        quickReactions: isLocalUnsent ? const <String>[] : _quickReactionEmojis,
+        activeReactions: activeReactions,
+        onReact: isLocalUnsent
+            ? null
+            : (emoji) => unawaited(c.reactToMessage(msg, emoji)),
+        isOwn: msg.isOwn,
+        isRtl: s.isRtl,
+        animationsEnabled: c.animationsEnabled,
       ),
     );
   }
@@ -1554,14 +3355,48 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
             .where((m) => c.tagsForSavedMessage(m).contains(activeTagFilter))
             .toList(growable: false)
         : baseVisibleMessages;
+    final selectedMessages = _selectedMsgIds.isEmpty
+        ? const <ChatMessage>[]
+        : visibleMessages
+            .where((m) => _selectedMsgIds.contains(m.id))
+            .toList(growable: false);
+    final isSelecting = selectedMessages.isNotEmpty;
+    final allSelectedDeletable =
+        isSelecting && selectedMessages.every(c.canDeleteMessage);
+
+    final activeSearchQuery =
+        (_inChatSearchOpen && !isSelecting && !room.isInvite && !isConsoleView)
+            ? _inChatSearchQuery.trim()
+            : '';
+    final searchMatches = activeSearchQuery.isNotEmpty
+        ? _computeSearchMatches(visibleMessages, activeSearchQuery)
+        : const <ChatMessage>[];
+    final clampedSearchIdx = searchMatches.isEmpty
+        ? 0
+        : _inChatSearchMatchIndex.clamp(0, searchMatches.length - 1);
+    final activeSearchMatchId = searchMatches.isNotEmpty
+        ? searchMatches[clampedSearchIdx].id
+        : null;
 
     final hasUnavailableKeyMessages =
         !room.isInvite && !isConsoleView && _cachedHasUnavailableKeys;
 
-    final pinnedMsg =
+    final pinnedEntries =
         (!room.isInvite && !isConsoleView && room.pinnedEventIds.isNotEmpty)
-            ? c.findMessageById(room.id, room.pinnedEventIds.last)
-            : null;
+            ? [
+                for (final id in room.pinnedEventIds.reversed)
+                  (id: id, message: c.findMessageById(room.id, id)),
+              ]
+            : const <({String id, ChatMessage? message})>[];
+    final clampedPinIdx = pinnedEntries.isEmpty
+        ? 0
+        : (_pinnedIndexByRoom[room.id] ?? 0)
+            .clamp(0, pinnedEntries.length - 1);
+    final currentPin =
+        pinnedEntries.isNotEmpty ? pinnedEntries[clampedPinIdx] : null;
+    if (currentPin != null && currentPin.message == null) {
+      _requestEventLoadIfMissing(room.id, currentPin.id);
+    }
 
     final connectivityBanner = _buildConnectivityBanner(s);
     final unreadElsewhere =
@@ -1572,7 +3407,9 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     final screenHeight = mq.size.height;
     final isLandscape = mq.size.width > mq.size.height;
     if (viewInsetsBottom >= 180) {
-      _rememberKeyboardHeight(viewInsetsBottom);
+      if (!isLandscape) {
+        _rememberKeyboardHeight(viewInsetsBottom);
+      }
       if (_pendingKeyboardSwitchHeight != null &&
           viewInsetsBottom >= _pendingKeyboardSwitchHeight! * 0.85) {
         _kbSwitchTimer?.cancel();
@@ -1596,8 +3433,27 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
     return Directionality(
       textDirection: s.direction,
-      child: MobileEdgeSwipeBack(
-        onBack: widget.onBack,
+      child: PopScope(
+        canPop: !isSelecting && !_inChatSearchOpen,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            if (isSelecting) {
+              _clearSelection();
+            } else if (_inChatSearchOpen) {
+              _closeInChatSearch();
+            }
+          }
+        },
+        child: MobileEdgeSwipeBack(
+        onBack: () {
+          if (isSelecting) {
+            _clearSelection();
+          } else if (_inChatSearchOpen) {
+            _closeInChatSearch();
+          } else {
+            widget.onBack();
+          }
+        },
         isRtl: isRtl,
         child: Scaffold(
           backgroundColor: colors.canvas,
@@ -1609,18 +3465,55 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _buildHeader(
-                      room: room,
-                      s: s,
-                      topInset: topInset,
-                      unreadElsewhere: unreadElsewhere,
-                    ),
+                    if (isSelecting)
+                      _buildSelectionHeader(
+                        selectedMessages: selectedMessages,
+                        canDelete: allSelectedDeletable,
+                        s: s,
+                        topInset: topInset,
+                      )
+                    else if (_inChatSearchOpen &&
+                        !room.isInvite &&
+                        !isConsoleView)
+                      _buildInChatSearchHeader(
+                        s: s,
+                        topInset: topInset,
+                        matches: searchMatches,
+                        activeIndex: clampedSearchIdx,
+                      )
+                    else
+                      _buildHeader(
+                        room: room,
+                        s: s,
+                        topInset: topInset,
+                        unreadElsewhere: unreadElsewhere,
+                        isConsoleView: isConsoleView,
+                      ),
                     ?connectivityBanner,
-                    if (pinnedMsg != null)
+                    if (currentPin != null)
                       _PinnedMessageStrip(
-                        message: pinnedMsg,
+                        message: currentPin.message,
+                        currentIndex: clampedPinIdx,
+                        totalCount: pinnedEntries.length,
                         strings: s,
-                        onTap: () => _jumpToEventId(pinnedMsg.id),
+                        onTap: () => _jumpToEventId(currentPin.id),
+                        onStepUp: pinnedEntries.length > 1
+                            ? () => setState(() {
+                                  final n = pinnedEntries.length;
+                                  _pinnedIndexByRoom[room.id] =
+                                      (clampedPinIdx - 1 + n) % n;
+                                })
+                            : null,
+                        onStepDown: pinnedEntries.length > 1
+                            ? () => setState(() {
+                                  final n = pinnedEntries.length;
+                                  _pinnedIndexByRoom[room.id] =
+                                      (clampedPinIdx + 1) % n;
+                                })
+                            : null,
+                        onOpenList: () => unawaited(
+                          _openPinnedMessagesSheet(room, pinnedEntries, s),
+                        ),
                       ),
                     if (isSaved && activeTagFilter != null)
                       Container(
@@ -1733,6 +3626,10 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                                               : c.callHistoryStore
                                                   .entriesForRoom(room.id),
                                       s: s,
+                                      searchQuery: activeSearchQuery.isNotEmpty
+                                          ? activeSearchQuery
+                                          : null,
+                                      activeSearchMatchId: activeSearchMatchId,
                                     ),
                                   ),
                                 ),
@@ -1771,34 +3668,94 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                                     ),
                                   ),
 
-                                // Scroll-to-bottom button (`elevated` + L3 neutral shadow, zero blur)
-                                PositionedDirectional(
-                                  end: 14,
-                                  bottom: 12,
-                                  child: RepaintBoundary(
-                                    child: IgnorePointer(
-                                      ignoring: !_showScrollToBottom,
-                                      child: AnimatedOpacity(
-                                        duration: MediaQuery.disableAnimationsOf(
-                                                context)
-                                            ? Duration.zero
-                                            : const Duration(milliseconds: 160),
-                                        curve: Curves.easeOutCubic,
-                                        opacity:
-                                            _showScrollToBottom ? 1.0 : 0.0,
-                                        child: _ScrollToBottomButton(
-                                          unreadCount: room.unreadCount,
-                                          isRtl: isRtl,
-                                          onTap: _scrollToBottom,
+                                // Floating `@` unread mention FAB + scroll-to-bottom button (zero blur)
+                                Builder(
+                                  builder: (_) {
+                                    final unreadMentionIds =
+                                        _computeUnreadMentionIds(
+                                      room: room,
+                                      messages: visibleMessages,
+                                      unreadDivider:
+                                          c.unreadDividerForRoom(room.id),
+                                    );
+                                    return PositionedDirectional(
+                                      end: 14,
+                                      bottom: 12,
+                                      child: RepaintBoundary(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (unreadMentionIds.isNotEmpty) ...[
+                                              _MobileUnreadMentionFab(
+                                                key: const ValueKey(
+                                                  'mobile-unread-mention-fab',
+                                                ),
+                                                count: unreadMentionIds.length,
+                                                isRtl: isRtl,
+                                                onTap: () {
+                                                  MobileHaptics.tap();
+                                                  final targetId =
+                                                      unreadMentionIds.first;
+                                                  setState(
+                                                    () => _visitedMentionIds
+                                                        .add(targetId),
+                                                  );
+                                                  _jumpToEventId(targetId);
+                                                },
+                                              ),
+                                              if (_showScrollToBottom)
+                                                const SizedBox(height: 8),
+                                            ],
+                                            IgnorePointer(
+                                              ignoring: !_showScrollToBottom,
+                                              child: AnimatedOpacity(
+                                                duration: MediaQuery
+                                                        .disableAnimationsOf(
+                                                            context)
+                                                    ? Duration.zero
+                                                    : const Duration(
+                                                        milliseconds: 160,
+                                                      ),
+                                                curve: Curves.easeOutCubic,
+                                                opacity: _showScrollToBottom
+                                                    ? 1.0
+                                                    : 0.0,
+                                                child: _ScrollToBottomButton(
+                                                  unreadCount: room.unreadCount,
+                                                  isRtl: isRtl,
+                                                  onTap: _scrollToBottom,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
-                                    ),
-                                  ),
+                                    );
+                                  },
                                 ),
                               ],
                             ),
                 ),
               ),
+
+              if (!room.isInvite &&
+                  !isConsoleView &&
+                  !c.isSavedMessagesRoom(room.id))
+                RepaintBoundary(
+                  child: ListenableBuilder(
+                    listenable: c.typingNotifier,
+                    builder: (context, _) {
+                      final typingLabel = c.typingLabelForRoom(room.id);
+                      if (typingLabel == null) return const SizedBox.shrink();
+                      return _MobileInStreamTypingPill(
+                        key: const ValueKey('mobile-instream-typing'),
+                        label: typingLabel,
+                        isPersian: isRtl,
+                        animationsEnabled: c.animationsEnabled,
+                      );
+                    },
+                  ),
+                ),
 
               // 3. Solid docked composer (`surface1` + 1px top `borderSubtle`)
               if (!room.isInvite && !isConsoleView)
@@ -1876,6 +3833,254 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
             ],
           ),
         ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSelectionHeader({
+    required List<ChatMessage> selectedMessages,
+    required bool canDelete,
+    required AppStrings s,
+    required double topInset,
+  }) {
+    final colors = context.briskColors;
+    final isRtl = s.isRtl;
+    final countText =
+        BriskDigits.localize('${selectedMessages.length}', isPersian: isRtl);
+
+    return Material(
+      key: const ValueKey('mobile-selection-bar'),
+      color: colors.surface1,
+      child: Container(
+        padding: EdgeInsets.fromLTRB(4, topInset, 8, 0),
+        constraints: BoxConstraints(minHeight: topInset + _headerContentHeight),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: colors.borderSubtle, width: 1.0),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            IconButton(
+              key: const ValueKey('mobile-selection-close'),
+              tooltip: s.cancel,
+              constraints: const BoxConstraints(
+                minWidth: BriskSpacing.minTouchTarget,
+                minHeight: BriskSpacing.minTouchTarget,
+              ),
+              icon: Icon(Icons.close_rounded, color: colors.textPrimary),
+              onPressed: _clearSelection,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                isRtl ? '$countText انتخاب‌شده' : '$countText selected',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: BriskType.sectionTitle(
+                  isPersian: isRtl,
+                  color: colors.textPrimary,
+                ).copyWith(fontSize: 16),
+              ),
+            ),
+            IconButton(
+              key: const ValueKey('mobile-selection-copy'),
+              tooltip: s.copy,
+              constraints: const BoxConstraints(
+                minWidth: BriskSpacing.minTouchTarget,
+                minHeight: BriskSpacing.minTouchTarget,
+              ),
+              icon: Icon(Icons.copy_rounded, color: colors.textPrimary),
+              onPressed: () => _copySelectedMessages(selectedMessages),
+            ),
+            IconButton(
+              key: const ValueKey('mobile-selection-forward'),
+              tooltip: s.forward,
+              constraints: const BoxConstraints(
+                minWidth: BriskSpacing.minTouchTarget,
+                minHeight: BriskSpacing.minTouchTarget,
+              ),
+              icon: Icon(Icons.shortcut_rounded, color: colors.brandText),
+              onPressed: () =>
+                  unawaited(_forwardSelectedMessages(selectedMessages)),
+            ),
+            IconButton(
+              key: const ValueKey('mobile-selection-delete'),
+              tooltip: s.delete,
+              constraints: const BoxConstraints(
+                minWidth: BriskSpacing.minTouchTarget,
+                minHeight: BriskSpacing.minTouchTarget,
+              ),
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                color: canDelete
+                    ? colors.statusDangerText
+                    : colors.textMuted.withValues(alpha: 0.45),
+              ),
+              onPressed: canDelete
+                  ? () => unawaited(
+                        _confirmDeleteSelectedMessages(selectedMessages),
+                      )
+                  : null,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInChatSearchHeader({
+    required AppStrings s,
+    required double topInset,
+    required List<ChatMessage> matches,
+    required int activeIndex,
+  }) {
+    final colors = context.briskColors;
+    final isRtl = s.isRtl;
+    final hasQuery = _inChatSearchQuery.trim().isNotEmpty;
+    final hasMatches = matches.isNotEmpty;
+    final String countLabel;
+    if (!hasQuery) {
+      countLabel = '';
+    } else if (!hasMatches) {
+      countLabel = isRtl ? 'نتیجه‌ای یافت نشد' : 'No matches';
+    } else {
+      countLabel = BriskDigits.localize(
+        '${activeIndex + 1} / ${matches.length}',
+        isPersian: isRtl,
+      );
+    }
+
+    return Material(
+      key: const ValueKey('mobile-inchat-search-bar'),
+      color: colors.surface1,
+      child: Container(
+        padding: EdgeInsets.fromLTRB(8, topInset + 6, 4, 6),
+        constraints: BoxConstraints(minHeight: topInset + _headerContentHeight),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: colors.borderSubtle, width: 1.0),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Container(
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: BriskSpacing.sp8),
+                decoration: BoxDecoration(
+                  color: colors.surface2,
+                  borderRadius: BriskRadius.md,
+                  border: Border.all(color: colors.borderSubtle, width: 1.0),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      LucideIcons.search,
+                      size: 16,
+                      color: colors.textMuted,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('mobile-inchat-search-input'),
+                        controller: _searchController,
+                        focusNode: _searchFocus,
+                        autofocus: true,
+                        textInputAction: TextInputAction.search,
+                        textDirection: BidiDetector.detect(
+                          _inChatSearchQuery,
+                          fallback: s.direction,
+                        ),
+                        style: BriskType.bodyCompact(
+                          isPersian: isRtl ||
+                              BidiDetector.containsRtl(_inChatSearchQuery),
+                          color: colors.textPrimary,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                          hintText:
+                              isRtl ? 'جستجو در گفتگو…' : 'Search in chat…',
+                          hintStyle: BriskType.bodyCompact(
+                            isPersian: isRtl,
+                            color: colors.textMuted,
+                          ),
+                        ),
+                        onSubmitted: (_) {
+                          if (matches.isNotEmpty) {
+                            _stepInChatSearch(matches, 1);
+                          }
+                        },
+                      ),
+                    ),
+                    if (countLabel.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        flex: 0,
+                        child: Text(
+                          countLabel,
+                          key: const ValueKey('mobile-search-count'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: BriskType.micro(
+                            isPersian: isRtl,
+                            color: hasMatches
+                                ? colors.textSecondary
+                                : colors.statusDangerText,
+                            weight: FontWeight.w600,
+                            tabular: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            BriskIconButton(
+              key: const ValueKey('mobile-search-prev'),
+              icon: const Icon(LucideIcons.chevronUp),
+              tooltip: isRtl ? 'نتیجه قبلی' : 'Previous match',
+              size: 36,
+              iconSize: 18,
+              color: hasMatches
+                  ? colors.textPrimary
+                  : colors.textMuted.withValues(alpha: 0.4),
+              onPressed:
+                  hasMatches ? () => _stepInChatSearch(matches, -1) : null,
+            ),
+            BriskIconButton(
+              key: const ValueKey('mobile-search-next'),
+              icon: const Icon(LucideIcons.chevronDown),
+              tooltip: isRtl ? 'نتیجه بعدی' : 'Next match',
+              size: 36,
+              iconSize: 18,
+              color: hasMatches
+                  ? colors.textPrimary
+                  : colors.textMuted.withValues(alpha: 0.4),
+              onPressed:
+                  hasMatches ? () => _stepInChatSearch(matches, 1) : null,
+            ),
+            BriskIconButton(
+              key: const ValueKey('mobile-search-close'),
+              icon: const Icon(LucideIcons.x),
+              tooltip: isRtl ? 'بستن جستجو' : 'Close search',
+              size: 36,
+              iconSize: 18,
+              color: colors.textSecondary,
+              onPressed: _closeInChatSearch,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1885,12 +4090,11 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     required AppStrings s,
     required double topInset,
     required int unreadElsewhere,
+    bool isConsoleView = false,
   }) {
     final colors = context.briskColors;
     final isRtl = s.isRtl;
     final c = widget.controller;
-    final subtitle = _subtitleForRoom(room, isRtl);
-    final isTyping = c.typingLabelForRoom(room.id, shortForm: true) != null;
     final isOnline = _isPeerOnline(room);
     final isSaved = c.isSavedMessagesRoom(room.id);
     final canCall = widget.callController != null &&
@@ -1954,7 +4158,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
           Expanded(
             child: Semantics(
               button: true,
-              label: '${room.displayName}, $subtitle',
+              label: '${room.displayName}, ${_subtitleForRoom(room, isRtl)}',
               child: InkWell(
                 borderRadius: BriskRadius.sm,
                 onTap: widget.onOpenProfile,
@@ -2029,35 +4233,46 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                               ],
                             ),
                             const SizedBox(height: 1),
-                            Row(
-                              children: [
-                                if (isTyping) ...[
-                                  BriskTypingDots(
-                                    color: colors.glacierAccent,
-                                    dotSize: 3.5,
-                                    spacing: 2.0,
-                                  ),
-                                  const SizedBox(width: 5),
-                                ],
-                                Expanded(
-                                  child: Text(
-                                    subtitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: BriskType.caption(
-                                      isPersian: isRtl,
-                                      color: isTyping
-                                          ? colors.glacierAccent
-                                          : isOnline
-                                              ? colors.statusOnline
-                                              : colors.textSecondary,
-                                      weight: isTyping
-                                          ? FontWeight.w600
-                                          : FontWeight.w500,
+                            ListenableBuilder(
+                              listenable: c.typingNotifier,
+                              builder: (_, _) {
+                                final subtitle = _subtitleForRoom(room, isRtl);
+                                final isTyping = c.typingLabelForRoom(
+                                      room.id,
+                                      shortForm: true,
+                                    ) !=
+                                    null;
+                                return Row(
+                                  children: [
+                                    if (isTyping) ...[
+                                      BriskTypingDots(
+                                        color: colors.glacierAccent,
+                                        dotSize: 3.5,
+                                        spacing: 2.0,
+                                      ),
+                                      const SizedBox(width: 5),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: BriskType.caption(
+                                          isPersian: isRtl,
+                                          color: isTyping
+                                              ? colors.glacierAccent
+                                              : isOnline
+                                                  ? colors.statusOnline
+                                                  : colors.textSecondary,
+                                          weight: isTyping
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
-                              ],
+                                  ],
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -2069,7 +4284,17 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
             ),
           ),
 
-          // Trailing call controls (>= 44x44dp targets)
+          // Trailing search + call/info controls
+          if (!room.isInvite && !isConsoleView)
+            BriskIconButton(
+              key: const ValueKey('mobile-chat-search-btn'),
+              icon: const Icon(LucideIcons.search),
+              tooltip: isRtl ? 'جستجو در گفتگو' : 'Search in chat',
+              size: canCall ? 40 : BriskSpacing.minTouchTarget,
+              iconSize: 18.5,
+              color: colors.textSecondary,
+              onPressed: _openInChatSearch,
+            ),
           if (canCall) ...[
             BriskIconButton(
               icon: const Icon(LucideIcons.phone),
@@ -2467,15 +4692,35 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       return _cachedMergedEntries;
     }
 
+    // Deduplicate CallHistoryStore entries against any ChatMessage with isCall
+    // by callId or same-room ±5s timestamp window (keeping store intact).
+    final callMsgIds = <String>{};
+    final callMsgTimestamps = <int>[];
+    for (final m in msgs) {
+      if (!m.isCall) continue;
+      final cid = m.callId;
+      if (cid != null && cid.isNotEmpty) callMsgIds.add(cid);
+      callMsgTimestamps.add(m.timestampMs);
+    }
+    final dedupedCalls = (callEntries.isEmpty || callMsgTimestamps.isEmpty)
+        ? callEntries
+        : callEntries.where((ce) {
+            if (ce.id.isNotEmpty && callMsgIds.contains(ce.id)) return false;
+            for (final ts in callMsgTimestamps) {
+              if ((ts - ce.timestampMs).abs() <= 5000) return false;
+            }
+            return true;
+          }).toList(growable: false);
+
     final List<_MobileTimelineEntry> merged;
-    if (callEntries.isEmpty) {
+    if (dedupedCalls.isEmpty) {
       merged = [
         for (final m in msgs) _MobileTimelineEntry.message(m),
       ];
     } else {
       merged = <_MobileTimelineEntry>[
         for (final m in msgs) _MobileTimelineEntry.message(m),
-        for (final ce in callEntries) _MobileTimelineEntry.call(ce),
+        for (final ce in dedupedCalls) _MobileTimelineEntry.call(ce),
       ];
       merged.sort((a, b) {
         final byTs = a.timestampMs.compareTo(b.timestampMs);
@@ -2504,6 +4749,8 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     required List<ChatMessage> msgs,
     required List<CallHistoryEntry> callEntries,
     required AppStrings s,
+    String? searchQuery,
+    String? activeSearchMatchId,
   }) {
     final c = widget.controller;
     final colors = context.briskColors;
@@ -2522,6 +4769,36 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
       callEntries: callEntries,
     );
     _latestEntries = entries;
+    _pruneMobileKeys(entries);
+    final unreadDivider = c.unreadDividerForRoom(room.id);
+    final isViewportVisible = c.isRoomViewportVisible(room.id);
+    final lastEntryId = entries.isNotEmpty ? entries.last.id : '';
+    final readSig =
+        '${room.id}|${entries.length}|$lastEntryId|${room.unreadCount}|$isViewportVisible';
+
+    if (!c.isLoadingCurrentRoom && entries.isNotEmpty) {
+      if (unreadDivider != null && _unreadScrollHandledRoomId != room.id) {
+        _scheduleInitialUnreadScroll(
+          room.id,
+          unreadDivider.firstUnreadEventId,
+          entries,
+        );
+      } else if (isViewportVisible &&
+          (_lastObservedViewportVisible == false ||
+              (!c.isTimelineScrolledUp(room.id) &&
+                  _lastReadCheckSignature != readSig))) {
+        _scheduleViewportReadCheck();
+      }
+    } else if (!c.isLoadingCurrentRoom &&
+        entries.isEmpty &&
+        isViewportVisible &&
+        room.unreadCount > 0 &&
+        _lastReadCheckSignature != readSig) {
+      _scheduleViewportReadCheck();
+    }
+    _lastObservedViewportVisible = isViewportVisible;
+    _lastReadCheckSignature = readSig;
+
     final animate = BriskMotion.isEnabled(
       context,
       settingEnabled: c.animationsEnabled,
@@ -2546,7 +4823,10 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
     }
 
     final galleryMessages = _galleryMessagesFor(msgs);
-    final members = c.currentMembers;
+    final members = c.membersForRoom(room.id);
+    final isSelecting =
+        _selectedMsgIds.isNotEmpty &&
+        msgs.any((m) => _selectedMsgIds.contains(m.id));
 
     return KeyedSubtree(
       key: _viewportKey,
@@ -2570,6 +4850,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
           } else if (notification is ScrollEndNotification) {
             _isActivelyDragging = false;
             _scheduleStickyHide();
+            _scheduleViewportReadCheck();
           } else if (notification is UserScrollNotification) {
             if (notification.direction == ScrollDirection.idle) {
               _isActivelyDragging = false;
@@ -2610,6 +4891,8 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
 
             final showDateHeader = prevEntry == null ||
                 !_isSameDay(prevEntry.timestamp, entry.timestamp);
+            final showUnreadDivider = unreadDivider != null &&
+                entry.message?.id == unreadDivider.firstUnreadEventId;
             final itemKey = _itemKeys.putIfAbsent(entry.id, () => GlobalKey());
 
             final Widget rowContent;
@@ -2634,6 +4917,36 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                         );
                       },
               );
+            } else if (entry.message!.isPinSystemEvent) {
+              final msg = entry.message!;
+              final targetId = msg.systemTargetEventId;
+              rowContent = _PinSystemEventPill(
+                message: msg,
+                isRtl: s.isRtl,
+                onTap: (targetId != null && targetId.isNotEmpty)
+                    ? () => _jumpToEventId(targetId)
+                    : null,
+              );
+            } else if (entry.message!.isLifecycleNotice) {
+              final msg = entry.message!;
+              rowContent = _MobileMessageBubble(
+                message: msg,
+                showSender: false,
+                showAvatar: false,
+                groupedWithPrev: false,
+                groupedWithNext: false,
+                strings: s,
+                fontSize: c.messageFontSize,
+                animationsEnabled: c.animationsEnabled,
+                isPinned: false,
+                avatarColorFor: _avatarColorFor,
+                formattedTime: BriskDateFormatter.formatMessageTime(
+                  msg.timestamp,
+                  isPersian: s.isRtl,
+                ),
+                isSticker: false,
+                suppressCaption: false,
+              );
             } else {
               final msg = entry.message!;
               final prevMsg = prevEntry?.message;
@@ -2643,13 +4956,161 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
               final groupedWithNext =
                   nextMsg != null && _shouldGroup(msg, nextMsg);
 
-              final replied = msg.replyToEventId != null
-                  ? c.findMessageById(room.id, msg.replyToEventId!)
+              final replyTargetId = msg.replyToEventId;
+              final replied = replyTargetId != null
+                  ? c.findMessageById(room.id, replyTargetId)
                   : null;
+              if (replyTargetId != null && replied == null) {
+                _requestEventLoadIfMissing(room.id, replyTargetId);
+              }
               final avatarUrl = !room.isDirect
                   ? _avatarUrlForMember(members, msg.senderId)
                   : null;
-              final isLocalUploading = msg.id.startsWith('local-file-');
+              final isLocalUploading = msg.id.startsWith('local-file-') ||
+                  (msg.isPendingLocal && c.uploadProgressFor(msg.id) != null);
+              final callBackCb = (msg.isCall && widget.callController != null)
+                  ? () {
+                      MobileHaptics.tap();
+                      unawaited(
+                        widget.callController!.startCall(
+                          targetRoomId: room.id,
+                          targetPeerName: room.displayName,
+                          video: msg.callVideo ?? false,
+                          isGroupCall: !room.isDirect,
+                        ),
+                      );
+                    }
+                  : null;
+
+              final isSelectable = _isSelectableMessage(msg);
+              final isSelected =
+                  isSelecting && isSelectable && _selectedMsgIds.contains(msg.id);
+              final bubbleWidget = MobileSwipeToReply(
+                isRtl: s.isRtl,
+                enabled: !msg.isPendingLocal && !isSelecting,
+                accentColor: colors.brandPrimary,
+                onReply: () {
+                  c.startReply(msg);
+                  _composerFocus.requestFocus();
+                },
+                child: IgnorePointer(
+                  ignoring: isSelecting && isSelectable,
+                  child: _MobileLongPressWrapper(
+                    onLongPress: () => _openMessageContextMenu(
+                      room,
+                      msg,
+                      showSender: !room.isDirect && !groupedWithPrev,
+                      groupedWithPrev: groupedWithPrev,
+                      groupedWithNext: groupedWithNext,
+                      replied: replied,
+                      avatarUrl: avatarUrl,
+                    ),
+                    child: _MobileMessageBubble(
+                      message: msg,
+                      showSender: !room.isDirect && !groupedWithPrev,
+                      showAvatar: !room.isDirect,
+                      senderAvatarUrl: avatarUrl,
+                      senderAvatarBytes: c.cachedAvatarBytes(avatarUrl),
+                      senderAvatarLoader:
+                          avatarUrl != null && avatarUrl.isNotEmpty
+                              ? () => c.getAvatarBytes(avatarUrl)
+                              : null,
+                      groupedWithPrev: groupedWithPrev,
+                      groupedWithNext: groupedWithNext,
+                      strings: s,
+                      fontSize: c.messageFontSize,
+                      animationsEnabled: c.animationsEnabled,
+                      isPinned: room.pinnedEventIds.contains(msg.id),
+                      savedTags: c.isSavedMessagesRoom(room.id)
+                          ? c.tagsForSavedMessage(msg)
+                          : const [],
+                      onTagTap: c.isSavedMessagesRoom(room.id)
+                          ? c.setSavedTagFilter
+                          : null,
+                      repliedMessage: replied,
+                      onTapReplyQuote: replyTargetId != null &&
+                              replyTargetId.isNotEmpty
+                          ? () => _jumpToEventId(replyTargetId)
+                          : null,
+                      uploadProgress:
+                          isLocalUploading ? c.uploadProgressFor(msg.id) : null,
+                      onCancelUpload: isLocalUploading
+                          ? () => c.cancelUpload(msg.id)
+                          : null,
+                      onOpenMedia: (m) =>
+                          _openGalleryForMessage(m, galleryMessages),
+                      onOpenFile: (m) => unawaited(_openFileAttachment(m)),
+                      loadRequiredMediaBytes: _loadRequiredMediaBytes,
+                      voiceMessageService:
+                          (msg.isVoiceMessage ||
+                                  msg.mediaKind == 'audio' ||
+                                  msg.mediaKind == 'voice')
+                              ? _ensureVoiceService()
+                              : _activeVoiceService,
+                      fileOpener: _fileOpener,
+                      videoControllerFactory: widget.videoControllerFactory,
+                      accountId: c.session?.userId ?? 'local',
+                      canEndPoll: msg.isOwn || room.canRedactOthers,
+                      onVotePoll: (m, optionIds) => unawaited(
+                        c.voteInPoll(
+                          roomId: room.id,
+                          pollStartEventId: m.id,
+                          optionIds: optionIds,
+                        ),
+                      ),
+                      onEndPoll: (m, question) => unawaited(
+                        c.endPoll(
+                          roomId: room.id,
+                          pollStartEventId: m.id,
+                          fallbackText: s.isRtl
+                              ? 'نظرسنجی «$question» پایان یافت.'
+                              : 'Poll ended: $question',
+                        ),
+                      ),
+                      onAvatarTap: widget.onOpenUserProfile,
+                      onMentionTap: widget.onOpenUserProfile,
+                      onOpenDirectChat: (userId) => unawaited(c.createDm(userId)),
+                      mapTileProvider: widget.mapTileProvider,
+                      onCallBack: callBackCb,
+                      onReact: msg.isPendingLocal
+                          ? null
+                          : (emoji) => unawaited(c.reactToMessage(msg, emoji)),
+                      onInspectReaction: msg.isPendingLocal
+                          ? null
+                          : (reaction) => unawaited(
+                                showReactionDetailsSheet(
+                                  context,
+                                  reactions: msg.reactions,
+                                  initialEmoji: reaction.key,
+                                  roomMembers: members,
+                                  selfUserId: c.session?.userId,
+                                  strings: s,
+                                  avatarLoader: c.getAvatarBytes,
+                                  onToggleReaction: (emoji) =>
+                                      unawaited(c.reactToMessage(msg, emoji)),
+                                  animationsEnabled: c.animationsEnabled,
+                                ),
+                              ),
+                      onRetryFailed: msg.isOwn &&
+                              msg.deliveryStatus == DeliveryStatus.failed
+                          ? () => unawaited(_retryFailedMessage(msg))
+                          : null,
+                      mediaLoader: c.getMediaBytes,
+                      avatarColorFor: _avatarColorFor,
+                      formattedTime: BriskDateFormatter.formatMessageTime(
+                        msg.timestamp,
+                        isPersian: s.isRtl,
+                      ),
+                      isSticker: _isStickerMessage(msg),
+                      suppressCaption: _shouldSuppressCaption(msg),
+                      searchQuery: searchQuery,
+                      isActiveSearchMatch:
+                          activeSearchMatchId != null &&
+                          activeSearchMatchId == msg.id,
+                    ),
+                  ),
+                ),
+              );
 
               rowContent = BriskJumpHighlight(
                 highlighted: _highlightedEventId == msg.id,
@@ -2659,71 +5120,56 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                 child: BubbleEntrance(
                   enabled: animate && _freshEntryKeys.contains(entry.id),
                   isOwn: msg.isOwn,
-                  child: MobileSwipeToReply(
-                isRtl: s.isRtl,
-                enabled: !msg.id.startsWith('local-'),
-                accentColor: colors.brandPrimary,
-                onReply: () {
-                  c.startReply(msg);
-                  _composerFocus.requestFocus();
-                },
-                child: _MobileLongPressWrapper(
-                  onLongPress: () => _openMessageContextMenu(
-                    room,
-                    msg,
-                    showSender: !room.isDirect && !groupedWithPrev,
-                    groupedWithPrev: groupedWithPrev,
-                    groupedWithNext: groupedWithNext,
-                    replied: replied,
-                    avatarUrl: avatarUrl,
-                  ),
-                  child: _MobileMessageBubble(
-                    message: msg,
-                    showSender: !room.isDirect && !groupedWithPrev,
-                    showAvatar: !room.isDirect,
-                    senderAvatarUrl: avatarUrl,
-                    senderAvatarBytes: c.cachedAvatarBytes(avatarUrl),
-                    senderAvatarLoader:
-                        avatarUrl != null && avatarUrl.isNotEmpty
-                            ? () => c.getAvatarBytes(avatarUrl)
-                            : null,
-                    groupedWithPrev: groupedWithPrev,
-                    groupedWithNext: groupedWithNext,
-                    strings: s,
-                    fontSize: c.messageFontSize,
-                    animationsEnabled: c.animationsEnabled,
-                    isPinned: room.pinnedEventIds.contains(msg.id),
-                    savedTags: c.isSavedMessagesRoom(room.id)
-                        ? c.tagsForSavedMessage(msg)
-                        : const [],
-                    onTagTap: c.isSavedMessagesRoom(room.id)
-                        ? c.setSavedTagFilter
-                        : null,
-                    repliedMessage: replied,
-                    uploadProgress:
-                        isLocalUploading ? c.uploadProgressFor(msg.id) : null,
-                    onCancelUpload: isLocalUploading
-                        ? () => c.cancelUpload(msg.id)
-                        : null,
-                    onOpenMedia: (m) =>
-                        _openGalleryForMessage(m, galleryMessages),
-                    onAvatarTap: widget.onOpenUserProfile,
-                    onMentionTap: widget.onOpenUserProfile,
-                    onReact: msg.id.startsWith('local-')
-                        ? null
-                        : (emoji) => unawaited(c.reactToMessage(msg, emoji)),
-                    onRetryFailed: msg.isOwn &&
-                            msg.deliveryStatus == DeliveryStatus.failed
-                        ? () => unawaited(_retryFailedMessage(msg))
-                        : null,
-                    mediaLoader: c.getMediaBytes,
-                    avatarColorFor: _avatarColorFor,
-                    formattedTime: _timeFmt.format(msg.timestamp),
-                    isSticker: _isStickerMessage(msg),
-                    suppressCaption: _shouldSuppressCaption(msg),
-                  ),
-                ),
-                ),
+                  child: (isSelecting && isSelectable)
+                      ? GestureDetector(
+                          key: ValueKey('mobile-select-row-${msg.id}'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _toggleSelection(msg),
+                          child: Container(
+                            decoration: isSelected
+                                ? BoxDecoration(
+                                    color: colors.surfaceSelected
+                                        .withValues(alpha: 0.65),
+                                  )
+                                : null,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsetsDirectional.only(
+                                    start: 10,
+                                  ),
+                                  child: Container(
+                                    key: ValueKey('mobile-select-check-${msg.id}'),
+                                    width: 22,
+                                    height: 22,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: isSelected
+                                          ? colors.brandPrimary
+                                          : Colors.transparent,
+                                      border: Border.all(
+                                        color: isSelected
+                                            ? colors.brandPrimary
+                                            : colors.borderSubtle,
+                                        width: 1.8,
+                                      ),
+                                    ),
+                                    child: isSelected
+                                        ? Icon(
+                                            Icons.check_rounded,
+                                            size: 14,
+                                            color: colors.brandOnPrimary,
+                                          )
+                                        : null,
+                                  ),
+                                ),
+                                Expanded(child: bubbleWidget),
+                              ],
+                            ),
+                          ),
+                        )
+                      : bubbleWidget,
                 ),
               );
             }
@@ -2746,6 +5192,12 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                           isPersian: s.isRtl,
                         ),
                       ),
+                    ),
+                  if (showUnreadDivider)
+                    _UnreadMessagesDivider(
+                      key: _unreadDividerKey,
+                      count: unreadDivider.initialUnreadCount,
+                      isRtl: s.isRtl,
                     ),
                   KeyedSubtree(
                     key: itemKey,
@@ -2834,18 +5286,31 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                 isPersian: s.isRtl,
                 closeTooltip: s.cancel,
                 onCancel: () {
-                  c.clearReplyOrEdit();
                   if (isEditing) {
+                    c.cancelEdit();
                     _setComposerText(c.draftFor(room.id));
+                  } else {
+                    c.cancelReply();
                   }
                 },
               ),
             ),
 
-          // Main composer row (scoped builders prevent timeline rebuilds)
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: _composerController,
-            builder: (context, value, _) {
+          // Main composer row (or active voice recorder bar) with @mention autocomplete
+          Builder(
+            builder: (context) {
+              Widget buildComposerRow() {
+                return BriskMentionAutocomplete(
+            key: _mentionAutocompleteKey,
+            controller: _composerController,
+            members: c.membersForRoom(room.id),
+            excludeUserId: c.session?.userId,
+            strings: s,
+            avatarLoader: c.getAvatarBytes,
+            onMentionSelected: (_) => _composerFocus.requestFocus(),
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _composerController,
+              builder: (context, value, _) {
               final hasText = value.text.trim().isNotEmpty;
               final inputDir =
                   BidiDetector.detect(value.text, fallback: s.direction);
@@ -2857,6 +5322,7 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                 children: [
                   // Leading attachment button (>= 44x44dp)
                   BriskIconButton(
+                    key: const ValueKey('mobile-attach-btn'),
                     icon: const Icon(LucideIcons.paperclip),
                     tooltip: s.attachFile,
                     size: BriskSpacing.minTouchTarget,
@@ -2950,10 +5416,14 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                             onPressed: () {
                               final next = !_showExpressionPanel;
                               if (next) {
-                                final currentKb =
-                                    MediaQuery.viewInsetsOf(context).bottom;
+                                final mqBtn = MediaQuery.of(context);
+                                final isLandscapeBtn =
+                                    mqBtn.size.width > mqBtn.size.height;
+                                final currentKb = mqBtn.viewInsets.bottom;
                                 if (currentKb >= 180) {
-                                  _rememberKeyboardHeight(currentKb);
+                                  if (!isLandscapeBtn) {
+                                    _rememberKeyboardHeight(currentKb);
+                                  }
                                   _customPanelHeight = currentKb;
                                 } else {
                                   _customPanelHeight = null;
@@ -3014,45 +5484,123 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
                       ),
                     ),
                     child: hasText
-                        ? BriskIconButton(
-                            key: ValueKey(
-                              isEditing ? 'mobile-btn-save' : 'mobile-btn-send',
+                        ? !isEditing
+                            ? Tooltip(
+                                message: s.send,
+                                triggerMode: TooltipTriggerMode.manual,
+                                child: Semantics(
+                                  button: true,
+                                  label: s.send,
+                                  excludeSemantics: true,
+                                  child: GestureDetector(
+                                    key: const ValueKey('mobile-btn-send'),
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => unawaited(_sendCurrentText()),
+                                    onLongPressStart: (details) => unawaited(
+                                      _showMobileSendOptionsMenu(
+                                        details.globalPosition,
+                                        room,
+                                      ),
+                                    ),
+                                    onSecondaryTapUp: (details) => unawaited(
+                                      _showMobileSendOptionsMenu(
+                                        details.globalPosition,
+                                        room,
+                                      ),
+                                    ),
+                                    child: Container(
+                                      width: BriskSpacing.minTouchTarget,
+                                      height: BriskSpacing.minTouchTarget,
+                                      decoration: BoxDecoration(
+                                        color: colors.brandPrimary,
+                                        borderRadius: BriskRadius.sm,
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Icon(
+                                        LucideIcons.sendHorizontal,
+                                        key: const ValueKey('send-arrow'),
+                                        size: 19,
+                                        color: colors.brandOnPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : BriskIconButton(
+                                key: const ValueKey('mobile-btn-save'),
+                                icon: const Icon(
+                                  LucideIcons.check,
+                                  key: ValueKey('edit-check'),
+                                ),
+                                tooltip: s.edit,
+                                size: BriskSpacing.minTouchTarget,
+                                iconSize: 19,
+                                color: colors.brandOnPrimary,
+                                backgroundColor: colors.brandPrimary,
+                                hoverColor: colors.brandPrimaryHover,
+                                onPressed: () => unawaited(_sendCurrentText()),
+                              )
+                        : GestureDetector(
+                            onLongPress: () =>
+                                unawaited(_startVoiceRecording(room)),
+                            child: BriskIconButton(
+                              key: const ValueKey('mobile-btn-mic'),
+                              icon: const Icon(LucideIcons.mic),
+                              tooltip: s.voiceMessage,
+                              size: BriskSpacing.minTouchTarget,
+                              iconSize: 20,
+                              color: colors.textSecondary,
+                              backgroundColor: colors.surface2,
+                              onPressed: () =>
+                                  unawaited(_startVoiceRecording(room)),
                             ),
-                            icon: Icon(
-                              isEditing
-                                  ? LucideIcons.check
-                                  : LucideIcons.sendHorizontal,
-                              key: ValueKey(
-                                isEditing ? 'edit-check' : 'send-arrow',
-                              ),
-                            ),
-                            tooltip: isEditing ? s.edit : s.send,
-                            size: BriskSpacing.minTouchTarget,
-                            iconSize: 19,
-                            color: colors.brandOnPrimary,
-                            backgroundColor: colors.brandPrimary,
-                            hoverColor: colors.brandPrimaryHover,
-                            onPressed: () => unawaited(_sendCurrentText()),
-                          )
-                        : BriskIconButton(
-                            key: const ValueKey('mobile-btn-mic'),
-                            icon: const Icon(LucideIcons.mic),
-                            tooltip: s.voiceMessage,
-                            size: BriskSpacing.minTouchTarget,
-                            iconSize: 20,
-                            color: colors.textSecondary,
-                            backgroundColor: colors.surface2,
-                            onPressed: () {
-                              BriskToast.show(
-                                context,
-                                message: s.voiceRecorderNotWired,
-                                kind: BriskToastKind.info,
-                                top: true,
-                              );
-                            },
                           ),
                   ),
                 ],
+              );
+            },
+          ),
+          );
+              }
+
+              final voiceService = _activeVoiceService;
+              if (voiceService == null) {
+                return buildComposerRow();
+              }
+              return ListenableBuilder(
+                listenable: voiceService,
+                builder: (context, _) {
+                  if (voiceService.isRecordingActive) {
+                    return LayoutBuilder(
+                      builder: (context, constraints) {
+                        final available = constraints.maxWidth.isFinite
+                            ? constraints.maxWidth
+                            : 424.0;
+                        final minBarWidth = voiceService.isRecordingLocked
+                            ? 480.0
+                            : 440.0;
+                        final bar = BriskVoiceRecorderBar(
+                          key: const ValueKey('mobile-voice-recorder-bar'),
+                          service: voiceService,
+                          isRtl: s.isRtl,
+                          onCancel: () async {
+                            await voiceService.cancelRecording();
+                          },
+                          onSend: _sendRecordedVoiceNote,
+                        );
+                        if (available >= minBarWidth) {
+                          return bar;
+                        }
+                        return FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: SizedBox(width: minBarWidth, child: bar),
+                        );
+                      },
+                    );
+                  }
+                  return buildComposerRow();
+                },
               );
             },
           ),
@@ -3089,16 +5637,33 @@ class _MobileMessageBubble extends StatelessWidget {
     this.senderAvatarBytes,
     this.senderAvatarLoader,
     this.repliedMessage,
+    this.onTapReplyQuote,
     this.uploadProgress,
     this.onCancelUpload,
     this.onOpenMedia,
+    this.onOpenFile,
+    this.loadRequiredMediaBytes,
+    this.voiceMessageService,
+    this.fileOpener,
+    this.videoControllerFactory,
+    this.accountId = 'local',
+    this.canEndPoll = false,
+    this.onVotePoll,
+    this.onEndPoll,
     this.onAvatarTap,
     this.onMentionTap,
+    this.onOpenDirectChat,
+    this.mapTileProvider,
+    this.onCallBack,
     this.onReact,
+    this.onInspectReaction,
     this.onRetryFailed,
     this.savedTags = const [],
     this.onTagTap,
     this.mediaLoader,
+    this.isContextMenuPreview = false,
+    this.searchQuery,
+    this.isActiveSearchMatch = false,
   });
 
   final ChatMessage message;
@@ -3114,12 +5679,26 @@ class _MobileMessageBubble extends StatelessWidget {
   final bool animationsEnabled;
   final bool isPinned;
   final ChatMessage? repliedMessage;
+  final VoidCallback? onTapReplyQuote;
   final double? uploadProgress;
   final VoidCallback? onCancelUpload;
   final void Function(ChatMessage msg)? onOpenMedia;
+  final void Function(ChatMessage msg)? onOpenFile;
+  final Future<Uint8List> Function(ChatMessage msg)? loadRequiredMediaBytes;
+  final VoiceMessageService? voiceMessageService;
+  final BriskFileOpener? fileOpener;
+  final BriskVideoControllerFactory? videoControllerFactory;
+  final String accountId;
+  final bool canEndPoll;
+  final void Function(ChatMessage msg, List<String> optionIds)? onVotePoll;
+  final void Function(ChatMessage msg, String question)? onEndPoll;
   final void Function(String userId)? onAvatarTap;
   final void Function(String mention)? onMentionTap;
+  final ValueChanged<String>? onOpenDirectChat;
+  final TileProvider? mapTileProvider;
+  final VoidCallback? onCallBack;
   final ValueChanged<String>? onReact;
+  final void Function(ReactionCount reaction)? onInspectReaction;
   final VoidCallback? onRetryFailed;
   final List<String> savedTags;
   final ValueChanged<String>? onTagTap;
@@ -3128,35 +5707,178 @@ class _MobileMessageBubble extends StatelessWidget {
   final String formattedTime;
   final bool isSticker;
   final bool suppressCaption;
+  final bool isContextMenuPreview;
+  final String? searchQuery;
+  final bool isActiveSearchMatch;
 
-  static final RegExp _urlRegex = RegExp(r'https?://[^\s<>()]+');
-  static final RegExp _mentionOrUrlRegex = RegExp(
-    r'(https?://[^\s<>()]+|(?<![A-Za-z0-9._%+\-/])@[A-Za-z0-9._\-]+(?::[A-Za-z0-9.\-]+(?::\d+)?)?)',
-  );
-
-  static List<String> _extractUrls(String text) {
-    if (!text.contains('http://') && !text.contains('https://')) {
-      return const <String>[];
-    }
-    final seen = <String>{};
-    final out = <String>[];
-    for (final m in _urlRegex.allMatches(text)) {
-      final url = m.group(0);
-      if (url != null && seen.add(url)) {
-        out.add(url);
-        if (out.length >= 2) break;
-      }
-    }
-    return out;
+  static List<double> _normalizeWaveformInts(List<int>? raw) {
+    if (raw == null || raw.isEmpty) return const <double>[];
+    final scaled = raw
+        .map((v) => (v.clamp(0, 1024) / 1024.0).clamp(0.08, 1.0))
+        .toList(growable: false);
+    return VoiceMessageService.normalizeWaveform(scaled, targetBars: 28);
   }
 
-  static String _isolateInlineLtrTokens(String text, TextDirection dir) {
-    if (dir != TextDirection.rtl) return text;
-    if (!text.contains('@') && !text.contains('http')) return text;
-    return text.replaceAllMapped(
-      _mentionOrUrlRegex,
-      (m) => '\u2066${m.group(0)}\u2069',
-    );
+  static String _inferMimeFromName(String filename, {String fallback = 'application/octet-stream'}) {
+    final lower = filename.toLowerCase();
+    if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+    if (lower.endsWith('.mov')) return 'video/quicktime';
+    if (lower.endsWith('.webm')) return 'video/webm';
+    if (lower.endsWith('.mkv')) return 'video/x-matroska';
+    if (lower.endsWith('.m4a')) return 'audio/mp4';
+    if (lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg';
+    if (lower.endsWith('.mp3')) return 'audio/mpeg';
+    if (lower.endsWith('.wav')) return 'audio/wav';
+    return fallback;
+  }
+
+  static String _extFromName(String? filename, {required String fallback}) {
+    if (filename == null) return fallback;
+    final dot = filename.lastIndexOf('.');
+    if (dot < 0 || dot == filename.length - 1) return fallback;
+    return filename.substring(dot + 1).toLowerCase();
+  }
+
+  static PollState? _parsePollState(ChatMessage msg, {required String selfUserId}) {
+    final raw = msg.pollJson?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+
+      // 1. Standard Brisk Rust-synthesized poll JSON schema.
+      final question = (map['question'] as String?)?.trim() ?? '';
+      final rawOptions = map['options'];
+      if (question.isNotEmpty && rawOptions is List && rawOptions.isNotEmpty) {
+        final kind = PollKind.fromWire(map['kind'] as String?);
+        final rawMax = map['max_selections'];
+        final maxSelections = rawMax is num ? math.max(1, rawMax.toInt()) : 1;
+        final endTs = map['end_timestamp_ms'] is num
+            ? (map['end_timestamp_ms'] as num).toInt()
+            : null;
+        final isClosed = (map['ended'] == true) || endTs != null;
+        final resultsVisible = kind == PollKind.disclosed || isClosed;
+
+        final myVotes = <String>{};
+        final rawMyVotes = map['my_votes'];
+        if (rawMyVotes is List) {
+          for (final v in rawMyVotes) {
+            if (v is String && v.trim().isNotEmpty) {
+              myVotes.add(v.trim());
+            }
+          }
+        }
+
+        final options = <PollOption>[];
+        final countsById = <String, int>{};
+        final uniqueVoters = <String>{};
+        var computedTotalVotes = 0;
+
+        for (final entry in rawOptions) {
+          if (entry is! Map) continue;
+          final oMap = Map<String, dynamic>.from(entry);
+          final id = (oMap['id'] as String?)?.trim() ?? '';
+          final text = (oMap['text'] as String?)?.trim() ?? '';
+          if (id.isEmpty || text.isEmpty) continue;
+          options.add(PollOption(id: id, text: text));
+
+          final rawVoters = oMap['voters'];
+          var count = oMap['votes'] is num ? (oMap['votes'] as num).toInt() : 0;
+          if (rawVoters is List) {
+            final voterList = <String>[];
+            for (final u in rawVoters) {
+              if (u is String && u.trim().isNotEmpty) {
+                voterList.add(u.trim());
+                uniqueVoters.add(u.trim());
+                if (selfUserId.isNotEmpty && u.trim() == selfUserId) {
+                  myVotes.add(id);
+                }
+              }
+            }
+            if (count == 0 && voterList.isNotEmpty) {
+              count = voterList.length;
+            }
+          }
+          countsById[id] = count < 0 ? 0 : count;
+          computedTotalVotes += countsById[id]!;
+        }
+        if (options.isEmpty) return null;
+
+        final rawTotal = map['total_votes'];
+        final totalVotes = rawTotal is num
+            ? math.max(computedTotalVotes, rawTotal.toInt())
+            : computedTotalVotes;
+        final totalVoters =
+            uniqueVoters.isNotEmpty ? uniqueVoters.length : totalVotes;
+
+        var maxVotes = 0;
+        if (resultsVisible) {
+          for (final count in countsById.values) {
+            if (count > maxVotes) maxVotes = count;
+          }
+        }
+
+        final start = PollStartContent(
+          eventId: msg.id,
+          roomId: msg.roomId,
+          senderId: msg.senderId,
+          timestampMs: msg.timestampMs,
+          question: question,
+          options: options,
+          kind: kind,
+          maxSelections: maxSelections,
+        );
+
+        final tallies = <PollOptionTally>[
+          for (final opt in options)
+            () {
+              final count = countsById[opt.id] ?? 0;
+              final pct =
+                  totalVotes == 0 ? 0.0 : (count / totalVotes) * 100.0;
+              return PollOptionTally(
+                option: opt,
+                voteCount: resultsVisible ? count : null,
+                percentage: resultsVisible ? pct : null,
+                isSelectedBySelf: myVotes.contains(opt.id),
+                isWinner:
+                    isClosed && resultsVisible && maxVotes > 0 && count == maxVotes,
+              );
+            }(),
+        ];
+
+        return PollState(
+          start: start,
+          isClosed: isClosed,
+          closedAtMs: endTs,
+          resultsVisible: resultsVisible,
+          totalVoters: totalVoters,
+          totalVotes: totalVotes,
+          selfSelectedOptionIds: myVotes,
+          tallies: tallies,
+        );
+      }
+
+      // 2. Fallback: raw Matrix MSC3381 m.poll.start JSON content.
+      final matrixStart = PollStartContent.fromMatrixJson(
+        map,
+        eventId: msg.id,
+        roomId: msg.roomId,
+        senderId: msg.senderId,
+        timestampMs: msg.timestampMs,
+      );
+      if (matrixStart != null) {
+        return aggregatePollState(
+          matrixStart,
+          const <PollVoteEvent>[],
+          const <PollEndEvent>[],
+          selfUserId: selfUserId,
+        );
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   static String _deliverySemantics(DeliveryStatus status, bool isRtl) =>
@@ -3168,10 +5890,378 @@ class _MobileMessageBubble extends StatelessWidget {
         DeliveryStatus.failed => isRtl ? 'ارسال ناموفق' : 'Failed to send',
       };
 
+  static String _formatCallDurationMs(int durationMs, bool isPersian) {
+    final totalSeconds = (durationMs / 1000).floor();
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    final raw = hours > 0
+        ? '$hours:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}'
+        : '$minutes:${seconds.toString().padLeft(2, '0')}';
+    return BriskDigits.localize(raw, isPersian: isPersian);
+  }
+
+  Widget _buildCallBubbleSurface({
+    required BuildContext context,
+    required BriskColors colors,
+    required ChatMessage msg,
+    required bool isOwn,
+    required BorderRadius bubbleRadius,
+    required bool effectiveShowSender,
+    required Widget metaRow,
+  }) {
+    final isRtl = strings.isRtl;
+    final isVideo = msg.callVideo == true;
+    final kind = msg.callKind ?? 'outgoing';
+    final isMissed = kind == 'missed' || kind == 'declined';
+
+    final String label = switch (kind) {
+      'missed' => isVideo
+          ? (isRtl ? 'تماس تصویری بی‌پاسخ' : 'Missed video call')
+          : (isRtl ? 'تماس صوتی بی‌پاسخ' : 'Missed voice call'),
+      'declined' => isVideo
+          ? (isRtl ? 'تماس تصویری رد شده' : 'Declined video call')
+          : (isRtl ? 'تماس صوتی رد شده' : 'Declined voice call'),
+      'cancelled' => isVideo
+          ? (isRtl ? 'تماس تصویری لغو شده' : 'Cancelled video call')
+          : (isRtl ? 'تماس صوتی لغو شده' : 'Cancelled voice call'),
+      'incoming' => isVideo
+          ? (isRtl ? 'تماس تصویری ورودی' : 'Incoming video call')
+          : (isRtl ? 'تماس صوتی ورودی' : 'Incoming voice call'),
+      _ => isVideo
+          ? (isRtl ? 'تماس تصویری خروجی' : 'Outgoing video call')
+          : (isRtl ? 'تماس صوتی خروجی' : 'Outgoing voice call'),
+    };
+
+    final IconData callIcon = switch (kind) {
+      'missed' => Icons.call_missed_rounded,
+      'declined' => isOwn
+          ? Icons.call_missed_outgoing_rounded
+          : Icons.call_missed_rounded,
+      'cancelled' => Icons.call_made_rounded,
+      'incoming' => isVideo
+          ? Icons.video_call_rounded
+          : Icons.call_received_rounded,
+      _ => isVideo ? Icons.video_call_rounded : Icons.call_made_rounded,
+    };
+
+    final durationMs = msg.callDurationMs ?? 0;
+    final durationStr =
+        durationMs > 0 ? _formatCallDurationMs(durationMs, isRtl) : null;
+
+    final Color titleColor = isMissed
+        ? (isOwn ? const Color(0xFFFFD6D9) : colors.statusDangerText)
+        : (isOwn ? colors.bubbleOutgoingText : colors.textPrimary);
+    final Color iconColor = isMissed
+        ? (isOwn ? const Color(0xFFFFD6D9) : colors.statusDangerText)
+        : (isOwn ? colors.bubbleOutgoingRead : colors.brandPrimary);
+    final Color iconBg = isOwn
+        ? colors.bubbleOutgoingQuoteBg
+        : (isMissed ? colors.statusDangerSubtle : colors.brandSubtle);
+    final Color subtitleColor =
+        isOwn ? colors.bubbleOutgoingMeta : colors.textSecondary;
+
+    return Container(
+      key: isContextMenuPreview
+          ? const ValueKey('mobile-context-menu-preview-bubble')
+          : ValueKey('mobile-call-bubble-${msg.id}'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: BriskSpacing.sp12,
+        vertical: BriskSpacing.sp8,
+      ),
+      decoration: BoxDecoration(
+        color: isOwn ? colors.bubbleOutgoing : colors.bubbleIncoming,
+        borderRadius: bubbleRadius,
+        border: isOwn || isContextMenuPreview
+            ? null
+            : Border.all(
+                color: isMissed
+                    ? colors.statusDangerBorder
+                    : colors.borderSubtle,
+                width: 1.0,
+              ),
+        boxShadow: isContextMenuPreview
+            ? BriskElevation.floating(Theme.of(context).brightness)
+            : null,
+      ),
+      child: Directionality(
+        textDirection: strings.direction,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (effectiveShowSender && !isOwn)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: GestureDetector(
+                  onTap: onAvatarTap != null
+                      ? () => onAvatarTap!(msg.senderId)
+                      : null,
+                  child: BriskEmojiText(
+                    msg.senderName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: BriskType.labelStrong(
+                      isPersian: BidiDetector.containsRtl(msg.senderName),
+                      color: colors.glacierAccent,
+                    ),
+                  ),
+                ),
+              ),
+            if (repliedMessage != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: _ReplyQuoteWell(
+                  key: ValueKey('mobile-reply-quote-${msg.id}'),
+                  replied: repliedMessage!,
+                  isOwn: isOwn,
+                  fallbackDir: strings.direction,
+                  onTap: isContextMenuPreview ? null : onTapReplyQuote,
+                ),
+              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: iconBg,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(callIcon, size: 18, color: iconColor),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: BriskType.bodyCompact(
+                          isPersian: isRtl,
+                          color: titleColor,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      if (durationStr != null) ...[
+                        const SizedBox(height: 1),
+                        Text(
+                          durationStr,
+                          style: BriskType.micro(
+                            isPersian: isRtl,
+                            color: subtitleColor,
+                            tabular: true,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                if (!isContextMenuPreview && onCallBack != null) ...[
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: ValueKey('mobile-call-callback-${msg.id}'),
+                      borderRadius: BriskRadius.full,
+                      onTap: onCallBack,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isOwn
+                              ? colors.bubbleOutgoingQuoteBg
+                              : colors.surface2,
+                          borderRadius: BriskRadius.full,
+                          border: Border.all(
+                            color: isOwn
+                                ? colors.bubbleOutgoingQuoteBorder
+                                : colors.borderSubtle,
+                            width: 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isVideo
+                                  ? LucideIcons.video
+                                  : LucideIcons.phone,
+                              size: 12.5,
+                              color: isOwn
+                                  ? colors.bubbleOutgoingText
+                                  : colors.brandPrimary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              isRtl ? 'تماس مجدد' : 'Call back',
+                              style: BriskType.micro(
+                                isPersian: isRtl,
+                                color: isOwn
+                                    ? colors.bubbleOutgoingText
+                                    : colors.brandPrimary,
+                                weight: FontWeight.w600,
+                                tabular: false,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                metaRow,
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static List<String> _extractUrlsFromTextBlocks(List<MessageBlock> blocks) {
+    final nonCodeParts = <String>[];
+    for (final block in blocks) {
+      if (block.type != MessageBlockType.text) continue;
+      if (!BriskLinkLauncher.mightContainUrl(block.content)) continue;
+      if (block.content.contains('`')) {
+        for (final span in MarkdownBlocks.splitInlineCode(block.content)) {
+          if (!span.isCode && BriskLinkLauncher.mightContainUrl(span.text)) {
+            nonCodeParts.add(span.text);
+          }
+        }
+      } else {
+        nonCodeParts.add(block.content);
+      }
+    }
+    if (nonCodeParts.isEmpty) return const <String>[];
+    return BriskLinkLauncher.extractUrls(nonCodeParts.join('\n'));
+  }
+
+  static String? _cleanLocationLabel(String body, String geoUri) {
+    final trimmed = body.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.toLowerCase() == geoUri.trim().toLowerCase()) return null;
+    return trimmed;
+  }
+
+  Widget _buildLifecycleNotice(BuildContext context, ChatMessage msg) {
+    final colors = context.briskColors;
+    final isRtl = strings.isRtl;
+    final actor = msg.senderName.trim().isNotEmpty
+        ? msg.senderName.trim()
+        : (isRtl ? 'کاربری' : 'Someone');
+    final bodyTrimmed = msg.body.trim();
+    final subject = bodyTrimmed.isNotEmpty ? bodyTrimmed : actor;
+
+    final IconData icon;
+    final Color iconColor;
+    final String text;
+    switch (msg.systemEventKind) {
+      case 'member_joined':
+        icon = LucideIcons.userPlus;
+        iconColor = colors.glacierAccent;
+        text = isRtl
+            ? '$subject به گفتگو پیوست'
+            : '$subject joined the room';
+      case 'member_left':
+        icon = LucideIcons.userMinus;
+        iconColor = colors.textMuted;
+        text = isRtl
+            ? '$subject گفتگو را ترک کرد'
+            : '$subject left the room';
+      case 'room_renamed':
+        icon = LucideIcons.pencil;
+        iconColor = colors.glacierAccent;
+        text = bodyTrimmed.isNotEmpty
+            ? (isRtl
+                ? '$actor نام گفتگو را به «$bodyTrimmed» تغییر داد'
+                : '$actor renamed the room to "$bodyTrimmed"')
+            : (isRtl
+                ? '$actor نام گفتگو را تغییر داد'
+                : '$actor renamed the room');
+      case 'room_avatar_changed':
+        icon = LucideIcons.image;
+        iconColor = colors.glacierAccent;
+        text = isRtl
+            ? '$actor تصویر گفتگو را تغییر داد'
+            : '$actor changed the room photo';
+      case 'room_encryption_enabled':
+        icon = LucideIcons.lock;
+        iconColor = colors.statusOnline;
+        text = isRtl
+            ? 'رمزنگاری سرتاسری فعال شد'
+            : 'End-to-end encryption enabled';
+      default:
+        icon = LucideIcons.info;
+        iconColor = colors.textMuted;
+        text = bodyTrimmed.isNotEmpty ? bodyTrimmed : actor;
+    }
+
+    final displayText = BriskDigits.localize(text, isPersian: isRtl);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: BriskSpacing.sp16,
+        vertical: 6,
+      ),
+      child: Center(
+        child: Container(
+          key: ValueKey('mobile-lifecycle-notice-${msg.id}'),
+          constraints: const BoxConstraints(maxWidth: 320),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: colors.surface2,
+            borderRadius: BriskRadius.full,
+            border: Border.all(color: colors.borderSubtle, width: 1.0),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 12.5, color: iconColor),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  displayText,
+                  textDirection: strings.direction,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: BriskType.micro(
+                    isPersian: isRtl || BidiDetector.containsRtl(displayText),
+                    color: colors.textSecondary,
+                    weight: FontWeight.w500,
+                    tabular: false,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.briskColors;
     final msg = message;
+    if (msg.isLifecycleNotice) {
+      return _buildLifecycleNotice(context, msg);
+    }
     final isOwn = msg.isOwn;
     final msgDir = BidiDetector.detect(msg.body, fallback: strings.direction);
     final isMsgPersian =
@@ -3189,20 +6279,28 @@ class _MobileMessageBubble extends StatelessWidget {
           ];
     final hasCodeBlock =
         blocks.any((b) => b.type == MessageBlockType.codeBlock);
-    final urls = hasCodeBlock ? const <String>[] : _extractUrls(msg.body);
+    final urls = _extractUrlsFromTextBlocks(blocks);
     final isSinglePlainBlock = blocks.length == 1 &&
         blocks.first.type == MessageBlockType.text &&
         urls.isEmpty &&
         msg.mediaKind == null;
 
+    final effectiveGroupedWithPrev =
+        isContextMenuPreview ? false : groupedWithPrev;
+    final effectiveGroupedWithNext =
+        isContextMenuPreview ? false : groupedWithNext;
+    final effectiveShowAvatar = isContextMenuPreview ? false : showAvatar;
+    final effectiveShowSender =
+        isContextMenuPreview ? (!isOwn && (showSender || showAvatar)) : showSender;
+
     final bubbleRadius = isOwn
         ? BriskRadius.outgoingBubble(
-            isFirstInGroup: !groupedWithPrev,
-            isLastInGroup: !groupedWithNext,
+            isFirstInGroup: !effectiveGroupedWithPrev,
+            isLastInGroup: !effectiveGroupedWithNext,
           )
         : BriskRadius.incomingBubble(
-            isFirstInGroup: !groupedWithPrev,
-            isLastInGroup: !groupedWithNext,
+            isFirstInGroup: !effectiveGroupedWithPrev,
+            isLastInGroup: !effectiveGroupedWithNext,
           );
 
     final bodyTextColor =
@@ -3221,6 +6319,18 @@ class _MobileMessageBubble extends StatelessWidget {
         children: [
           if (isPinned) ...[
             BriskPinGlyph(size: 10.5, color: metaColor),
+            const SizedBox(width: 4),
+          ],
+          if (msg.isSilent) ...[
+            Tooltip(
+              message: strings.isRtl ? 'ارسال بی‌صدا' : 'Sent silently',
+              child: Icon(
+                LucideIcons.bellOff,
+                key: ValueKey('mobile-silent-indicator-${msg.id}'),
+                size: 11,
+                color: metaColor,
+              ),
+            ),
             const SizedBox(width: 4),
           ],
           if (msg.isEdited) ...[
@@ -3283,10 +6393,34 @@ class _MobileMessageBubble extends StatelessWidget {
       ),
     );
 
-    final renderableSticker = isSticker &&
+    final pollState = _parsePollState(msg, selfUserId: accountId);
+    final locationData = pollState == null && msg.isLocation
+        ? GeoLocationData.tryParseGeoUri(
+            msg.locationGeoUri!,
+            label: _cleanLocationLabel(msg.body, msg.locationGeoUri!),
+          )
+        : null;
+    final contactCard = pollState == null &&
+            locationData == null &&
+            msg.isContactCard
+        ? ContactCardData.fromJsonString(msg.contactCardJson!)
+        : null;
+    final isStructuredCard =
+        pollState != null || locationData != null || contactCard != null;
+    final hasFormattedBody = !isStructuredCard &&
+        msg.formattedBody != null &&
+        msg.formattedBody!.trim().isNotEmpty;
+    final isVoiceMsg =
+        msg.isVoiceMessage || msg.mediaKind == 'audio' || msg.mediaKind == 'voice';
+
+    final renderableSticker = !isStructuredCard &&
+        isSticker &&
         ((msg.mediaSourceJson?.startsWith('file://') ?? false) ||
             mediaLoader != null);
     final jumboEmojis = (!renderableSticker &&
+            !isStructuredCard &&
+            !hasFormattedBody &&
+            !isVoiceMsg &&
             msg.mediaKind == null &&
             msg.body.isNotEmpty)
         ? BriskEmoji.parseEmojiOnly(msg.body)
@@ -3294,9 +6428,9 @@ class _MobileMessageBubble extends StatelessWidget {
     final hasRenderableImage = msg.mediaKind == 'image' &&
         msg.mediaSourceJson != null &&
         (msg.mediaSourceJson!.startsWith('file://') || mediaLoader != null);
-    final isUploading = msg.id.startsWith('local-file-');
-    final isMediaOnlyOverlay =
-        suppressCaption && (hasRenderableImage || msg.mediaKind == 'video');
+    final isUploading =
+        msg.id.startsWith('local-file-') || (msg.isPendingLocal && uploadProgress != null);
+    final isMediaOnlyOverlay = suppressCaption && hasRenderableImage;
     final openMediaCb =
         onOpenMedia != null ? () => onOpenMedia!(msg) : null;
 
@@ -3315,6 +6449,15 @@ class _MobileMessageBubble extends StatelessWidget {
               children: [
                 if (isPinned) ...[
                   BriskPinGlyph(size: 10, color: colors.brandOnPrimary),
+                  const SizedBox(width: 3),
+                ],
+                if (msg.isSilent) ...[
+                  Icon(
+                    LucideIcons.bellOff,
+                    key: ValueKey('mobile-silent-indicator-${msg.id}'),
+                    size: 11,
+                    color: colors.brandOnPrimary,
+                  ),
                   const SizedBox(width: 3),
                 ],
                 if (msg.isEdited) ...[
@@ -3354,13 +6497,23 @@ class _MobileMessageBubble extends StatelessWidget {
     }
 
     final Widget bubbleSurface;
-    if (renderableSticker) {
+    if (msg.isCall) {
+      bubbleSurface = _buildCallBubbleSurface(
+        context: context,
+        colors: colors,
+        msg: msg,
+        isOwn: isOwn,
+        bubbleRadius: bubbleRadius,
+        effectiveShowSender: effectiveShowSender,
+        metaRow: metaRow,
+      );
+    } else if (renderableSticker) {
       bubbleSurface = Column(
         crossAxisAlignment:
             isOwn ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (showSender && !isOwn)
+          if (effectiveShowSender && !isOwn)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: BriskEmojiText(
@@ -3375,9 +6528,11 @@ class _MobileMessageBubble extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: _ReplyQuoteWell(
+                key: ValueKey('mobile-reply-quote-${msg.id}'),
                 replied: repliedMessage!,
                 isOwn: isOwn,
                 fallbackDir: strings.direction,
+                onTap: isContextMenuPreview ? null : onTapReplyQuote,
               ),
             ),
           Stack(
@@ -3410,7 +6565,7 @@ class _MobileMessageBubble extends StatelessWidget {
             isOwn ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (showSender && !isOwn)
+          if (effectiveShowSender && !isOwn)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: BriskEmojiText(
@@ -3457,9 +6612,11 @@ class _MobileMessageBubble extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: _ReplyQuoteWell(
+                key: ValueKey('mobile-reply-quote-${msg.id}'),
                 replied: repliedMessage!,
                 isOwn: isOwn,
                 fallbackDir: strings.direction,
+                onTap: isContextMenuPreview ? null : onTapReplyQuote,
               ),
             ),
           Row(
@@ -3481,12 +6638,17 @@ class _MobileMessageBubble extends StatelessWidget {
         ],
       );
     } else {
-      final hasHeaderAboveMedia =
-          msg.isForwarded || (showSender && !isOwn) || repliedMessage != null;
-      final isVisualMedia =
-          msg.mediaKind == 'image' || (msg.mediaKind == 'video' && suppressCaption);
+      final hasHeaderAboveMedia = msg.isForwarded ||
+          (effectiveShowSender && !isOwn) ||
+          repliedMessage != null;
+      final isVisualMedia = msg.mediaKind == 'image' ||
+          msg.mediaKind == 'video' ||
+          isVoiceMsg;
 
       bubbleSurface = Container(
+        key: isContextMenuPreview
+            ? const ValueKey('mobile-context-menu-preview-bubble')
+            : null,
         padding: EdgeInsets.symmetric(
           horizontal: isVisualMedia
               ? (isMediaOnlyOverlay && !hasHeaderAboveMedia ? 4 : 6)
@@ -3500,9 +6662,12 @@ class _MobileMessageBubble extends StatelessWidget {
           borderRadius: bubbleRadius,
           border: isFailed
               ? Border.all(color: colors.statusDanger, width: 1.5)
-              : (isOwn
+              : (isOwn || isContextMenuPreview
                   ? null
                   : Border.all(color: colors.borderSubtle, width: 1.0)),
+          boxShadow: isContextMenuPreview
+              ? BriskElevation.floating(Theme.of(context).brightness)
+              : null,
         ),
         child: Column(
           crossAxisAlignment: msgDir == TextDirection.rtl
@@ -3570,7 +6735,7 @@ class _MobileMessageBubble extends StatelessWidget {
               ),
 
             // Group sender name
-            if (showSender && !isOwn)
+            if (effectiveShowSender && !isOwn)
               Padding(
                 padding: const EdgeInsets.only(bottom: 3),
                 child: GestureDetector(
@@ -3593,14 +6758,48 @@ class _MobileMessageBubble extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: _ReplyQuoteWell(
+                  key: ValueKey('mobile-reply-quote-${msg.id}'),
                   replied: repliedMessage!,
                   isOwn: isOwn,
                   fallbackDir: strings.direction,
+                  onTap: isContextMenuPreview ? null : onTapReplyQuote,
                 ),
               ),
 
+            // Interactive MSC3381 Poll bubble
+            if (pollState != null)
+              BriskPollBubble(
+                state: pollState,
+                isOutgoing: isOwn,
+                isPersian: strings.isRtl,
+                canEndPoll: canEndPoll,
+                onVote: isContextMenuPreview || onVotePoll == null
+                    ? null
+                    : (optionIds) => onVotePoll!(msg, optionIds),
+                onEndPoll: isContextMenuPreview || onEndPoll == null
+                    ? null
+                    : () => onEndPoll!(msg, pollState.start.question),
+              )
+            // Location bubble (`m.location`)
+            else if (locationData != null)
+              BriskLocationBubble(
+                key: ValueKey('mobile-location-bubble-${msg.id}'),
+                location: locationData,
+                isOutgoing: isOwn,
+                isPersian: strings.isRtl,
+                tileProvider: mapTileProvider,
+              )
+            // Contact card bubble (`im.brisk.contact`)
+            else if (contactCard != null)
+              BriskContactCardBubble(
+                key: ValueKey('mobile-contact-bubble-${msg.id}'),
+                contact: contactCard,
+                isOutgoing: isOwn,
+                isPersian: strings.isRtl,
+                onMessage: isContextMenuPreview ? null : onOpenDirectChat,
+              )
             // Media attachment
-            if (hasRenderableImage)
+            else if (hasRenderableImage)
               Stack(
                 children: [
                   _MobileImageAttachment(
@@ -3608,6 +6807,9 @@ class _MobileMessageBubble extends StatelessWidget {
                     mediaLoader: mediaLoader,
                     title: msg.senderName,
                     subtitle: formattedTime,
+                    mediaWidth: msg.mediaWidth,
+                    mediaHeight: msg.mediaHeight,
+                    mediaBlurhash: msg.mediaBlurhash,
                     isUploading: isUploading,
                     uploadProgress: uploadProgress,
                     onCancelUpload: onCancelUpload,
@@ -3622,122 +6824,162 @@ class _MobileMessageBubble extends StatelessWidget {
                     ),
                 ],
               )
-            else if (msg.mediaKind == 'audio')
-              _VoiceAttachmentCard(
-                label: msg.mediaFilename ?? strings.voiceMessage,
-                isOwn: isOwn,
-                isPersian: strings.isRtl,
-              )
-            else if (msg.mediaKind == 'video' && suppressCaption)
-              Stack(
-                children: [
-                  Container(
-                    constraints:
-                        const BoxConstraints(minWidth: 200, minHeight: 112),
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
-                    decoration: BoxDecoration(
-                      color: isOwn
-                          ? colors.bubbleOutgoingQuoteBg
-                          : colors.incomingQuoteBg,
-                      borderRadius: BriskRadius.md,
-                      border: Border.all(
-                        color: isOwn
-                            ? colors.bubbleOutgoingQuoteBorder
-                            : colors.borderSubtle,
-                        width: 1.0,
+            else if (isVoiceMsg)
+              voiceMessageService != null && loadRequiredMediaBytes != null
+                  ? BriskVoiceMessageBubble(
+                      messageId: msg.id,
+                      service: voiceMessageService!,
+                      onLoadBytes: () => loadRequiredMediaBytes!(msg),
+                      accountId: accountId,
+                      roomId: msg.roomId,
+                      duration: Duration(milliseconds: msg.mediaDurationMs ?? 0),
+                      waveform: _normalizeWaveformInts(msg.voiceWaveform),
+                      isOwn: isOwn,
+                      isRtl: strings.isRtl,
+                      mimeType: _inferMimeFromName(
+                        msg.mediaFilename ?? 'voice.m4a',
+                        fallback: 'audio/mp4',
                       ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.videocam_rounded,
-                          size: 24,
-                          color: isOwn
-                              ? colors.bubbleOutgoingRead
-                              : colors.glacierAccent,
+                      extension: _extFromName(
+                        msg.mediaFilename,
+                        fallback: 'm4a',
+                      ),
+                      scrubOnDispose: !isContextMenuPreview,
+                    )
+                  : _VoiceAttachmentCard(
+                      label: msg.mediaFilename ?? strings.voiceMessage,
+                      isOwn: isOwn,
+                      isPersian: strings.isRtl,
+                    )
+            else if (msg.mediaKind == 'video')
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  const minVideoWidth = 312.0;
+                  final available = constraints.maxWidth.isFinite
+                      ? constraints.maxWidth
+                      : minVideoWidth;
+                  final player = Stack(
+                    children: [
+                      BriskInlineVideoPlayer(
+                        onLoadBytes: loadRequiredMediaBytes != null
+                            ? () => loadRequiredMediaBytes!(msg)
+                            : () => Future<Uint8List>.error(
+                                  StateError('Video loader unavailable'),
+                                ),
+                        accountId: accountId,
+                        roomId: msg.roomId,
+                        filename: msg.mediaFilename ?? 'video.mp4',
+                        mimeType: _inferMimeFromName(
+                          msg.mediaFilename ?? 'video.mp4',
+                          fallback: 'video/mp4',
                         ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            msg.mediaFilename ?? 'Video',
-                            overflow: TextOverflow.ellipsis,
-                            style: BriskType.bodyCompact(
-                              color: bodyTextColor,
-                              weight: FontWeight.w500,
+                        duration:
+                            Duration(milliseconds: msg.mediaDurationMs ?? 0),
+                        aspectRatio: (msg.mediaWidth != null &&
+                                msg.mediaHeight != null &&
+                                msg.mediaWidth! > 0 &&
+                                msg.mediaHeight! > 0)
+                            ? (msg.mediaWidth! / msg.mediaHeight!)
+                            : (16 / 9),
+                        blurHashPreviewBytes:
+                            _MobileBlurHashCache.decode(msg.mediaBlurhash),
+                        isRtl: strings.isRtl,
+                        controllerFactory: videoControllerFactory,
+                        tempRegistry: fileOpener?.tempRegistry,
+                        fileOpener: fileOpener,
+                        maxWidth: math.max(available, minVideoWidth),
+                        maxHeight: 240,
+                      ),
+                      if (isUploading)
+                        Positioned.fill(
+                          child: Center(
+                            child: _UploadProgressOverlay(
+                              progress: uploadProgress,
+                              onCancel: onCancelUpload,
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  if (isUploading)
-                    Positioned.fill(
-                      child: Center(
-                        child: _UploadProgressOverlay(
-                          progress: uploadProgress,
-                          onCancel: onCancelUpload,
-                        ),
-                      ),
-                    ),
-                  Positioned(
-                    right: 6,
-                    bottom: 6,
-                    child: buildMediaTimestampPill(),
-                  ),
-                ],
+                    ],
+                  );
+                  if (available >= minVideoWidth) return player;
+                  return FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SizedBox(width: minVideoWidth, child: player),
+                  );
+                },
               )
             else if (msg.mediaKind != null)
-              Container(
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: BriskSpacing.sp12,
-                  vertical: BriskSpacing.sp8,
-                ),
-                decoration: BoxDecoration(
-                  color: isOwn
-                      ? colors.bubbleOutgoingQuoteBg
-                      : colors.incomingQuoteBg,
-                  borderRadius: BriskRadius.md,
-                  border: Border.all(
-                    color: isOwn
-                        ? colors.bubbleOutgoingQuoteBorder
-                        : colors.borderSubtle,
-                    width: 1.0,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      msg.mediaKind == 'video'
-                          ? Icons.videocam_rounded
-                          : Icons.insert_drive_file_rounded,
-                      size: 18,
-                      color: isOwn
-                          ? colors.bubbleOutgoingRead
-                          : colors.glacierAccent,
-                    ),
-                    const SizedBox(width: BriskSpacing.sp8),
-                    Flexible(
-                      child: Text(
-                        msg.mediaFilename ?? msg.body,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: BriskType.bodyCompact(
-                          color: bodyTextColor,
-                          weight: FontWeight.w500,
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    key: ValueKey('mobile-file-attachment-${msg.id}'),
+                    borderRadius: BriskRadius.md,
+                    onTap: !isContextMenuPreview && onOpenFile != null
+                        ? () => onOpenFile!(msg)
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: BriskSpacing.sp12,
+                        vertical: BriskSpacing.sp8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isOwn
+                            ? colors.bubbleOutgoingQuoteBg
+                            : colors.incomingQuoteBg,
+                        borderRadius: BriskRadius.md,
+                        border: Border.all(
+                          color: isOwn
+                              ? colors.bubbleOutgoingQuoteBorder
+                              : colors.borderSubtle,
+                          width: 1.0,
                         ),
                       ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.insert_drive_file_rounded,
+                            size: 18,
+                            color: isOwn
+                                ? colors.bubbleOutgoingRead
+                                : colors.glacierAccent,
+                          ),
+                          const SizedBox(width: BriskSpacing.sp8),
+                          Flexible(
+                            child: Text(
+                              msg.mediaFilename ?? msg.body,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: BriskType.bodyCompact(
+                                color: bodyTextColor,
+                                weight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          if (!isContextMenuPreview && onOpenFile != null) ...[
+                            const SizedBox(width: BriskSpacing.sp8),
+                            Icon(
+                              LucideIcons.externalLink,
+                              size: 14,
+                              color: isOwn
+                                  ? colors.bubbleOutgoingMeta
+                                  : colors.textMuted,
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  ],
+                  ),
                 ),
               ),
 
             // Message body + inline or trailing metadata
-            if (suppressCaption) ...[
+            if (isStructuredCard || suppressCaption) ...[
               if (!isMediaOnlyOverlay) ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: 4),
                 Align(
                   alignment: msgDir == TextDirection.rtl
                       ? Alignment.centerLeft
@@ -3746,6 +6988,26 @@ class _MobileMessageBubble extends StatelessWidget {
                   child: metaRow,
                 ),
               ],
+            ] else if (hasFormattedBody) ...[
+              BriskRichTextMessage(
+                formattedBody: msg.formattedBody,
+                fallbackBody: msg.body,
+                isOutgoing: isOwn,
+                isPersian: isMsgPersian || strings.isRtl,
+                fontSize: resolvedBodySize,
+                textColor: bodyTextColor,
+                linkColor:
+                    isOwn ? colors.bubbleOutgoingRead : colors.glacierAccent,
+                spoilerKeyPrefix: 'mobile-spoiler-${msg.id}',
+              ),
+              const SizedBox(height: 4),
+              Align(
+                alignment: msgDir == TextDirection.rtl
+                    ? Alignment.centerLeft
+                    : Alignment.centerRight,
+                widthFactor: 1.0,
+                child: metaRow,
+              ),
             ] else if (isSinglePlainBlock)
               Wrap(
                 textDirection: msgDir,
@@ -3755,15 +7017,15 @@ class _MobileMessageBubble extends StatelessWidget {
                 runSpacing: 2,
                 children: [
                   _MessageTextContent(
-                    content: _isolateInlineLtrTokens(
-                      blocks.first.content,
-                      msgDir,
-                    ),
+                    content: blocks.first.content,
                     direction: msgDir,
                     isPersian: isMsgPersian,
                     textColor: bodyTextColor,
                     fontSize: resolvedBodySize,
                     isOwn: isOwn,
+                    onTapMention: onMentionTap,
+                    searchQuery: searchQuery,
+                    isActiveSearchMatch: isActiveSearchMatch,
                   ),
                   Padding(
                     padding: const EdgeInsets.only(bottom: 1),
@@ -3781,12 +7043,15 @@ class _MobileMessageBubble extends StatelessWidget {
                   )
                 else
                   _MessageTextContent(
-                    content: _isolateInlineLtrTokens(block.content, msgDir),
+                    content: block.content,
                     direction: msgDir,
                     isPersian: isMsgPersian,
                     textColor: bodyTextColor,
                     fontSize: resolvedBodySize,
                     isOwn: isOwn,
+                    onTapMention: onMentionTap,
+                    searchQuery: searchQuery,
+                    isActiveSearchMatch: isActiveSearchMatch,
                   ),
               for (final url in urls)
                 _MobileLinkChip(
@@ -3818,25 +7083,29 @@ class _MobileMessageBubble extends StatelessWidget {
           final streamWidth = constraints.hasBoundedWidth
               ? constraints.maxWidth
               : MediaQuery.sizeOf(context).width;
-          final maxBubbleWidth = hasCodeBlock
-              ? math.min(streamWidth * 0.86, 360.0)
-              : math.min(streamWidth * 0.80, 340.0);
+          final maxBubbleWidth = isContextMenuPreview
+              ? math.min(streamWidth, 340.0)
+              : (hasCodeBlock
+                  ? math.min(streamWidth * 0.86, 360.0)
+                  : math.min(streamWidth * 0.80, 340.0));
 
           return Padding(
-            padding: EdgeInsets.only(
-              top: groupedWithPrev ? 1.5 : 6.0,
-              bottom: groupedWithNext ? 1.5 : 6.0,
-              left: BriskSpacing.sp12,
-              right: BriskSpacing.sp12,
-            ),
+            padding: isContextMenuPreview
+                ? EdgeInsets.zero
+                : EdgeInsets.only(
+                    top: effectiveGroupedWithPrev ? 1.5 : 6.0,
+                    bottom: effectiveGroupedWithNext ? 1.5 : 6.0,
+                    left: BriskSpacing.sp12,
+                    right: BriskSpacing.sp12,
+                  ),
             child: Row(
               mainAxisAlignment:
                   isOwn ? MainAxisAlignment.end : MainAxisAlignment.start,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 // Incoming group avatar (always physically on the left)
-                if (showAvatar && !isOwn) ...[
-                  if (!groupedWithNext)
+                if (effectiveShowAvatar && !isOwn) ...[
+                  if (!effectiveGroupedWithNext)
                     GestureDetector(
                       onTap: onAvatarTap != null
                           ? () => onAvatarTap!(msg.senderId)
@@ -3859,7 +7128,9 @@ class _MobileMessageBubble extends StatelessWidget {
 
                 // Failed outgoing message retry button: 20px statusDanger `!`
                 // on bubble inner-left edge inside a >= 44x44dp hit target.
-                if (isOwn && honestStatus == DeliveryStatus.failed)
+                if (isOwn &&
+                    honestStatus == DeliveryStatus.failed &&
+                    !isContextMenuPreview)
                   Semantics(
                     button: true,
                     label: strings.isRtl
@@ -3951,7 +7222,7 @@ class _MobileMessageBubble extends StatelessWidget {
                               ],
                             ),
                           ),
-                        if (msg.reactions.isNotEmpty)
+                        if (!isContextMenuPreview && msg.reactions.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: Wrap(
@@ -3962,65 +7233,102 @@ class _MobileMessageBubble extends StatelessWidget {
                                   : WrapAlignment.start,
                               children: [
                                 for (final r in msg.reactions)
-                                  Semantics(
-                                    button: true,
-                                    selected: r.reactedByMe,
-                                    label: '${r.key} ${r.count}',
-                                    child: InkWell(
-                                      borderRadius: BriskRadius.full,
-                                      onTap: onReact != null
-                                          ? () => onReact!(r.key)
-                                          : null,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 3,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: r.reactedByMe
-                                              ? colors.brandSubtle
-                                              : colors.surface1,
+                                  ReactionPop(
+                                    enabled: animationsEnabled,
+                                    trigger:
+                                        '${msg.id}:${r.key}:${r.count}:${r.reactedByMe}',
+                                    child: Semantics(
+                                      button: true,
+                                      selected: r.reactedByMe,
+                                      label: '${r.key} ${r.count}',
+                                      child: RawGestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        gestures: onInspectReaction == null
+                                            ? const <Type,
+                                                GestureRecognizerFactory>{}
+                                            : <Type, GestureRecognizerFactory>{
+                                                LongPressGestureRecognizer:
+                                                    GestureRecognizerFactoryWithHandlers<
+                                                        LongPressGestureRecognizer>(
+                                                  () =>
+                                                      LongPressGestureRecognizer(
+                                                    duration: const Duration(
+                                                      milliseconds: 350,
+                                                    ),
+                                                  ),
+                                                  (instance) {
+                                                    instance.onLongPress = () {
+                                                      MobileHaptics.tap();
+                                                      onInspectReaction!(r);
+                                                    };
+                                                  },
+                                                ),
+                                              },
+                                        child: InkWell(
+                                          key: ValueKey(
+                                            'mobile-reaction-pill-${msg.id}-${r.key}',
+                                          ),
                                           borderRadius: BriskRadius.full,
-                                          border: Border.all(
-                                            color: r.reactedByMe
-                                                ? colors.borderSelected
-                                                : colors.borderSubtle,
-                                            width: 1.0,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            BriskEmojiGlyph(
-                                              emoji: r.key,
-                                              size: 15,
+                                          onTap: onReact != null
+                                              ? () => onReact!(r.key)
+                                              : null,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 3,
                                             ),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              BriskDigits.localize('${r.count}', isPersian: strings.isRtl),
-                                              textDirection: strings.direction,
-                                              style: BriskType.micro(
-                                                isPersian: strings.isRtl,
+                                            decoration: BoxDecoration(
+                                              color: r.reactedByMe
+                                                  ? colors.brandSubtle
+                                                  : colors.surface1,
+                                              borderRadius: BriskRadius.full,
+                                              border: Border.all(
                                                 color: r.reactedByMe
-                                                    ? colors.brandText
-                                                    : colors.textPrimary,
-                                                weight: FontWeight.w600,
-                                                tabular: true,
-                                              ).copyWith(
-                                                fontSize: 12,
-                                                fontFamilyFallback: const <String>[
-                                                  'Apple Color Emoji',
-                                                  'Segoe UI Emoji',
-                                              'Noto Color Emoji',
-                                              'Apple Symbols',
-                                            ],
+                                                    ? colors.borderSelected
+                                                    : colors.borderSubtle,
+                                                width: 1.0,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                BriskEmojiGlyph(
+                                                  emoji: r.key,
+                                                  size: 15,
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  BriskDigits.localize(
+                                                    '${r.count}',
+                                                    isPersian: strings.isRtl,
+                                                  ),
+                                                  textDirection:
+                                                      strings.direction,
+                                                  style: BriskType.micro(
+                                                    isPersian: strings.isRtl,
+                                                    color: r.reactedByMe
+                                                        ? colors.brandText
+                                                        : colors.textPrimary,
+                                                    weight: FontWeight.w600,
+                                                    tabular: true,
+                                                  ).copyWith(
+                                                    fontSize: 12,
+                                                    fontFamilyFallback:
+                                                        const <String>[
+                                                      'Apple Color Emoji',
+                                                      'Segoe UI Emoji',
+                                                      'Noto Color Emoji',
+                                                      'Apple Symbols',
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                      ],
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ),
                               ],
                             ),
                           ),
@@ -4041,14 +7349,17 @@ class _MobileMessageBubble extends StatelessWidget {
 /// icon — ZERO one-sided border stripe).
 class _ReplyQuoteWell extends StatelessWidget {
   const _ReplyQuoteWell({
+    super.key,
     required this.replied,
     required this.isOwn,
     required this.fallbackDir,
+    this.onTap,
   });
 
   final ChatMessage replied;
   final bool isOwn;
   final TextDirection fallbackDir;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -4068,66 +7379,77 @@ class _ReplyQuoteWell extends StatelessWidget {
     final senderDir =
         BidiDetector.detect(replied.senderName, fallback: fallbackDir);
 
-    return Directionality(
-      textDirection: fallbackDir,
-      child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: BriskSpacing.sp8,
-          vertical: 6,
-        ),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BriskRadius.sm,
-          border: Border.all(color: border, width: 1.0),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Icon(LucideIcons.reply, size: 13, color: accent),
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
+    final box = Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: BriskSpacing.sp8,
+        vertical: 6,
+      ),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BriskRadius.sm,
+        border: Border.all(color: border, width: 1.0),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(LucideIcons.reply, size: 13, color: accent),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                BriskEmojiText(
+                  replied.senderName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textDirection: senderDir,
+                  style: BriskType.caption(
+                    isPersian: BidiDetector.containsRtl(replied.senderName),
+                    color: accent,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+                if (snippetText.isNotEmpty)
                   BriskEmojiText(
-                    replied.senderName,
+                    snippetText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    textDirection: senderDir,
+                    textDirection: snippetDir,
                     style: BriskType.caption(
-                      isPersian: BidiDetector.containsRtl(replied.senderName),
-                      color: accent,
-                      weight: FontWeight.w600,
+                      isPersian: isSnippetPersian,
+                      color: snippetColor,
+                      weight: FontWeight.w400,
                     ),
                   ),
-                  if (snippetText.isNotEmpty)
-                    BriskEmojiText(
-                      snippetText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textDirection: snippetDir,
-                      style: BriskType.caption(
-                        isPersian: isSnippetPersian,
-                        color: snippetColor,
-                        weight: FontWeight.w400,
-                      ),
-                    ),
-                ],
-              ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+
+    return Directionality(
+      textDirection: fallbackDir,
+      child: onTap != null
+          ? Semantics(
+              button: true,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onTap,
+                child: box,
+              ),
+            )
+          : box,
     );
   }
 }
 
-class _MessageTextContent extends StatelessWidget {
+class _MessageTextContent extends StatefulWidget {
   const _MessageTextContent({
     required this.content,
     required this.direction,
@@ -4135,6 +7457,9 @@ class _MessageTextContent extends StatelessWidget {
     required this.textColor,
     required this.fontSize,
     required this.isOwn,
+    this.onTapMention,
+    this.searchQuery,
+    this.isActiveSearchMatch = false,
   });
 
   final String content;
@@ -4143,17 +7468,172 @@ class _MessageTextContent extends StatelessWidget {
   final Color textColor;
   final double fontSize;
   final bool isOwn;
+  final void Function(String rawMention)? onTapMention;
+  final String? searchQuery;
+  final bool isActiveSearchMatch;
 
+  @override
+  State<_MessageTextContent> createState() => _MessageTextContentState();
+}
+
+class _MessageTextContentState extends State<_MessageTextContent> {
   static final RegExp _mentionRegex = RegExp(
     r'(?<![A-Za-z0-9._%+\-/])@([A-Za-z0-9._\-]+(?::[A-Za-z0-9.\-]+(?::\d+)?)?)',
   );
+
+  List<({bool isCode, String text})> _spans = const [];
+  List<List<BriskLinkMatch>> _linksPerSpan = const [];
+  List<List<TapGestureRecognizer>> _recognizersPerSpan = const [];
+  List<List<TapGestureRecognizer>> _mentionRecognizersPerSpan = const [];
+  bool _hasCode = false;
+  bool _hasMention = false;
+  bool _hasLink = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncParsedContent();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MessageTextContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.content != widget.content ||
+        (oldWidget.onTapMention == null) != (widget.onTapMention == null)) {
+      _syncParsedContent();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  void _disposeRecognizers() {
+    for (final group in _recognizersPerSpan) {
+      for (final r in group) {
+        r.dispose();
+      }
+    }
+    _recognizersPerSpan = const [];
+    for (final group in _mentionRecognizersPerSpan) {
+      for (final r in group) {
+        r.dispose();
+      }
+    }
+    _mentionRecognizersPerSpan = const [];
+  }
+
+  List<String> _extractMentionsOutsideLinks(
+    String text,
+    List<BriskLinkMatch> links,
+  ) {
+    if (!text.contains('@')) return const <String>[];
+    final mentions = <String>[];
+    void scanSlice(String slice) {
+      if (!slice.contains('@')) return;
+      for (final m in _mentionRegex.allMatches(slice)) {
+        mentions.add(m.group(0)!);
+      }
+    }
+
+    if (links.isEmpty) {
+      scanSlice(text);
+      return mentions;
+    }
+    var cursor = 0;
+    for (final link in links) {
+      if (link.start > cursor) {
+        scanSlice(text.substring(cursor, link.start));
+      }
+      cursor = link.end;
+    }
+    if (cursor < text.length) {
+      scanSlice(text.substring(cursor));
+    }
+    return mentions;
+  }
+
+  void _syncParsedContent() {
+    _disposeRecognizers();
+    final content = widget.content;
+    final hasCode = content.contains('`');
+    final spans = hasCode
+        ? MarkdownBlocks.splitInlineCode(content)
+        : <({bool isCode, String text})>[(isCode: false, text: content)];
+    final linksPerSpan = <List<BriskLinkMatch>>[];
+    final recognizersPerSpan = <List<TapGestureRecognizer>>[];
+    final mentionRecognizersPerSpan = <List<TapGestureRecognizer>>[];
+    var hasMention = false;
+    var hasLink = false;
+
+    for (final span in spans) {
+      if (span.isCode) {
+        linksPerSpan.add(const <BriskLinkMatch>[]);
+        recognizersPerSpan.add(const <TapGestureRecognizer>[]);
+        mentionRecognizersPerSpan.add(const <TapGestureRecognizer>[]);
+        continue;
+      }
+      final links = BriskLinkLauncher.findLinkMatches(span.text);
+      linksPerSpan.add(links);
+      if (links.isNotEmpty) {
+        hasLink = true;
+        final recs = <TapGestureRecognizer>[];
+        for (final match in links) {
+          final target = match.normalizedUrl;
+          recs.add(
+            TapGestureRecognizer()
+              ..onTap = () {
+                unawaited(BriskLinkLauncher.openExternal(target));
+              },
+          );
+        }
+        recognizersPerSpan.add(recs);
+      } else {
+        recognizersPerSpan.add(const <TapGestureRecognizer>[]);
+      }
+
+      final mentions = _extractMentionsOutsideLinks(span.text, links);
+      if (mentions.isNotEmpty) {
+        hasMention = true;
+        if (widget.onTapMention != null) {
+          final mRecs = <TapGestureRecognizer>[];
+          for (final raw in mentions) {
+            mRecs.add(
+              TapGestureRecognizer()
+                ..onTap = () {
+                  widget.onTapMention?.call(raw);
+                },
+            );
+          }
+          mentionRecognizersPerSpan.add(mRecs);
+        } else {
+          mentionRecognizersPerSpan.add(const <TapGestureRecognizer>[]);
+        }
+      } else {
+        mentionRecognizersPerSpan.add(const <TapGestureRecognizer>[]);
+      }
+    }
+
+    _spans = spans;
+    _linksPerSpan = linksPerSpan;
+    _recognizersPerSpan = recognizersPerSpan;
+    _mentionRecognizersPerSpan = mentionRecognizersPerSpan;
+    _hasCode = hasCode;
+    _hasMention = hasMention;
+    _hasLink = hasLink;
+  }
 
   List<InlineSpan> _buildMentionSpans(
     String text,
     TextStyle baseStyle,
     Color mentionColor,
+    TapGestureRecognizer? Function() nextMentionRecognizer,
   ) {
-    final matches = _mentionRegex.allMatches(text).toList();
+    final matches = text.contains('@')
+        ? _mentionRegex.allMatches(text).toList()
+        : const <RegExpMatch>[];
     if (matches.isEmpty) {
       return BriskEmojiSpanBuilder.buildSpans(
         text,
@@ -4174,15 +7654,20 @@ class _MessageTextContent extends StatelessWidget {
         );
       }
       final raw = m.group(0)!;
+      final displayText =
+          widget.direction == TextDirection.rtl ? '\u2066$raw\u2069' : raw;
+      final recognizer = nextMentionRecognizer();
       out.add(
         TextSpan(
-          text: raw,
+          text: displayText,
           style: baseStyle.copyWith(
             color: mentionColor,
             fontWeight: FontWeight.w600,
             decoration: TextDecoration.underline,
             decorationColor: mentionColor.withValues(alpha: 0.45),
           ),
+          mouseCursor: recognizer != null ? SystemMouseCursors.click : null,
+          recognizer: recognizer,
         ),
       );
       cursor = m.end;
@@ -4199,57 +7684,215 @@ class _MessageTextContent extends StatelessWidget {
     return out;
   }
 
+  List<InlineSpan> _buildLinkAndMentionSpans({
+    required String text,
+    required List<BriskLinkMatch> links,
+    required List<TapGestureRecognizer> recognizers,
+    required List<TapGestureRecognizer> mentionRecognizers,
+    required TextStyle baseStyle,
+    required Color accentColor,
+  }) {
+    var mentionIdx = 0;
+    TapGestureRecognizer? nextMentionRecognizer() {
+      if (widget.onTapMention == null ||
+          mentionIdx >= mentionRecognizers.length) {
+        return null;
+      }
+      return mentionRecognizers[mentionIdx++];
+    }
+
+    if (links.isEmpty) {
+      return _buildMentionSpans(
+        text,
+        baseStyle,
+        accentColor,
+        nextMentionRecognizer,
+      );
+    }
+    final out = <InlineSpan>[];
+    var cursor = 0;
+    for (var i = 0; i < links.length; i++) {
+      final match = links[i];
+      if (match.start > cursor) {
+        out.addAll(
+          _buildMentionSpans(
+            text.substring(cursor, match.start),
+            baseStyle,
+            accentColor,
+            nextMentionRecognizer,
+          ),
+        );
+      }
+      final displayText = widget.direction == TextDirection.rtl
+          ? '\u2066${match.rawText}\u2069'
+          : match.rawText;
+      out.add(
+        TextSpan(
+          text: displayText,
+          style: baseStyle.copyWith(
+            color: accentColor,
+            decoration: TextDecoration.underline,
+            decorationColor: accentColor.withValues(alpha: 0.65),
+          ),
+          mouseCursor: SystemMouseCursors.click,
+          recognizer: recognizers[i],
+        ),
+      );
+      cursor = match.end;
+    }
+    if (cursor < text.length) {
+      out.addAll(
+        _buildMentionSpans(
+          text.substring(cursor),
+          baseStyle,
+          accentColor,
+          nextMentionRecognizer,
+        ),
+      );
+    }
+    return out;
+  }
+
+  List<InlineSpan> _applySearchHighlightToSpans(
+    List<InlineSpan> input,
+    String query,
+    Color highlightBg,
+    Color highlightFg,
+  ) {
+    final qLower = query.toLowerCase();
+    if (qLower.isEmpty) return input;
+    final out = <InlineSpan>[];
+    for (final span in input) {
+      if (span is! TextSpan || span.text == null || span.text!.isEmpty) {
+        out.add(span);
+        continue;
+      }
+      final text = span.text!;
+      final lower = text.toLowerCase();
+      var start = 0;
+      var hit = lower.indexOf(qLower, start);
+      if (hit == -1) {
+        out.add(span);
+        continue;
+      }
+      while (hit != -1) {
+        if (hit > start) {
+          out.add(
+            TextSpan(
+              text: text.substring(start, hit),
+              style: span.style,
+              recognizer: span.recognizer,
+              mouseCursor: span.mouseCursor,
+            ),
+          );
+        }
+        final end = hit + qLower.length;
+        out.add(
+          TextSpan(
+            text: text.substring(hit, end),
+            style: (span.style ?? const TextStyle()).copyWith(
+              backgroundColor: highlightBg,
+              color: highlightFg,
+              fontWeight: FontWeight.w700,
+            ),
+            recognizer: span.recognizer,
+            mouseCursor: span.mouseCursor,
+          ),
+        );
+        start = end;
+        hit = lower.indexOf(qLower, start);
+      }
+      if (start < text.length) {
+        out.add(
+          TextSpan(
+            text: text.substring(start),
+            style: span.style,
+            recognizer: span.recognizer,
+            mouseCursor: span.mouseCursor,
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.briskColors;
     final baseStyle = BriskType.body(
-      isPersian: isPersian,
-      color: textColor,
-    ).copyWith(fontSize: fontSize);
-    final mentionColor = isOwn ? colors.bubbleOutgoingRead : colors.glacierAccent;
-    final hasCode = content.contains('`');
-    final hasMention = content.contains('@') && _mentionRegex.hasMatch(content);
+      isPersian: widget.isPersian,
+      color: widget.textColor,
+    ).copyWith(fontSize: widget.fontSize);
+    final accentColor =
+        widget.isOwn ? colors.bubbleOutgoingRead : colors.glacierAccent;
+    final activeQuery = widget.searchQuery?.trim() ?? '';
+    final hasSearchMatch = activeQuery.isNotEmpty &&
+        widget.content.toLowerCase().contains(activeQuery.toLowerCase());
 
-    if (!hasCode && !hasMention) {
+    if (!_hasCode && !_hasMention && !_hasLink && !hasSearchMatch) {
       return BriskEmojiText(
-        content,
+        widget.content,
         enlargeInline: true,
-        textDirection: direction,
-        textAlign: direction == TextDirection.rtl
+        textDirection: widget.direction,
+        textAlign: widget.direction == TextDirection.rtl
             ? TextAlign.right
             : TextAlign.left,
         style: baseStyle,
       );
     }
 
-    final spans = hasCode
-        ? MarkdownBlocks.splitInlineCode(content)
-        : <({bool isCode, String text})>[(isCode: false, text: content)];
-    final codeBg = isOwn ? colors.bubbleOutgoingQuoteBg : colors.incomingQuoteBg;
-    final strut = BriskEmoji.containsPotentialEmoji(content)
+    final codeBg =
+        widget.isOwn ? colors.bubbleOutgoingQuoteBg : colors.incomingQuoteBg;
+    final strut = BriskEmoji.containsPotentialEmoji(widget.content)
         ? BriskEmoji.inlineStrutStyle(baseStyle)
         : null;
+    final highlightBg = widget.isActiveSearchMatch
+        ? const Color(0xFFF59E0B)
+        : (colors.isDark
+            ? const Color(0x66F59E0B)
+            : const Color(0x99FDE047));
+    final highlightFg = widget.isActiveSearchMatch
+        ? const Color(0xFF0B0E14)
+        : widget.textColor;
+
+    final rawChildren = <InlineSpan>[
+      for (var i = 0; i < _spans.length; i++)
+        if (_spans[i].isCode)
+          TextSpan(
+            text: ' \u2066${_spans[i].text}\u2069 ',
+            style: BriskType.mono(
+              fontSize: (widget.fontSize - 1.5).clamp(11.0, 15.0),
+              color: widget.textColor,
+            ).copyWith(backgroundColor: codeBg),
+          )
+        else
+          ..._buildLinkAndMentionSpans(
+            text: _spans[i].text,
+            links: _linksPerSpan[i],
+            recognizers: _recognizersPerSpan[i],
+            mentionRecognizers: _mentionRecognizersPerSpan[i],
+            baseStyle: baseStyle,
+            accentColor: accentColor,
+          ),
+    ];
+    final children = hasSearchMatch
+        ? _applySearchHighlightToSpans(
+            rawChildren,
+            activeQuery,
+            highlightBg,
+            highlightFg,
+          )
+        : rawChildren;
+
     return Directionality(
-      textDirection: direction,
+      textDirection: widget.direction,
       child: Text.rich(
         TextSpan(
           style: baseStyle,
-          children: [
-            for (final span in spans)
-              if (span.isCode)
-                TextSpan(
-                  text: ' ${span.text} ',
-                  style: BriskType.mono(
-                    fontSize: (fontSize - 1.5).clamp(11.0, 15.0),
-                    color: textColor,
-                  ).copyWith(backgroundColor: codeBg),
-                )
-              else
-                ..._buildMentionSpans(span.text, baseStyle, mentionColor),
-          ],
+          children: children,
         ),
-        textDirection: direction,
-        textAlign: direction == TextDirection.rtl
+        textDirection: widget.direction,
+        textAlign: widget.direction == TextDirection.rtl
             ? TextAlign.right
             : TextAlign.left,
         strutStyle: strut,
@@ -4376,8 +8019,8 @@ class _MobileLinkChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.briskColors;
-    final uri = Uri.tryParse(url);
-    final host = uri?.host ?? url;
+    final uri = BriskLinkLauncher.parseSafeUri(url);
+    final host = uri?.host.isNotEmpty == true ? uri!.host : url;
     final bg = isOwn ? colors.bubbleOutgoingQuoteBg : colors.incomingQuoteBg;
     final border =
         isOwn ? colors.bubbleOutgoingQuoteBorder : colors.borderSubtle;
@@ -4387,8 +8030,10 @@ class _MobileLinkChip extends StatelessWidget {
       padding: const EdgeInsets.only(top: 6),
       child: InkWell(
         borderRadius: BriskRadius.sm,
-        onTap: () {
-          Clipboard.setData(ClipboardData(text: url));
+        mouseCursor: SystemMouseCursors.click,
+        onTap: () => unawaited(BriskLinkLauncher.openExternal(url)),
+        onLongPress: () {
+          Clipboard.setData(ClipboardData(text: uri?.toString() ?? url));
           BriskToast.show(
             context,
             message: strings.linkCopied,
@@ -4419,6 +8064,12 @@ class _MobileLinkChip extends StatelessWidget {
                     weight: FontWeight.w600,
                   ),
                 ),
+              ),
+              const SizedBox(width: 5),
+              Icon(
+                Icons.open_in_new_rounded,
+                size: 12,
+                color: fg.withValues(alpha: 0.8),
               ),
             ],
           ),
@@ -4565,12 +8216,41 @@ class _UploadProgressOverlay extends StatelessWidget {
   }
 }
 
+class _MobileBlurHashCache {
+  static const int _maxEntries = 64;
+  static final Map<String, Uint8List?> _cache = <String, Uint8List?>{};
+
+  static Uint8List? decode(
+    String? blurHash, {
+    int width = 32,
+    int height = 32,
+  }) {
+    final trimmed = blurHash?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final key = '$trimmed|$width|$height';
+    if (_cache.containsKey(key)) return _cache[key];
+    final decoded = BriskBlurHashHelper.decodeToPngBytes(
+      trimmed,
+      width: width,
+      height: height,
+    );
+    if (_cache.length >= _maxEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[key] = decoded;
+    return decoded;
+  }
+}
+
 class _MobileImageAttachment extends StatefulWidget {
   const _MobileImageAttachment({
     required this.mediaSourceJson,
     this.mediaLoader,
     this.title,
     this.subtitle,
+    this.mediaWidth,
+    this.mediaHeight,
+    this.mediaBlurhash,
     this.isSticker = false,
     this.isUploading = false,
     this.uploadProgress,
@@ -4583,6 +8263,9 @@ class _MobileImageAttachment extends StatefulWidget {
   final Future<Uint8List?> Function(String)? mediaLoader;
   final String? title;
   final String? subtitle;
+  final int? mediaWidth;
+  final int? mediaHeight;
+  final String? mediaBlurhash;
   final bool isSticker;
   final bool isUploading;
   final double? uploadProgress;
@@ -4643,9 +8326,46 @@ class _MobileImageAttachmentState extends State<_MobileImageAttachment> {
     _future = widget.mediaLoader?.call(widget.mediaSourceJson);
   }
 
+  double? get _safeAspectRatio {
+    if (widget.isSticker) return null;
+    final w = widget.mediaWidth;
+    final h = widget.mediaHeight;
+    if (w == null || h == null || w <= 0 || h <= 0) return null;
+    return (w / h).clamp(0.45, 2.4);
+  }
+
+  Size _placeholderSize() {
+    if (widget.isSticker) return const Size(140, 140);
+    final ratio = _safeAspectRatio;
+    if (ratio == null) return const Size(220, 140);
+    const maxW = 260.0;
+    const maxH = 260.0;
+    if (ratio >= 1.0) {
+      final w = maxW;
+      final h = (w / ratio).clamp(90.0, maxH);
+      return Size(w, h);
+    } else {
+      final h = maxH;
+      final w = (h * ratio).clamp(110.0, maxW);
+      return Size(w, h);
+    }
+  }
+
   Widget _wrapImage(Widget image, {required VoidCallback onTap}) {
     final colors = context.briskColors;
     Widget content = image;
+    final ratio = _safeAspectRatio;
+    if (ratio != null) {
+      final box = _placeholderSize();
+      content = SizedBox(
+        width: box.width,
+        height: box.height,
+        child: AspectRatio(
+          aspectRatio: ratio,
+          child: content,
+        ),
+      );
+    }
     if (widget.isUploading) {
       content = Stack(
         alignment: Alignment.center,
@@ -4681,6 +8401,41 @@ class _MobileImageAttachmentState extends State<_MobileImageAttachment> {
       );
     }
     return GestureDetector(onTap: onTap, child: content);
+  }
+
+  Widget _buildLoadingPlaceholder() {
+    final size = _placeholderSize();
+    final blurBytes = _MobileBlurHashCache.decode(widget.mediaBlurhash);
+    if (blurBytes != null && blurBytes.isNotEmpty) {
+      final preview = ClipRRect(
+        borderRadius: BriskRadius.md,
+        child: SizedBox(
+          width: size.width,
+          height: size.height,
+          child: Image.memory(
+            blurBytes,
+            key: const ValueKey('mobile-image-blurhash'),
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+          ),
+        ),
+      );
+      if (widget.isSticker) return preview;
+      return Padding(
+        padding: EdgeInsets.only(bottom: widget.bottomPadding),
+        child: preview,
+      );
+    }
+    final skeleton = BriskSkeletonBlock(
+      width: size.width,
+      height: size.height,
+      borderRadius: BriskRadius.md,
+    );
+    if (widget.isSticker) return skeleton;
+    return Padding(
+      padding: EdgeInsets.only(bottom: widget.bottomPadding),
+      child: skeleton,
+    );
   }
 
   Widget _buildFile(File file) {
@@ -4766,11 +8521,7 @@ class _MobileImageAttachmentState extends State<_MobileImageAttachment> {
       builder: (_, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           if (_previousLocalFile != null) return _buildFile(_previousLocalFile!);
-          return BriskSkeletonBlock(
-            width: widget.isSticker ? 140 : 220,
-            height: widget.isSticker ? 140 : 140,
-            borderRadius: BriskRadius.md,
-          );
+          return _buildLoadingPlaceholder();
         }
         final bytes = snap.data;
         if (bytes == null) return const SizedBox.shrink();
@@ -4853,78 +8604,351 @@ class _MobileTimelineSkeleton extends StatelessWidget {
 class _PinnedMessageStrip extends StatelessWidget {
   const _PinnedMessageStrip({
     required this.message,
+    required this.currentIndex,
+    required this.totalCount,
     required this.strings,
     required this.onTap,
+    required this.onOpenList,
+    this.onStepUp,
+    this.onStepDown,
   });
 
-  final ChatMessage message;
+  final ChatMessage? message;
+  final int currentIndex;
+  final int totalCount;
   final AppStrings strings;
   final VoidCallback onTap;
+  final VoidCallback onOpenList;
+  final VoidCallback? onStepUp;
+  final VoidCallback? onStepDown;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.briskColors;
-    final preview = message.body.trim().isNotEmpty
-        ? message.body.trim()
-        : (message.mediaFilename ?? '');
+    final isRtl = strings.isRtl;
+    final msg = message;
+    final preview = msg != null
+        ? (msg.body.trim().isNotEmpty
+            ? msg.body.trim()
+            : (msg.mediaFilename ?? strings.pinnedMessage))
+        : (isRtl
+            ? 'برای مشاهده پیام سنجاق‌شده لمس کنید'
+            : 'Tap to view pinned message');
     final previewDir =
         BidiDetector.detect(preview, fallback: strings.direction);
 
+    final title = totalCount > 1
+        ? (isRtl
+            ? '${strings.pinnedMessage} · ${BriskDigits.localize('${currentIndex + 1}', isPersian: true)} از ${BriskDigits.localize('$totalCount', isPersian: true)}'
+            : '${strings.pinnedMessage} · ${currentIndex + 1} / $totalCount')
+        : strings.pinnedMessage;
+
+    final segments = totalCount.clamp(1, 5);
+    final activeSeg = totalCount <= 5
+        ? currentIndex.clamp(0, segments - 1)
+        : ((currentIndex / math.max(1, totalCount - 1)) * (segments - 1))
+            .round()
+            .clamp(0, segments - 1);
+
     return Material(
       color: colors.surface1,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: BriskSpacing.minTouchTarget),
-          padding: const EdgeInsets.symmetric(
-            horizontal: BriskSpacing.sp16,
-            vertical: BriskSpacing.sp8,
-          ),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(color: colors.borderSubtle, width: 1.0),
-            ),
-          ),
-          child: Row(
-            children: [
-              BriskPinIndicator(
-                size: 14,
-                color: colors.glacierAccent,
-                semanticsLabel: strings.pinnedMessage,
-              ),
-              const SizedBox(width: BriskSpacing.sp12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      strings.pinnedMessage,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: BriskType.micro(
-                        isPersian: strings.isRtl,
-                        color: colors.glacierAccent,
-                        weight: FontWeight.w600,
-                        tabular: false,
-                      ),
-                    ),
-                    BriskEmojiText(
-                      preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textDirection: previewDir,
-                      style: BriskType.caption(
-                        isPersian: BidiDetector.containsRtl(preview),
-                        color: colors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+      child: Container(
+        key: const ValueKey('mobile-pinned-strip'),
+        constraints: const BoxConstraints(minHeight: BriskSpacing.minTouchTarget),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: colors.borderSubtle, width: 1.0),
           ),
         ),
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.fromSTEB(
+                    BriskSpacing.sp12,
+                    BriskSpacing.sp8,
+                    BriskSpacing.sp8,
+                    BriskSpacing.sp8,
+                  ),
+                  child: Row(
+                    children: [
+                      // Vertical segmented indicator
+                      SizedBox(
+                        width: 3,
+                        height: 30,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            for (var i = 0; i < segments; i++) ...[
+                              if (i > 0) const SizedBox(height: 2),
+                              Expanded(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: i == activeSeg
+                                        ? colors.brandPrimary
+                                        : colors.borderStrong,
+                                    borderRadius: BriskRadius.full,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: BriskSpacing.sp8),
+                      BriskPinIndicator(
+                        size: 13,
+                        color: colors.glacierAccent,
+                        semanticsLabel: strings.pinnedMessage,
+                      ),
+                      const SizedBox(width: BriskSpacing.sp8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: BriskType.micro(
+                                isPersian: isRtl,
+                                color: colors.glacierAccent,
+                                weight: FontWeight.w600,
+                                tabular: true,
+                              ),
+                            ),
+                            BriskEmojiText(
+                              preview,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textDirection: previewDir,
+                              style: BriskType.caption(
+                                isPersian: BidiDetector.containsRtl(preview),
+                                color: colors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (totalCount > 1) ...[
+              BriskIconButton(
+                key: const ValueKey('pinned-strip-prev'),
+                icon: const Icon(LucideIcons.chevronUp),
+                tooltip: isRtl ? 'سنجاق قبلی' : 'Previous pinned',
+                size: 40,
+                iconSize: 18,
+                color: colors.textSecondary,
+                onPressed: onStepUp,
+              ),
+              BriskIconButton(
+                key: const ValueKey('pinned-strip-next'),
+                icon: const Icon(LucideIcons.chevronDown),
+                tooltip: isRtl ? 'سنجاق بعدی' : 'Next pinned',
+                size: 40,
+                iconSize: 18,
+                color: colors.textSecondary,
+                onPressed: onStepDown,
+              ),
+            ],
+            BriskIconButton(
+              key: const ValueKey('pinned-strip-list'),
+              icon: const Icon(LucideIcons.list),
+              tooltip: isRtl ? 'همه پیام‌های سنجاق‌شده' : 'All pinned messages',
+              size: 40,
+              iconSize: 17,
+              color: colors.textSecondary,
+              onPressed: onOpenList,
+            ),
+            const SizedBox(width: 4),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Centered divider line + tonal pill shown above the first unread message.
+class _UnreadMessagesDivider extends StatelessWidget {
+  const _UnreadMessagesDivider({
+    super.key,
+    required this.count,
+    required this.isRtl,
+  });
+
+  final int count;
+  final bool isRtl;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.briskColors;
+    final label = isRtl ? 'پیام‌های خوانده‌نشده' : 'Unread messages';
+    final countStr =
+        count > 0 ? BriskDigits.localize('$count', isPersian: isRtl) : null;
+
+    return Padding(
+      key: const ValueKey('unread-messages-divider'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: BriskSpacing.sp16,
+        vertical: 10,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSelected,
+            ),
+          ),
+          const SizedBox(width: BriskSpacing.sp8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+              color: colors.brandSubtle,
+              borderRadius: BriskRadius.full,
+              border: Border.all(color: colors.borderSelected, width: 1.0),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: BriskType.micro(
+                    isPersian: isRtl,
+                    color: colors.brandText,
+                    weight: FontWeight.w600,
+                    tabular: false,
+                  ),
+                ),
+                if (countStr != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '· $countStr',
+                    style: BriskType.micro(
+                      isPersian: isRtl,
+                      color: colors.brandText,
+                      weight: FontWeight.w600,
+                      tabular: true,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: BriskSpacing.sp8),
+          Expanded(
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSelected,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Quiet centered timeline pill for pin/unpin/update system events.
+class _PinSystemEventPill extends StatelessWidget {
+  const _PinSystemEventPill({
+    required this.message,
+    required this.isRtl,
+    this.onTap,
+  });
+
+  final ChatMessage message;
+  final bool isRtl;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.briskColors;
+    final actor = message.senderName.trim().isNotEmpty
+        ? message.senderName.trim()
+        : (isRtl ? 'کاربر' : 'Someone');
+    final text = switch (message.systemEventKind) {
+      'pinned_added' => isRtl
+          ? '$actor پیامی را سنجاق کرد'
+          : '$actor pinned a message',
+      'pinned_removed' => isRtl
+          ? '$actor سنجاق پیامی را برداشت'
+          : '$actor unpinned a message',
+      _ => isRtl
+          ? '$actor پیام‌های سنجاق‌شده را به‌روز کرد'
+          : '$actor updated pinned messages',
+    };
+
+    final pill = Container(
+      constraints: const BoxConstraints(maxWidth: 320),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: colors.surface2,
+        borderRadius: BriskRadius.full,
+        border: Border.all(color: colors.borderSubtle, width: 1.0),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            message.systemEventKind == 'pinned_removed'
+                ? LucideIcons.pinOff
+                : LucideIcons.pin,
+            size: 13,
+            color: colors.glacierAccent,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: BriskType.micro(
+                isPersian: isRtl || BidiDetector.containsRtl(actor),
+                color: colors.textSecondary,
+                weight: FontWeight.w500,
+                tabular: false,
+              ),
+            ),
+          ),
+          if (onTap != null) ...[
+            const SizedBox(width: 4),
+            Icon(
+              LucideIcons.chevronRightDir,
+              size: 12,
+              color: colors.textMuted,
+            ),
+          ],
+        ],
+      ),
+    );
+
+    return Padding(
+      key: ValueKey('pin-system-event-${message.id}'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: BriskSpacing.sp16,
+        vertical: 6,
+      ),
+      child: Center(
+        child: onTap != null
+            ? Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BriskRadius.full,
+                  onTap: onTap,
+                  child: pill,
+                ),
+              )
+            : pill,
       ),
     );
   }
@@ -5117,19 +9141,21 @@ class _TimelineCallLogCard extends StatelessWidget {
   final bool isRtl;
   final VoidCallback? onCallBack;
 
-  static final DateFormat _timeFmt = DateFormat('HH:mm');
-
-  static String _formatDuration(int totalSeconds) {
+  static String _formatDuration(int totalSeconds, {required bool isPersian}) {
     final m = totalSeconds ~/ 60;
     final s = totalSeconds % 60;
-    return '$m:${s.toString().padLeft(2, '0')}';
+    return BriskDigits.localize(
+      '$m:${s.toString().padLeft(2, '0')}',
+      isPersian: isPersian,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.briskColors;
-    final timeStr = _timeFmt.format(
+    final timeStr = BriskDateFormatter.formatMessageTime(
       DateTime.fromMillisecondsSinceEpoch(entry.timestampMs),
+      isPersian: isRtl,
     );
 
     final Color accentColor;
@@ -5178,7 +9204,7 @@ class _TimelineCallLogCard extends StatelessWidget {
 
     final label =
         (entry.outcome == CallOutcome.answered && entry.durationSeconds > 0)
-            ? '$kindText · ${_formatDuration(entry.durationSeconds)}'
+            ? '$kindText · ${_formatDuration(entry.durationSeconds, isPersian: isRtl)}'
             : kindText;
 
     return Padding(
@@ -5438,6 +9464,7 @@ class _ReplyEditBanner extends StatelessWidget {
 
 class _AttachmentSheetRow extends StatelessWidget {
   const _AttachmentSheetRow({
+    super.key,
     required this.icon,
     required this.iconColor,
     required this.iconBg,
@@ -5507,68 +9534,6 @@ class _AttachmentSheetRow extends StatelessWidget {
   }
 }
 
-class _ContextMenuAction {
-  const _ContextMenuAction({
-    required this.label,
-    required this.icon,
-    required this.onTap,
-    this.destructive = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback onTap;
-  final bool destructive;
-}
-
-class _ContextMenuRow extends StatelessWidget {
-  const _ContextMenuRow({
-    required this.action,
-    required this.isPersian,
-    required this.onTap,
-  });
-
-  final _ContextMenuAction action;
-  final bool isPersian;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.briskColors;
-    final fg = action.destructive ? colors.statusDangerText : colors.textPrimary;
-    final iconColor =
-        action.destructive ? colors.statusDangerText : colors.textSecondary;
-
-    return InkWell(
-      onTap: onTap,
-      child: SizedBox(
-        height: BriskSpacing.preferredTouchTarget,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: BriskSpacing.sp16),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  action.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: BriskType.bodyCompact(
-                    isPersian: isPersian,
-                    color: fg,
-                    weight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              const SizedBox(width: BriskSpacing.sp12),
-              Icon(action.icon, size: 19, color: iconColor),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _LoadOlderIndicator extends StatelessWidget {
   const _LoadOlderIndicator({
     required this.isLoading,
@@ -5618,6 +9583,166 @@ class _LoadOlderIndicator extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// In-stream typing pill aligned with incoming bubbles at the bottom of the
+/// mobile timeline. Respects OS Reduce Motion and `animationsEnabled`.
+class _MobileInStreamTypingPill extends StatelessWidget {
+  const _MobileInStreamTypingPill({
+    super.key,
+    required this.label,
+    required this.isPersian,
+    required this.animationsEnabled,
+  });
+
+  final String label;
+  final bool isPersian;
+  final bool animationsEnabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final dotsWidget = BriskAnimatedTypingDots(
+      color: c.glacierAccent,
+      animationsEnabled: animationsEnabled,
+    );
+
+    return Container(
+      color: c.canvas,
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Semantics(
+            liveRegion: true,
+            label: label,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: c.bubbleIncoming,
+                borderRadius: BriskRadius.incomingBubble(
+                  isFirstInGroup: true,
+                  isLastInGroup: true,
+                ),
+                border: Border.all(color: c.borderSubtle, width: 1.0),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  dotsWidget,
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection:
+                          isPersian ? TextDirection.rtl : TextDirection.ltr,
+                      style: BriskType.caption(
+                        isPersian: isPersian,
+                        color: c.textSecondary,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating `@` unread mention FAB placed above the mobile scroll-to-bottom button.
+class _MobileUnreadMentionFab extends StatelessWidget {
+  const _MobileUnreadMentionFab({
+    super.key,
+    required this.count,
+    required this.isRtl,
+    required this.onTap,
+  });
+
+  final int count;
+  final bool isRtl;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final brightness = Theme.of(context).brightness;
+    final countText = BriskDigits.localize(
+      count > 99 ? '99+' : '$count',
+      isPersian: isRtl,
+    );
+    final label = isRtl
+        ? 'اشاره‌های خوانده‌نشده ($countText)'
+        : 'Unread mentions ($countText)';
+
+    return Semantics(
+      button: true,
+      label: label,
+      child: Tooltip(
+        message: label,
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.topCenter,
+          children: [
+            Material(
+              color: c.elevated,
+              shape: CircleBorder(
+                side: BorderSide(color: c.borderSubtle, width: 1.0),
+              ),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onTap,
+                child: Container(
+                  width: BriskSpacing.minTouchTarget,
+                  height: BriskSpacing.minTouchTarget,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    boxShadow: BriskElevation.floating(brightness),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    LucideIcons.atSign,
+                    size: 19,
+                    color: c.brandPrimary,
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: -8,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.brandPrimary,
+                    borderRadius: BriskRadius.full,
+                  ),
+                  child: Text(
+                    countText,
+                    style: BriskType.micro(
+                      isPersian: isRtl,
+                      color: c.brandOnPrimary,
+                      weight: FontWeight.w700,
+                      tabular: true,
+                    ).copyWith(fontSize: 10.5, height: 1.1),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -76,12 +76,11 @@ class _MentionHoverCardState extends State<MentionHoverCard> {
   }
 
   @override
-  @override
   Widget build(BuildContext context) {
     final c = context.briskColors;
+    final shadow = BriskElevation.floating(Theme.of(context).brightness);
     final handle = widget.username.trim().replaceFirst(RegExp(r'^@+'), '');
     final hasHandle = handle.isNotEmpty;
-    final borderColor = _hovering ? c.borderStrong : c.borderSubtle;
 
     final card = Directionality(
       textDirection: widget.isRtl ? TextDirection.rtl : TextDirection.ltr,
@@ -98,9 +97,9 @@ class _MentionHoverCardState extends State<MentionHoverCard> {
           child: Container(
             padding: const EdgeInsetsDirectional.fromSTEB(5, 4, 11, 4),
             decoration: BoxDecoration(
-              color: c.elevated,
+              color: _hovering ? c.surfaceHover : c.elevated,
               borderRadius: BriskRadius.full,
-              border: Border.all(color: borderColor, width: 1.0),
+              boxShadow: shadow,
             ),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 280),
@@ -208,16 +207,27 @@ class _MentionHoverTargetState extends State<MentionHoverTarget>
 
   late final AnimationController _anim = AnimationController(
     vsync: this,
-    duration: widget.animate ? const Duration(milliseconds: 160) : Duration.zero,
+    duration: const Duration(milliseconds: 160),
   );
+
+  bool get _effectiveAnimate =>
+      BriskMotion.isEnabled(context, settingEnabled: widget.animate);
+
+  void _syncAnimDuration() {
+    _anim.duration =
+        _effectiveAnimate ? const Duration(milliseconds: 160) : Duration.zero;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimDuration();
+  }
 
   @override
   void didUpdateWidget(MentionHoverTarget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.animate != widget.animate) {
-      _anim.duration =
-          widget.animate ? const Duration(milliseconds: 160) : Duration.zero;
-    }
+    _syncAnimDuration();
     _entry?.markNeedsBuild();
   }
 
@@ -267,70 +277,84 @@ class _MentionHoverTargetState extends State<MentionHoverTarget>
     final box = context.findRenderObject() as RenderBox?;
     final globalTopLeft =
         box != null ? box.localToGlobal(Offset.zero) : const Offset(0, 120);
+    final targetSize = box != null ? box.size : Size.zero;
     final openBelow = globalTopLeft.dy < 58;
+    final anchor = Offset(
+      globalTopLeft.dx,
+      openBelow ? (globalTopLeft.dy + targetSize.height + 6) : (globalTopLeft.dy - 6),
+    );
+    final scaleAlignment = openBelow ? Alignment.topCenter : Alignment.bottomCenter;
 
-    final targetAnchor = widget.isRtl
-        ? (openBelow ? Alignment.bottomRight : Alignment.topRight)
-        : (openBelow ? Alignment.bottomLeft : Alignment.topLeft);
-    final followerAnchor = widget.isRtl
-        ? (openBelow ? Alignment.topRight : Alignment.bottomRight)
-        : (openBelow ? Alignment.topLeft : Alignment.bottomLeft);
-    final offset = Offset(0, openBelow ? 6 : -6);
+    final effectiveAnimate = _effectiveAnimate;
+    _anim.duration =
+        effectiveAnimate ? const Duration(milliseconds: 160) : Duration.zero;
 
     _entry = OverlayEntry(
-      builder: (_) {
-        final curved = CurvedAnimation(
-          parent: _anim,
-          curve: BriskCurves.snappy,
+      builder: (overlayCtx) {
+        final overlayAnimate = effectiveAnimate &&
+            !MediaQuery.disableAnimationsOf(overlayCtx);
+        final safePadding = BriskAnchoredOverlayLayoutDelegate.computeSafePadding(
+          overlayCtx,
+          margin: 8.0,
         );
-        return Positioned(
-          left: 0,
-          top: 0,
-          child: CompositedTransformFollower(
-            link: _layerLink,
-            showWhenUnlinked: false,
-            targetAnchor: targetAnchor,
-            followerAnchor: followerAnchor,
-            offset: offset,
-            child: MouseRegion(
-              onEnter: (_) => _onCardEnter(),
-              onExit: (_) => _onCardExit(),
-              child: FadeTransition(
+        final card = MentionHoverCard(
+          displayName: widget.displayName,
+          username: widget.username,
+          avatarBytes: widget.avatarBytes,
+          avatarLoader: widget.avatarLoader,
+          avatarKey: widget.avatarKey,
+          avatarColor: widget.avatarColor,
+          isRtl: widget.isRtl,
+          animate: overlayAnimate,
+          onTap: widget.onTap == null
+              ? null
+              : () {
+                  _removeEntryImmediate();
+                  widget.onTap!();
+                },
+        );
+        final content = overlayAnimate
+            ? FadeTransition(
                 opacity: _anim,
                 child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-                  alignment: followerAnchor,
-                  child: MentionHoverCard(
-                    displayName: widget.displayName,
-                    username: widget.username,
-                    avatarBytes: widget.avatarBytes,
-                    avatarLoader: widget.avatarLoader,
-                    avatarKey: widget.avatarKey,
-                    avatarColor: widget.avatarColor,
-                    isRtl: widget.isRtl,
-                    animate: widget.animate,
-                    onTap: widget.onTap == null
-                        ? null
-                        : () {
-                            _removeEntryImmediate();
-                            widget.onTap!();
-                          },
+                  scale: _anim.drive(
+                    Tween<double>(begin: 0.94, end: 1.0).chain(
+                      CurveTween(curve: BriskCurves.snappy),
+                    ),
                   ),
+                  alignment: scaleAlignment,
+                  child: card,
                 ),
-              ),
-            ),
+              )
+            : card;
+
+        return CustomSingleChildLayout(
+          delegate: BriskAnchoredOverlayLayoutDelegate(
+            anchor: anchor,
+            safePadding: safePadding,
+            preferAbove: !openBelow,
+            alignRightIfOverflow: true,
+          ),
+          child: MouseRegion(
+            onEnter: (_) => _onCardEnter(),
+            onExit: (_) => _onCardExit(),
+            child: content,
           ),
         );
       },
     );
 
     overlay.insert(_entry!);
-    _anim.forward(from: 0);
+    if (effectiveAnimate) {
+      _anim.forward(from: 0);
+    } else {
+      _anim.value = 1.0;
+    }
   }
 
   void _dismissOverlay() {
     if (_entry == null) return;
-    if (!widget.animate) {
+    if (!mounted || !_effectiveAnimate) {
       _removeEntryImmediate();
       return;
     }

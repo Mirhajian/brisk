@@ -43,13 +43,27 @@ pub struct RoomSummaryDto {
     pub pinned_event_ids: Vec<String>,
     pub avatar_url: Option<String>,
     pub direct_peer_user_id: Option<String>,
+    pub can_pin_messages: bool,
+    pub can_redact_others: bool,
+    pub own_last_read_event_id: Option<String>,
+    pub is_marked_unread: bool,
+    pub is_archived: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadReceiptDto {
+    pub user_id: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub timestamp_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionCountDto {
     pub key: String,
     pub count: u32,
     pub reacted_by_me: bool,
+    pub senders: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +96,27 @@ pub struct ChatMessageDto {
     pub reactions: Vec<ReactionCountDto>,
     pub forwarded_from_sender: Option<String>,
     pub forwarded_from_room: Option<String>,
+    pub read_receipts: Vec<ReadReceiptDto>,
+    pub call_id: Option<String>,
+    pub call_kind: Option<String>,
+    pub call_video: Option<bool>,
+    pub call_duration_ms: Option<i64>,
+    pub system_event_kind: Option<String>,
+    pub system_target_event_id: Option<String>,
+    pub delivery_status: Option<String>,
+    pub is_local_echo: bool,
+    pub send_error: Option<String>,
+    pub media_width: Option<u32>,
+    pub media_height: Option<u32>,
+    pub media_blurhash: Option<String>,
+    pub media_duration_ms: Option<u64>,
+    pub is_voice_message: Option<bool>,
+    pub voice_waveform: Option<Vec<u16>>,
+    pub formatted_body: Option<String>,
+    pub poll_json: Option<String>,
+    pub is_silent: Option<bool>,
+    pub location_geo_uri: Option<String>,
+    pub contact_card_json: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +169,24 @@ pub struct EncryptionStatusDto {
     pub backup_exists_on_server: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SasEmojiDto {
+    pub symbol: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SasVerificationStateDto {
+    pub flow_id: String,
+    pub other_user_id: String,
+    pub other_device_id: Option<String>,
+    /// `"requested" | "ready" | "started" | "emojis" | "confirmed" | "done" | "cancelled"`
+    pub phase: String,
+    pub emojis: Vec<SasEmojiDto>,
+    pub cancel_reason: Option<String>,
+    pub is_incoming: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct TurnServerDto {
     pub username: String,
@@ -161,6 +214,41 @@ pub struct CacheUsageDto {
     pub max_cache_size_mb: u64,
     pub expiry_days: u32,
     pub by_room: Vec<RoomCacheUsageDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomPermissionsDto {
+    pub own_power_level: i64,
+    pub can_change_name: bool,
+    pub can_change_topic: bool,
+    pub can_change_avatar: bool,
+    pub can_invite: bool,
+    pub can_kick: bool,
+    pub can_ban: bool,
+    pub can_change_power_levels: bool,
+    pub can_redact_others: bool,
+    pub can_pin: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchIndexEntryDto {
+    pub room_id: String,
+    pub event_id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub body: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobalSearchHitDto {
+    pub room_id: String,
+    pub event_id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub body: String,
+    pub snippet: String,
+    pub timestamp_ms: i64,
 }
 
 pub struct MatrixRtcDiscoveryDto {
@@ -352,6 +440,46 @@ pub async fn download_room_keys(room_id: String) -> Result<()> {
     super::crypto::download_room_keys(room_id).await
 }
 
+pub async fn start_sas_verification(
+    user_id: String,
+    device_id: Option<String>,
+) -> Result<SasVerificationStateDto> {
+    super::crypto::start_sas_verification(user_id, device_id).await
+}
+
+pub async fn get_sas_verification_state(
+    user_id: String,
+    flow_id: String,
+) -> Result<Option<SasVerificationStateDto>> {
+    super::crypto::get_sas_verification_state(user_id, flow_id).await
+}
+
+pub async fn accept_sas_verification(
+    user_id: String,
+    flow_id: String,
+) -> Result<SasVerificationStateDto> {
+    super::crypto::accept_sas_verification(user_id, flow_id).await
+}
+
+pub async fn confirm_sas_verification(
+    user_id: String,
+    flow_id: String,
+) -> Result<SasVerificationStateDto> {
+    super::crypto::confirm_sas_verification(user_id, flow_id).await
+}
+
+pub async fn cancel_sas_verification(
+    user_id: String,
+    flow_id: String,
+    mismatch: bool,
+) -> Result<()> {
+    super::crypto::cancel_sas_verification(user_id, flow_id, mismatch).await
+}
+
+pub async fn list_pending_verifications() -> Result<Vec<SasVerificationStateDto>> {
+    super::crypto::list_pending_verifications().await
+}
+
 pub async fn load_rooms() -> Result<Vec<RoomSummaryDto>> {
     super::rooms::load_rooms().await
 }
@@ -387,6 +515,26 @@ pub async fn set_room_pinned(
     order: Option<f64>,
 ) -> Result<()> {
     super::rooms::set_room_pinned(room_id, pinned, order).await
+}
+
+pub async fn set_room_marked_unread(room_id: String, unread: bool) -> Result<()> {
+    super::rooms::set_room_marked_unread(room_id, unread).await
+}
+
+pub async fn set_room_archived(room_id: String, archived: bool) -> Result<()> {
+    super::rooms::set_room_archived(room_id, archived).await
+}
+
+pub async fn get_ignored_users() -> Result<Vec<String>> {
+    super::auth::get_ignored_users().await
+}
+
+pub async fn ignore_user(user_id: String) -> Result<()> {
+    super::auth::ignore_user(user_id).await
+}
+
+pub async fn unignore_user(user_id: String) -> Result<()> {
+    super::auth::unignore_user(user_id).await
 }
 
 pub async fn load_room_members(room_id: String) -> Result<Vec<RoomMemberDto>> {
@@ -433,6 +581,13 @@ pub async fn load_messages(room_id: String, limit: u32) -> Result<Vec<ChatMessag
     super::timeline::load_messages(room_id, limit).await
 }
 
+pub async fn fetch_room_event(
+    room_id: String,
+    event_id: String,
+) -> Result<Option<ChatMessageDto>> {
+    super::timeline::fetch_room_event(room_id, event_id).await
+}
+
 pub async fn send_text_message(room_id: String, body: String) -> Result<String> {
     super::timeline::send_text_message(room_id, body).await
 }
@@ -473,13 +628,112 @@ pub async fn mark_read(room_id: String, event_id: String) -> Result<()> {
     super::timeline::mark_read(room_id, event_id).await
 }
 
+pub async fn mark_read_up_to(room_id: String, event_id: String) -> Result<()> {
+    super::timeline::mark_read_up_to(room_id, event_id).await
+}
+
 pub async fn send_file_attachment(
     room_id: String,
     file_path: String,
     filename: String,
     mime_type: String,
+    caption: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    blurhash: Option<String>,
+    duration_ms: Option<u64>,
+    is_voice: bool,
+    waveform: Option<Vec<u16>>,
 ) -> Result<String> {
-    super::timeline::send_file_attachment(room_id, file_path, filename, mime_type).await
+    super::timeline::send_file_attachment(
+        room_id,
+        file_path,
+        filename,
+        mime_type,
+        caption,
+        width,
+        height,
+        blurhash,
+        duration_ms,
+        is_voice,
+        waveform,
+    )
+    .await
+}
+
+pub async fn send_formatted_message(
+    room_id: String,
+    body: String,
+    formatted_body: String,
+    reply_to_event_id: Option<String>,
+) -> Result<String> {
+    super::timeline::send_formatted_message(room_id, body, formatted_body, reply_to_event_id).await
+}
+
+pub async fn send_silent_text_message(
+    room_id: String,
+    body: String,
+    reply_to_event_id: Option<String>,
+) -> Result<String> {
+    super::timeline::send_silent_text_message(room_id, body, reply_to_event_id).await
+}
+
+pub async fn send_location_message(
+    room_id: String,
+    latitude: f64,
+    longitude: f64,
+    label: String,
+) -> Result<String> {
+    super::timeline::send_location_message(room_id, latitude, longitude, label).await
+}
+
+pub async fn send_contact_card(
+    room_id: String,
+    contact_user_id: String,
+    display_name: String,
+) -> Result<String> {
+    super::timeline::send_contact_card(room_id, contact_user_id, display_name).await
+}
+
+pub async fn send_sticker_attachment(
+    room_id: String,
+    file_path: String,
+    body: String,
+    mime_type: String,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<String> {
+    super::timeline::send_sticker_attachment(room_id, file_path, body, mime_type, width, height)
+        .await
+}
+
+pub async fn set_room_notification_mode(room_id: String, mode: String) -> Result<()> {
+    super::rooms::set_room_notification_mode(room_id, mode).await
+}
+
+pub async fn send_poll_start(
+    room_id: String,
+    question: String,
+    options: Vec<String>,
+    disclosed: bool,
+) -> Result<String> {
+    super::timeline::send_poll_start(room_id, question, options, disclosed).await
+}
+
+pub async fn send_poll_response(
+    room_id: String,
+    poll_start_event_id: String,
+    option_ids: Vec<String>,
+) -> Result<String> {
+    super::timeline::send_poll_response(room_id, poll_start_event_id, option_ids).await
+}
+
+pub async fn send_poll_end(
+    room_id: String,
+    poll_start_event_id: String,
+    fallback_text: String,
+) -> Result<String> {
+    super::timeline::send_poll_end(room_id, poll_start_event_id, fallback_text).await
 }
 
 pub async fn download_media_bytes(
@@ -572,4 +826,81 @@ pub async fn clear_cache(
 
 pub async fn close_account_client(user_id: String) -> Result<()> {
     crate::cache::close_account_client(user_id).await
+}
+
+pub async fn save_drafts_json(drafts_json: String) -> Result<()> {
+    let (client, _) = crate::engine::current_client()?;
+    crate::cache::save_drafts_json_for_client(&client, drafts_json).await
+}
+
+pub async fn load_drafts_json() -> Result<Option<String>> {
+    let (client, _) = crate::engine::current_client()?;
+    crate::cache::load_drafts_json_for_client(&client).await
+}
+
+pub async fn index_messages_for_search(
+    room_id: String,
+    messages: Vec<SearchIndexEntryDto>,
+) -> Result<()> {
+    crate::search_index::index_messages_for_search(room_id, messages).await
+}
+
+pub async fn search_global_messages(
+    query: String,
+    room_id: Option<String>,
+    limit: u32,
+) -> Result<Vec<GlobalSearchHitDto>> {
+    crate::search_index::search_global_messages(query, room_id, limit).await
+}
+
+pub async fn clear_global_search_index() -> Result<()> {
+    crate::search_index::clear_global_search_index().await
+}
+
+pub async fn set_room_name(room_id: String, name: String) -> Result<()> {
+    super::group_admin::set_room_name(room_id, name).await
+}
+
+pub async fn set_room_topic(room_id: String, topic: String) -> Result<()> {
+    super::group_admin::set_room_topic(room_id, topic).await
+}
+
+pub async fn set_room_avatar(room_id: String, bytes: Vec<u8>, mime_type: String) -> Result<()> {
+    super::group_admin::set_room_avatar(room_id, bytes, mime_type).await
+}
+
+pub async fn invite_user_to_room(room_id: String, user_id: String) -> Result<()> {
+    super::group_admin::invite_user_to_room(room_id, user_id).await
+}
+
+pub async fn kick_user_from_room(
+    room_id: String,
+    user_id: String,
+    reason: Option<String>,
+) -> Result<()> {
+    super::group_admin::kick_user_from_room(room_id, user_id, reason).await
+}
+
+pub async fn ban_user_from_room(
+    room_id: String,
+    user_id: String,
+    reason: Option<String>,
+) -> Result<()> {
+    super::group_admin::ban_user_from_room(room_id, user_id, reason).await
+}
+
+pub async fn set_member_power_level(
+    room_id: String,
+    user_id: String,
+    power_level: i64,
+) -> Result<()> {
+    super::group_admin::set_member_power_level(room_id, user_id, power_level).await
+}
+
+pub async fn get_room_invite_link(room_id: String) -> Result<String> {
+    super::group_admin::get_room_invite_link(room_id).await
+}
+
+pub async fn get_room_permissions(room_id: String) -> Result<RoomPermissionsDto> {
+    super::group_admin::get_room_permissions(room_id).await
 }

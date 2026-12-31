@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
@@ -7,13 +8,19 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/emoji/brisk_emoji.dart';
+import '../../core/link_launcher.dart';
 import '../../core/localization.dart';
 import '../../core/text_direction.dart';
+import '../../core/wallpapers.dart';
 import '../../platform/media_save_service.dart';
 import '../../services/models.dart';
+import '../../services/per_chat_wallpaper_store.dart';
 import '../../services/presence_store.dart';
 import '../design/design_system.dart';
+import 'brisk_confirm_dialog.dart';
+import 'group_management_dialogs.dart';
 import 'media_lightbox.dart';
+import 'sas_verification_dialog.dart';
 import 'user_profile_modal.dart';
 
 enum _ProfileTab { members, media, files, links, security }
@@ -49,6 +56,33 @@ class PeerProfileView extends StatefulWidget {
     this.onActivitySaved,
     this.memberPresences = const {},
     this.reserveTrafficLightSpace = false,
+    this.roomPermissions,
+    this.onLoadRoomPermissions,
+    this.currentUserId,
+    this.serverName,
+    this.isSavedMessages = false,
+    this.onUpdateRoomName,
+    this.onUpdateRoomTopic,
+    this.onUpdateRoomAvatar,
+    this.onGetInviteLink,
+    this.onInviteUser,
+    this.onSearchUsers,
+    this.onKickMember,
+    this.onBanMember,
+    this.onSetMemberRole,
+    this.onPickAvatar,
+    this.currentWallpaperOverride,
+    this.globalDefaultWallpaper = ChatWallpaper.solid,
+    this.onSetRoomWallpaper,
+    this.peerUserId,
+    this.isPeerBlocked = false,
+    this.onBlockUser,
+    this.onUnblockUser,
+    this.onVerifyWithEmojis,
+    this.onStartSasVerification,
+    this.onPollSasVerification,
+    this.onConfirmSasVerification,
+    this.onCancelSasVerification,
   });
 
   final RoomSummary room;
@@ -74,19 +108,78 @@ class PeerProfileView extends StatefulWidget {
       onActivitySaved;
   final Map<String, UserPresenceInfo> memberPresences;
   final bool reserveTrafficLightSpace;
+  final RoomPermissions? roomPermissions;
+  final Future<RoomPermissions> Function()? onLoadRoomPermissions;
+  final String? currentUserId;
+  final String? serverName;
+  final bool isSavedMessages;
+  final Future<bool> Function(String name)? onUpdateRoomName;
+  final Future<bool> Function(String topic)? onUpdateRoomTopic;
+  final Future<bool> Function(Uint8List bytes, String mimeType)?
+      onUpdateRoomAvatar;
+  final Future<String?> Function()? onGetInviteLink;
+  final Future<bool> Function(String userId)? onInviteUser;
+  final Future<List<UserDirectoryEntry>> Function(String query)? onSearchUsers;
+  final Future<bool> Function(String userId, {String? reason})? onKickMember;
+  final Future<bool> Function(String userId, {String? reason})? onBanMember;
+  final Future<bool> Function(String userId, int powerLevel)? onSetMemberRole;
+  final Future<PickedGroupAvatar?> Function()? onPickAvatar;
+  final ChatWallpaper? currentWallpaperOverride;
+  final ChatWallpaper globalDefaultWallpaper;
+  final Future<void> Function(String? wallpaperId)? onSetRoomWallpaper;
+  final String? peerUserId;
+  final bool isPeerBlocked;
+  final Future<bool> Function(String userId)? onBlockUser;
+  final Future<bool> Function(String userId)? onUnblockUser;
+  final VoidCallback? onVerifyWithEmojis;
+  final Future<SasVerificationState> Function(String userId)?
+      onStartSasVerification;
+  final Future<SasVerificationState?> Function(String userId, String flowId)?
+      onPollSasVerification;
+  final Future<SasVerificationState> Function(String userId, String flowId)?
+      onConfirmSasVerification;
+  final Future<void> Function(
+    String userId,
+    String flowId, {
+    required bool mismatch,
+  })? onCancelSasVerification;
 
   @override
   State<PeerProfileView> createState() => _PeerProfileViewState();
 }
 
 class _PeerProfileViewState extends State<PeerProfileView> {
-  static final RegExp _urlRegex = RegExp(r'https?://[^\s<>()\[\]]+');
   static const double _maxContentWidth = 720;
 
   late _ProfileTab _tab;
+  late RoomPermissions _permissions;
+  int _permGen = 0;
+  late bool _peerBlocked;
   bool _editingBio = false;
   bool _editingStatus = false;
   bool _editingActivity = false;
+
+  String? get _resolvedPeerUserId {
+    final explicit = widget.peerUserId?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    if (!widget.room.isDirect) return null;
+    final self = widget.currentUserId?.trim();
+    for (final m in widget.members) {
+      if (m.userId.isNotEmpty && m.userId != self) return m.userId;
+    }
+    return null;
+  }
+
+  bool get _isManageableGroup =>
+      !widget.room.isDirect &&
+      !widget.isSavedMessages &&
+      !widget.room.isAdminRoom;
+
+  bool get _hasAnyGroupManagementControl =>
+      (_permissions.canChangeName && widget.onUpdateRoomName != null) ||
+      (_permissions.canChangeTopic && widget.onUpdateRoomTopic != null) ||
+      (_permissions.canInvite && widget.onInviteUser != null) ||
+      widget.onGetInviteLink != null;
 
   late TextEditingController _bioController;
   late TextEditingController _statusEmojiController;
@@ -99,6 +192,8 @@ class _PeerProfileViewState extends State<PeerProfileView> {
   void initState() {
     super.initState();
     _tab = widget.room.isDirect ? _ProfileTab.media : _ProfileTab.members;
+    _permissions = widget.roomPermissions ?? RoomPermissions.none;
+    _peerBlocked = widget.isPeerBlocked;
     _bioController = TextEditingController(text: widget.peerPresence?.bio ?? '');
     _statusEmojiController =
         TextEditingController(text: widget.peerPresence?.statusEmoji ?? '');
@@ -110,6 +205,7 @@ class _PeerProfileViewState extends State<PeerProfileView> {
         TextEditingController(text: widget.peerPresence?.activityTitle ?? '');
     _activityDetailController =
         TextEditingController(text: widget.peerPresence?.activityDetail ?? '');
+    _maybeLoadPermissions();
   }
 
   @override
@@ -122,10 +218,20 @@ class _PeerProfileViewState extends State<PeerProfileView> {
       if (widget.room.isDirect && _tab == _ProfileTab.members) {
         _tab = _ProfileTab.media;
       }
+      _permissions = widget.roomPermissions ?? RoomPermissions.none;
+      _peerBlocked = widget.isPeerBlocked;
+      _maybeLoadPermissions();
       _syncPresenceControllers();
     } else {
       if (widget.room.isDirect && _tab == _ProfileTab.members) {
         _tab = _ProfileTab.media;
+      }
+      if (widget.roomPermissions != null &&
+          widget.roomPermissions != oldWidget.roomPermissions) {
+        _permissions = widget.roomPermissions!;
+      }
+      if (widget.isPeerBlocked != oldWidget.isPeerBlocked) {
+        _peerBlocked = widget.isPeerBlocked;
       }
       if (oldWidget.peerPresence != widget.peerPresence) {
         if (!_editingBio) {
@@ -144,6 +250,181 @@ class _PeerProfileViewState extends State<PeerProfileView> {
               widget.peerPresence?.activityDetail ?? '';
         }
       }
+    }
+  }
+
+  void _maybeLoadPermissions() {
+    if (!_isManageableGroup || widget.onLoadRoomPermissions == null) return;
+    final gen = ++_permGen;
+    unawaited(
+      widget.onLoadRoomPermissions!().then((loaded) {
+        if (!mounted || gen != _permGen) return;
+        setState(() => _permissions = loaded);
+      }).catchError((_) {}),
+    );
+  }
+
+  Future<void> _handleEditGroupName() async {
+    final fa = widget.strings.isRtl;
+    final next = await showEditGroupTextDialog(
+      context,
+      title: fa ? 'ویرایش نام گروه' : 'Edit group name',
+      label: fa ? 'نام گروه' : 'Group name',
+      initialValue: widget.room.displayName,
+      isPersian: fa,
+    );
+    if (next == null || !mounted) return;
+    await widget.onUpdateRoomName?.call(next);
+  }
+
+  Future<void> _handleEditGroupTopic() async {
+    final fa = widget.strings.isRtl;
+    final next = await showEditGroupTextDialog(
+      context,
+      title: fa ? 'ویرایش توضیحات گروه' : 'Edit group topic',
+      label: fa ? 'توضیحات گروه' : 'Group topic',
+      initialValue: widget.room.topic ?? '',
+      isPersian: fa,
+      maxLines: 3,
+      allowEmpty: true,
+    );
+    if (next == null || !mounted) return;
+    await widget.onUpdateRoomTopic?.call(next);
+  }
+
+  Future<void> _handleChangeGroupAvatar() async {
+    final picked =
+        await (widget.onPickAvatar?.call() ?? pickGroupAvatarImage());
+    if (picked == null || !mounted) return;
+    await widget.onUpdateRoomAvatar?.call(picked.bytes, picked.mimeType);
+  }
+
+  Future<void> _handleCopyInviteLink() async {
+    final link = await widget.onGetInviteLink?.call();
+    if (link == null || link.trim().isEmpty || !mounted) return;
+    final fa = widget.strings.isRtl;
+    _copyToClipboard(
+      link.trim(),
+      feedback: fa ? 'لینک دعوت کپی شد' : 'Invite link copied',
+    );
+  }
+
+  Future<void> _handleInviteMember() async {
+    final fa = widget.strings.isRtl;
+    final userId = await showInviteMemberDialog(
+      context,
+      isPersian: fa,
+      onSearchUsers: widget.onSearchUsers,
+      existingMemberIds: {for (final m in widget.members) m.userId},
+      serverName: widget.serverName,
+    );
+    if (userId == null || userId.trim().isEmpty || !mounted) return;
+    await widget.onInviteUser?.call(userId.trim());
+  }
+
+  static SasVerificationSnapshot _toSasSnapshot(SasVerificationState state) {
+    final phase = switch (state.phase) {
+      'requested' => state.isIncoming
+          ? SasVerificationPhase.incoming
+          : SasVerificationPhase.waitingForPeer,
+      'ready' || 'started' => SasVerificationPhase.waitingForPeer,
+      'emojis' => SasVerificationPhase.comparingEmojis,
+      'confirmed' => SasVerificationPhase.confirming,
+      'done' => SasVerificationPhase.verified,
+      'cancelled' => SasVerificationPhase.cancelled,
+      _ => SasVerificationPhase.waitingForPeer,
+    };
+    return SasVerificationSnapshot(
+      flowId: state.flowId,
+      phase: phase,
+      emojis: [
+        for (final e in state.emojis)
+          SasEmojiItem(symbol: e.symbol, description: e.description),
+      ],
+      cancelReason: state.cancelReason,
+    );
+  }
+
+  Future<void> _handleChatWallpaper() async {
+    final onSet = widget.onSetRoomWallpaper;
+    if (onSet == null) return;
+    final selection = await showPerChatWallpaperPicker(
+      context,
+      currentOverride: widget.currentWallpaperOverride,
+      globalDefault: widget.globalDefaultWallpaper,
+      roomName: widget.room.displayName,
+      isPersian: widget.strings.isRtl,
+    );
+    if (selection == null || !mounted) return;
+    await onSet(selection.useGlobalDefault ? null : selection.wallpaper?.name);
+  }
+
+  Future<void> _handleVerifyWithEmojis() async {
+    if (widget.onVerifyWithEmojis != null) {
+      widget.onVerifyWithEmojis!.call();
+      return;
+    }
+    final peerUid = _resolvedPeerUserId;
+    final start = widget.onStartSasVerification;
+    if (peerUid == null || start == null) return;
+    await showSasVerificationDialog(
+      context,
+      peerUserId: peerUid,
+      peerDisplayName: widget.room.displayName,
+      isPersian: widget.strings.isRtl,
+      onStart: () async => _toSasSnapshot(await start(peerUid)),
+      onPollState: widget.onPollSasVerification != null
+          ? (flowId) async {
+              final next = await widget.onPollSasVerification!(peerUid, flowId);
+              return next != null ? _toSasSnapshot(next) : null;
+            }
+          : null,
+      onConfirm: widget.onConfirmSasVerification != null
+          ? (flowId) async => _toSasSnapshot(
+                await widget.onConfirmSasVerification!(peerUid, flowId),
+              )
+          : null,
+      onCancel: widget.onCancelSasVerification != null
+          ? (flowId, {required mismatch}) => widget.onCancelSasVerification!(
+                peerUid,
+                flowId,
+                mismatch: mismatch,
+              )
+          : null,
+    );
+  }
+
+  Future<void> _handleToggleBlockUser() async {
+    final peerUid = _resolvedPeerUserId;
+    if (peerUid == null) return;
+    final fa = widget.strings.isRtl;
+    final blocking = !_peerBlocked;
+    final confirmed = await showBriskDeleteConfirmDialog(
+      context,
+      title: blocking
+          ? (fa ? 'مسدود کردن کاربر؟' : 'Block user?')
+          : (fa ? 'رفع مسدودی کاربر؟' : 'Unblock user?'),
+      message: blocking
+          ? (fa
+              ? 'پیام‌های ${widget.room.displayName} ($peerUid) در گفتگوها پنهان می‌شوند.'
+              : 'Messages from ${widget.room.displayName} ($peerUid) will be hidden from your timelines.')
+          : (fa
+              ? 'پیام‌های ${widget.room.displayName} ($peerUid) دوباره نمایش داده خواهند شد.'
+              : 'Messages from ${widget.room.displayName} ($peerUid) will be visible again.'),
+      confirmLabel: blocking
+          ? (fa ? 'مسدود کردن' : 'Block')
+          : (fa ? 'رفع مسدودی' : 'Unblock'),
+      cancelLabel: widget.strings.cancel,
+      destructive: blocking,
+      isRtl: fa,
+    );
+    if (!confirmed || !mounted) return;
+    final ok = blocking
+        ? await (widget.onBlockUser?.call(peerUid) ?? Future<bool>.value(false))
+        : await (widget.onUnblockUser?.call(peerUid) ??
+            Future<bool>.value(false));
+    if (ok && mounted) {
+      setState(() => _peerBlocked = blocking);
     }
   }
 
@@ -195,19 +476,14 @@ class _PeerProfileViewState extends State<PeerProfileView> {
     final seen = <String>{};
     final results = <_ExtractedLink>[];
     for (final m in messages.reversed) {
-      for (final match in _urlRegex.allMatches(m.body)) {
-        var raw = match.group(0);
-        if (raw == null) continue;
-        while (raw!.isNotEmpty &&
-            _isTrailingPunctuation(raw.codeUnitAt(raw.length - 1))) {
-          raw = raw.substring(0, raw.length - 1);
-        }
-        if (raw.isEmpty || !seen.add(raw)) continue;
+      for (final match in BriskLinkLauncher.findLinkMatches(m.body)) {
+        final url = match.normalizedUrl;
+        if (!seen.add(url)) continue;
+        final host = match.uri.host.replaceFirst(RegExp(r'^www\.'), '');
         results.add(
           _ExtractedLink(
-            url: raw,
-            host: Uri.tryParse(raw)?.host.replaceFirst(RegExp(r'^www\.'), '') ??
-                raw,
+            url: url,
+            host: host.isNotEmpty ? host : url,
             senderName: m.senderName,
             timestamp: m.timestamp,
           ),
@@ -216,14 +492,6 @@ class _PeerProfileViewState extends State<PeerProfileView> {
     }
     return results;
   }
-
-  static bool _isTrailingPunctuation(int codeUnit) =>
-      codeUnit == 0x2E || // .
-      codeUnit == 0x2C || // ,
-      codeUnit == 0x3B || // ;
-      codeUnit == 0x3A || // :
-      codeUnit == 0x21 || // !
-      codeUnit == 0x3F; // ?
 
   void _copyToClipboard(String text, {String? feedback}) {
     Clipboard.setData(ClipboardData(text: text));
@@ -432,25 +700,60 @@ class _PeerProfileViewState extends State<PeerProfileView> {
 
     return Column(
       children: [
-        BriskAvatar(
-          initials: BriskAvatarHelper.initialsFor(room.displayName),
-          color: avatarColor,
-          size: 88,
-          fontSize: 28,
-          imageKey: room.avatarUrl,
-          imageLoader: room.avatarUrl != null && widget.avatarLoader != null
-              ? () => widget.avatarLoader!(room.avatarUrl!)
-              : null,
-          isOnline: showOnlineDot,
-          statusDotColor: c.statusOnline,
-          statusRingColor: c.canvas,
-          child: room.isAdminRoom
-              ? Icon(
-                  LucideIcons.terminal,
-                  color: BriskAvatarHelper.foregroundFor(avatarColor, c),
-                  size: 36,
-                )
-              : null,
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            BriskAvatar(
+              initials: BriskAvatarHelper.initialsFor(room.displayName),
+              color: avatarColor,
+              size: 88,
+              fontSize: 28,
+              imageKey: room.avatarUrl,
+              imageLoader: room.avatarUrl != null && widget.avatarLoader != null
+                  ? () => widget.avatarLoader!(room.avatarUrl!)
+                  : null,
+              isOnline: showOnlineDot,
+              statusDotColor: c.statusOnline,
+              statusRingColor: c.canvas,
+              child: room.isAdminRoom
+                  ? Icon(
+                      LucideIcons.terminal,
+                      color: BriskAvatarHelper.foregroundFor(avatarColor, c),
+                      size: 36,
+                    )
+                  : null,
+            ),
+            if (_isManageableGroup &&
+                _permissions.canChangeAvatar &&
+                widget.onUpdateRoomAvatar != null)
+              PositionedDirectional(
+                end: -2,
+                bottom: -2,
+                child: Tooltip(
+                  message: isRtl ? 'تغییر تصویر گروه' : 'Change group avatar',
+                  child: Material(
+                    color: c.brandPrimary,
+                    shape: CircleBorder(
+                      side: BorderSide(color: c.canvas, width: 2),
+                    ),
+                    child: InkWell(
+                      key: const ValueKey<String>('group-change-avatar-btn'),
+                      customBorder: const CircleBorder(),
+                      onTap: _handleChangeGroupAvatar,
+                      child: const SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Icon(
+                          LucideIcons.camera,
+                          size: 14,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: BriskSpacing.sp16),
         Row(
@@ -629,8 +932,87 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                 isPersian: isRtl,
                 onTap: widget.onSearchTap!,
               ),
+            if (widget.onSetRoomWallpaper != null)
+              _ActionPill(
+                key: const ValueKey<String>('peer-profile-wallpaper-btn'),
+                icon: LucideIcons.image,
+                label: isRtl ? 'پس‌زمینه گفتگو' : 'Chat wallpaper',
+                isPersian: isRtl,
+                onTap: _handleChatWallpaper,
+              ),
+            if (room.isDirect &&
+                !widget.isSavedMessages &&
+                !widget.isOwnProfile &&
+                _resolvedPeerUserId != null &&
+                (widget.onStartSasVerification != null ||
+                    widget.onVerifyWithEmojis != null))
+              _ActionPill(
+                key: const ValueKey<String>('peer-profile-verify-sas-btn'),
+                icon: LucideIcons.shieldCheck,
+                label: isRtl ? 'تأیید با ایموجی' : 'Verify with emojis',
+                isPersian: isRtl,
+                onTap: _handleVerifyWithEmojis,
+              ),
+            if (room.isDirect &&
+                !widget.isSavedMessages &&
+                !widget.isOwnProfile &&
+                _resolvedPeerUserId != null &&
+                (widget.onBlockUser != null || widget.onUnblockUser != null))
+              _ActionPill(
+                key: const ValueKey<String>('peer-profile-block-user-btn'),
+                icon: _peerBlocked ? LucideIcons.userCheck : LucideIcons.ban,
+                label: _peerBlocked
+                    ? (isRtl ? 'رفع مسدودی کاربر' : 'Unblock user')
+                    : (isRtl ? 'مسدود کردن کاربر' : 'Block user'),
+                isPersian: isRtl,
+                destructive: !_peerBlocked,
+                onTap: _handleToggleBlockUser,
+              ),
           ],
         ),
+        if (_isManageableGroup && _hasAnyGroupManagementControl) ...[
+          const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (_permissions.canChangeName && widget.onUpdateRoomName != null)
+                _ActionPill(
+                  key: const ValueKey<String>('group-edit-name-btn'),
+                  icon: LucideIcons.pencil,
+                  label: isRtl ? 'ویرایش نام' : 'Edit name',
+                  isPersian: isRtl,
+                  onTap: _handleEditGroupName,
+                ),
+              if (_permissions.canChangeTopic &&
+                  widget.onUpdateRoomTopic != null)
+                _ActionPill(
+                  key: const ValueKey<String>('group-edit-topic-btn'),
+                  icon: LucideIcons.fileText,
+                  label: isRtl ? 'ویرایش موضوع' : 'Edit topic',
+                  isPersian: isRtl,
+                  onTap: _handleEditGroupTopic,
+                ),
+              if (_permissions.canInvite && widget.onInviteUser != null)
+                _ActionPill(
+                  key: const ValueKey<String>('group-invite-member-btn'),
+                  icon: LucideIcons.userPlus,
+                  label: isRtl ? 'دعوت عضو' : 'Invite',
+                  isPersian: isRtl,
+                  onTap: _handleInviteMember,
+                ),
+              if (widget.onGetInviteLink != null)
+                _ActionPill(
+                  key: const ValueKey<String>('group-copy-invite-link-btn'),
+                  icon: LucideIcons.link2,
+                  label: isRtl ? 'لینک دعوت' : 'Invite link',
+                  isPersian: isRtl,
+                  onTap: _handleCopyInviteLink,
+                ),
+            ],
+          ),
+        ],
         if (hasBioSection || hasActivitySection) ...[
           const SizedBox(height: 20),
           ConstrainedBox(
@@ -1362,13 +1744,44 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                             borderRadius: BriskRadius.sm,
                           ),
                           child: Text(
-                            m.role,
+                            localizePowerLevelRole(
+                              m.powerLevel,
+                              isPersian: s.isRtl,
+                            ),
                             style: BriskType.micro(
                               color: c.brandText,
                               weight: FontWeight.w600,
                               tabular: false,
                             ),
                           ),
+                        ),
+                      if (_isManageableGroup)
+                        GroupMemberActionMenu(
+                          member: m,
+                          permissions: _permissions,
+                          isPersian: s.isRtl,
+                          currentUserId: widget.currentUserId,
+                          onSetMemberRole: widget.onSetMemberRole != null
+                              ? (uid, pl) async {
+                                  await widget.onSetMemberRole!(uid, pl);
+                                }
+                              : null,
+                          onKickMember: widget.onKickMember != null
+                              ? (uid, {reason}) async {
+                                  await widget.onKickMember!(
+                                    uid,
+                                    reason: reason,
+                                  );
+                                }
+                              : null,
+                          onBanMember: widget.onBanMember != null
+                              ? (uid, {reason}) async {
+                                  await widget.onBanMember!(
+                                    uid,
+                                    reason: reason,
+                                  );
+                                }
+                              : null,
                         ),
                       if (widget.onMemberTap != null) ...[
                         const SizedBox(width: 4),
@@ -2049,11 +2462,13 @@ class _HeaderBackButton extends StatelessWidget {
 
 class _ActionPill extends StatelessWidget {
   const _ActionPill({
+    super.key,
     required this.icon,
     required this.label,
     required this.isPersian,
     required this.onTap,
     this.active = false,
+    this.destructive = false,
   });
 
   final IconData icon;
@@ -2061,13 +2476,20 @@ class _ActionPill extends StatelessWidget {
   final bool isPersian;
   final VoidCallback onTap;
   final bool active;
+  final bool destructive;
 
   @override
   Widget build(BuildContext context) {
     final c = context.briskColors;
-    final fg = active ? c.brandText : c.textPrimary;
-    final bg = active ? c.surfaceSelected : c.surface1;
-    final borderColor = active ? c.borderSelected : c.borderSubtle;
+    final fg = destructive
+        ? c.statusDangerText
+        : (active ? c.brandText : c.textPrimary);
+    final bg = destructive
+        ? c.statusDangerSubtle
+        : (active ? c.surfaceSelected : c.surface1);
+    final borderColor = destructive
+        ? c.statusDangerBorder
+        : (active ? c.borderSelected : c.borderSubtle);
 
     return Material(
       color: bg,

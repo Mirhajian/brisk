@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -11,28 +13,28 @@ Future<void> showAccountSwitcherPopover({
   required Offset anchor,
   required AppController controller,
 }) {
-  final size = MediaQuery.sizeOf(context);
-  const popWidth = 286.0;
-  final left =
-      (anchor.dx - popWidth / 2).clamp(12.0, size.width - popWidth - 12.0);
-  final bottom =
-      (size.height - anchor.dy + 12.0).clamp(14.0, size.height - 120.0);
+  final reducedMotion = MediaQuery.disableAnimationsOf(context);
+  final barrierScrim = context.briskColors.scrim;
 
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Dismiss account switcher',
-    barrierColor: Colors.black.withValues(alpha: 0.16),
-    transitionDuration: const Duration(milliseconds: 140),
+    barrierColor: barrierScrim,
+    transitionDuration:
+        reducedMotion ? Duration.zero : const Duration(milliseconds: 140),
     transitionBuilder: (_, anim, _, child) => FadeTransition(
       opacity: anim,
       child: child,
     ),
     pageBuilder: (ctx, _, _) {
       final c = ctx.briskColors;
+      final shadow = BriskElevation.floating(Theme.of(ctx).brightness);
       final s = controller.strings;
       final accounts = controller.accounts;
       final activeId = controller.session?.userId;
+      final safePadding =
+          BriskAnchoredOverlayLayoutDelegate.computeSafePadding(ctx);
 
       return Material(
         color: Colors.transparent,
@@ -45,99 +47,128 @@ Future<void> showAccountSwitcherPopover({
                 child: const SizedBox.expand(),
               ),
             ),
-            Positioned(
-              left: left,
-              bottom: bottom,
-              width: popWidth,
+            CustomSingleChildLayout(
+              delegate: BriskAnchoredOverlayLayoutDelegate(
+                anchor: anchor,
+                safePadding: safePadding,
+                preferAbove: true,
+              ),
               child: Directionality(
                 textDirection: s.direction,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  decoration: BoxDecoration(
-                    color: c.elevated,
-                    borderRadius: BriskRadius.lg,
-                    border: Border.all(color: c.borderSubtle),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
-                        child: Text(
-                          s.isRtl ? 'حساب‌های کاربری' : 'ACCOUNTS',
-                          style: BriskType.micro(
-                            isPersian: s.isRtl,
-                            color: c.textMuted,
-                            weight: FontWeight.w600,
-                          ),
+                child: LayoutBuilder(
+                  builder: (_, constraints) {
+                    final popWidth = math.min(286.0, constraints.maxWidth);
+                    return SizedBox(
+                      key: const ValueKey('account-switcher-popover'),
+                      width: popWidth,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: c.elevated,
+                          borderRadius: BriskRadius.lg,
+                          boxShadow: shadow,
                         ),
-                      ),
-                      for (final acc in accounts) ...[
-                        _AccountRow(
-                          userId: acc.userId,
-                          displayName: controller
-                              .profileForAccount(acc.userId)
-                              ?.displayName,
-                          avatarUrl: controller
-                              .profileForAccount(acc.userId)
-                              ?.avatarUrl,
-                          controller: controller,
-                          active: acc.userId == activeId,
-                          onTap: () {
-                            Navigator.of(ctx).pop();
-                            if (acc.userId != activeId) {
-                              controller.switchAccount(acc.userId);
-                            }
-                          },
-                        ),
-                      ],
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        child: Divider(height: 1, color: c.borderSubtle),
-                      ),
-                      InkWell(
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          controller.startAddAccount();
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 9,
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 32,
-                                height: 32,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: c.brandSubtle,
-                                ),
-                                child: Icon(
-                                  LucideIcons.plus,
-                                  size: 16,
-                                  color: c.brandText,
-                                ),
+                        child: ClipRRect(
+                          borderRadius: BriskRadius.lg,
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.fromLTRB(14, 4, 14, 6),
+                                    child: Text(
+                                      s.isRtl ? 'حساب‌های کاربری' : 'Accounts',
+                                      style: BriskType.caption(
+                                        isPersian: s.isRtl,
+                                        color: c.textMuted,
+                                        weight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  for (final acc in accounts) ...[
+                                    _AccountRow(
+                                      userId: acc.userId,
+                                      displayName: controller
+                                          .profileForAccount(acc.userId)
+                                          ?.displayName,
+                                      avatarUrl: controller
+                                          .profileForAccount(acc.userId)
+                                          ?.avatarUrl,
+                                      controller: controller,
+                                      active: acc.userId == activeId,
+                                      onTap: () {
+                                        Navigator.of(ctx).pop();
+                                        if (acc.userId != activeId) {
+                                          controller.switchAccount(acc.userId);
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                    child: Divider(
+                                      height: 1,
+                                      color: c.borderSubtle,
+                                    ),
+                                  ),
+                                  InkWell(
+                                    onTap: () {
+                                      Navigator.of(ctx).pop();
+                                      controller.startAddAccount();
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 9,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 32,
+                                            height: 32,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: c.brandSubtle,
+                                            ),
+                                            child: Icon(
+                                              LucideIcons.plus,
+                                              size: 16,
+                                              color: c.brandText,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Text(
+                                              s.isRtl
+                                                  ? 'افزودن حساب کاربری'
+                                                  : 'Add account',
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: BriskType.labelStrong(
+                                                isPersian: s.isRtl,
+                                                color: c.brandText,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: 10),
-                              Text(
-                                s.isRtl ? 'افزودن حساب کاربری' : 'Add account',
-                                style: BriskType.labelStrong(
-                                  isPersian: s.isRtl,
-                                  color: c.brandText,
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ),
             ),

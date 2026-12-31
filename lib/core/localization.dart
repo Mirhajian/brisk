@@ -10,7 +10,7 @@ class AppStrings {
   bool get isRtl => language == AppLanguage.fa;
   TextDirection get direction => isRtl ? TextDirection.rtl : TextDirection.ltr;
 
-  String get appName => 'Brisk';
+  String get appName => isRtl ? 'بی\u200cریسک' : 'Brisk';
   String get tagline => isRtl ? 'پیام‌رسان سبک و سریع ماتریکس' : 'Fast Matrix chat & calls';
 
   String get homeserverLabel => isRtl ? 'آدرس سرور ماتریکس' : 'Homeserver URL';
@@ -148,7 +148,7 @@ class AppStrings {
   String get callsSettings => isRtl ? 'تماس و ویدیو' : 'Calls & Video';
   String get dataStorage => isRtl ? 'داده‌ها و حافظه' : 'Data & Storage';
   String get languageLabel => isRtl ? 'زبان' : 'Language';
-  String get aboutApp => isRtl ? 'درباره Brisk' : 'About Brisk';
+  String get aboutApp => isRtl ? 'درباره بی\u200cریسک' : 'About Brisk';
   String get back => isRtl ? 'بازگشت' : 'Back';
   String get close => isRtl ? 'بستن' : 'Close';
   String get fontSizeLabel => isRtl ? 'اندازه متن پیام' : 'Message text size';
@@ -172,4 +172,56 @@ class AppStrings {
       isRtl ? 'تأیید دستور حساس ادمین' : 'Confirm Destructive Admin Command';
   String get cancel => isRtl ? 'لغو' : 'Cancel';
   String get sendAnyway => isRtl ? 'بله، ارسال شود' : 'Send anyway';
+
+  String get errorPinPermissionDenied => isRtl
+      ? 'شما اجازه سنجاق کردن پیام در این گفتگو را ندارید.'
+      : "You don't have permission to pin messages in this room.";
+  String get errorPermissionDenied => isRtl
+      ? 'شما اجازه انجام این کار را در این گفتگو ندارید.'
+      : "You don't have permission to perform this action in this room.";
+  String get errorFileTooLarge => isRtl
+      ? 'حجم فایل بیشتر از حد مجاز سرور است.'
+      : 'This file exceeds the server upload size limit.';
+  String get errorRateLimited => isRtl
+      ? 'درخواست‌های زیادی ارسال شده است. چند لحظه صبر کنید و دوباره تلاش کنید.'
+      : 'Too many requests. Please wait a moment and try again.';
+  String get errorEncryption => isRtl
+      ? 'کلید رمزنگاری این پیام در این دستگاه در دسترس نیست.'
+      : 'Encryption keys are unavailable on this device for this action.';
+  String get errorServerUnavailable => isRtl
+      ? 'سرور موقتاً در دسترس نیست. چند لحظه بعد دوباره تلاش کنید.'
+      : 'The server is temporarily unavailable. Please try again shortly.';
+  String get errorRoomNotFound => isRtl
+      ? 'این گفتگو در حساب فعلی پیدا نشد.'
+      : 'Conversation not found in this account.';
+  String errorTimeout({required String action, bool queued = false}) {
+    if (isRtl) {
+      return queued
+          ? 'اتصال به سرور بیش از حد طول کشید — در صف ارسال نگه داشته شد.'
+          : 'اتصال به سرور بیش از حد طول کشید — دوباره تلاش کنید.';
+    }
+    return queued
+        ? 'Connection timed out — could not $action. Kept in queue.'
+        : 'Connection timed out — could not $action.';
+  }
+
+  String errorNetwork({required String action}) => isRtl
+      ? 'مشکل در اتصال به سرور — دوباره تلاش کنید.'
+      : 'Network issue — could not $action. Check your connection.';
+
+  String errorGeneric({required String action}) => isRtl
+      ? 'انجام عملیات ناموفق بود. دوباره تلاش کنید.'
+      : 'Could not $action. Please try again.';
+
+  String get moreReactions => isRtl ? 'واکنش‌های بیشتر' : 'More reactions';
+  String get reactionsTitle => isRtl ? 'واکنش‌ها' : 'Reactions';
+  String get reactionAll => isRtl ? 'همه' : 'All';
+  String get noReactionSenders => isRtl
+      ? 'جزئیات ارسال‌کنندگان در دسترس نیست.'
+      : 'No sender details available.';
+  String get youLabel => isRtl ? 'شما' : 'You';
+  String get jumpToMessageUnavailable => isRtl
+      ? 'این پیام در تاریخچه در دسترس نیست.'
+      : 'This message is unavailable in the loaded history.';
+  String get mentionSuggestionsTitle => isRtl ? 'اشاره به عضو' : 'Mention';
 }

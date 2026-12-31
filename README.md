@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/UI-Flutter-0E1727?style=flat-square&labelColor=0B111B&color=0369A1" alt="Built with Flutter" />
   <img src="https://img.shields.io/badge/core-Rust%20matrix--sdk-0E1727?style=flat-square&labelColor=0B111B&color=15803D" alt="Powered by Rust matrix-sdk" />
   <img src="https://img.shields.io/badge/calls-WebRTC-0E1727?style=flat-square&labelColor=0B111B&color=4338CA" alt="WebRTC calls and screen sharing" />
-  <img src="https://img.shields.io/badge/version-v1.4.0-0E1727?style=flat-square&labelColor=0B111B&color=334155" alt="Version v1.4.0" />
+  <img src="https://img.shields.io/badge/version-v1.5.0-0E1727?style=flat-square&labelColor=0B111B&color=334155" alt="Version v1.5.0" />
 </p>
 
 ---

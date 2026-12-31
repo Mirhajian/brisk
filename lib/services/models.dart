@@ -2,6 +2,17 @@ import 'package:flutter/foundation.dart';
 
 enum DeliveryStatus { sending, sent, delivered, read, failed }
 
+/// Returns `true` when [id] is not a confirmed Matrix server event ID
+/// (e.g. synthetic `local-*` optimistic IDs or SDK SendQueue `TransactionId`s
+/// such as `txn-abc-123` / `m1234567890.0`). Confirmed Matrix event IDs
+/// always begin with `$`.
+bool isPendingMessageId(String id) {
+  final trimmed = id.trim();
+  return trimmed.isEmpty ||
+      trimmed.startsWith('local-') ||
+      !trimmed.startsWith(r'$');
+}
+
 @immutable
 class SessionInfo {
   const SessionInfo({
@@ -54,6 +65,19 @@ class SessionInfo {
 enum RoomEncryptionState { encrypted, notEncrypted, unknown }
 
 @immutable
+class UnreadDividerState {
+  const UnreadDividerState({
+    required this.roomId,
+    required this.firstUnreadEventId,
+    required this.initialUnreadCount,
+  });
+
+  final String roomId;
+  final String firstUnreadEventId;
+  final int initialUnreadCount;
+}
+
+@immutable
 class RoomSummary {
   const RoomSummary({
     required this.id,
@@ -74,6 +98,11 @@ class RoomSummary {
     this.pinnedEventIds = const [],
     this.avatarUrl,
     this.directPeerUserId,
+    this.canPinMessages = true,
+    this.canRedactOthers = false,
+    this.ownLastReadEventId,
+    this.isMarkedUnread = false,
+    this.isArchived = false,
   }) : encryptionState = encryptionState ??
             (isEncrypted
                 ? RoomEncryptionState.encrypted
@@ -97,6 +126,11 @@ class RoomSummary {
   final List<String> pinnedEventIds;
   final String? avatarUrl;
   final String? directPeerUserId;
+  final bool canPinMessages;
+  final bool canRedactOthers;
+  final String? ownLastReadEventId;
+  final bool isMarkedUnread;
+  final bool isArchived;
 
   RoomSummary copyWith({
     String? id,
@@ -117,6 +151,11 @@ class RoomSummary {
     List<String>? pinnedEventIds,
     String? avatarUrl,
     String? directPeerUserId,
+    bool? canPinMessages,
+    bool? canRedactOthers,
+    String? ownLastReadEventId,
+    bool? isMarkedUnread,
+    bool? isArchived,
   }) =>
       RoomSummary(
         id: id ?? this.id,
@@ -137,6 +176,11 @@ class RoomSummary {
         pinnedEventIds: pinnedEventIds ?? this.pinnedEventIds,
         avatarUrl: avatarUrl ?? this.avatarUrl,
         directPeerUserId: directPeerUserId ?? this.directPeerUserId,
+        canPinMessages: canPinMessages ?? this.canPinMessages,
+        canRedactOthers: canRedactOthers ?? this.canRedactOthers,
+        ownLastReadEventId: ownLastReadEventId ?? this.ownLastReadEventId,
+        isMarkedUnread: isMarkedUnread ?? this.isMarkedUnread,
+        isArchived: isArchived ?? this.isArchived,
       );
 
   /// Canonical color-hash seed shared across chat list, chat header, and profile.
@@ -177,11 +221,32 @@ class ReactionCount {
     required this.key,
     required this.count,
     required this.reactedByMe,
+    this.senders = const [],
   });
 
   final String key;
   final int count;
   final bool reactedByMe;
+  final List<String> senders;
+}
+
+@immutable
+class MessageReadReceipt {
+  const MessageReadReceipt({
+    required this.userId,
+    required this.displayName,
+    this.avatarUrl,
+    this.timestampMs,
+  });
+
+  final String userId;
+  final String displayName;
+  final String? avatarUrl;
+  final int? timestampMs;
+
+  DateTime? get timestamp => timestampMs == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(timestampMs!);
 }
 
 @immutable
@@ -204,6 +269,27 @@ class ChatMessage {
     this.forwardedFromSender,
     this.forwardedFromRoom,
     this.reactions = const [],
+    this.readReceipts = const [],
+    this.callId,
+    this.callKind,
+    this.callVideo,
+    this.callDurationMs,
+    this.systemEventKind,
+    this.systemTargetEventId,
+    this.isLocalEcho = false,
+    this.sendError,
+    this.mediaWidth,
+    this.mediaHeight,
+    this.mediaBlurhash,
+    this.mediaDurationMs,
+    this.isVoiceMessage = false,
+    this.voiceWaveform,
+    this.formattedBody,
+    this.pollJson,
+    this.isSilent = false,
+    this.locationGeoUri,
+    this.contactCardJson,
+    this.clientKey,
   });
 
   final String id;
@@ -223,9 +309,143 @@ class ChatMessage {
   final String? forwardedFromSender;
   final String? forwardedFromRoom;
   final List<ReactionCount> reactions;
+  final List<MessageReadReceipt> readReceipts;
+  final String? callId;
+  final String? callKind;
+  final bool? callVideo;
+  final int? callDurationMs;
+  final String? systemEventKind;
+  final String? systemTargetEventId;
+  final bool isLocalEcho;
+  final String? sendError;
+  final int? mediaWidth;
+  final int? mediaHeight;
+  final String? mediaBlurhash;
+  final int? mediaDurationMs;
+  final bool isVoiceMessage;
+  final List<int>? voiceWaveform;
+  final String? formattedBody;
+  final String? pollJson;
+  final bool isSilent;
+  final String? locationGeoUri;
+  final String? contactCardJson;
+  final String? clientKey;
+
+  /// Stable UI widget identity preserved across optimistic `local-*` ->
+  /// SDK `txnId` -> confirmed server `$eventId` transitions (`BUG-A2-14`).
+  String get stableKey => clientKey ?? id;
+
+  ChatMessage copyWith({
+    String? id,
+    String? roomId,
+    String? senderId,
+    String? senderName,
+    String? body,
+    int? timestampMs,
+    bool? isOwn,
+    DeliveryStatus? deliveryStatus,
+    bool? isNotice,
+    bool? isEdited,
+    String? replyToEventId,
+    String? mediaKind,
+    String? mediaFilename,
+    String? mediaSourceJson,
+    String? forwardedFromSender,
+    String? forwardedFromRoom,
+    List<ReactionCount>? reactions,
+    List<MessageReadReceipt>? readReceipts,
+    String? callId,
+    String? callKind,
+    bool? callVideo,
+    int? callDurationMs,
+    String? systemEventKind,
+    String? systemTargetEventId,
+    bool? isLocalEcho,
+    String? sendError,
+    int? mediaWidth,
+    int? mediaHeight,
+    String? mediaBlurhash,
+    int? mediaDurationMs,
+    bool? isVoiceMessage,
+    List<int>? voiceWaveform,
+    String? formattedBody,
+    String? pollJson,
+    bool? isSilent,
+    String? locationGeoUri,
+    String? contactCardJson,
+    String? clientKey,
+  }) =>
+      ChatMessage(
+        id: id ?? this.id,
+        roomId: roomId ?? this.roomId,
+        senderId: senderId ?? this.senderId,
+        senderName: senderName ?? this.senderName,
+        body: body ?? this.body,
+        timestampMs: timestampMs ?? this.timestampMs,
+        isOwn: isOwn ?? this.isOwn,
+        deliveryStatus: deliveryStatus ?? this.deliveryStatus,
+        isNotice: isNotice ?? this.isNotice,
+        isEdited: isEdited ?? this.isEdited,
+        replyToEventId: replyToEventId ?? this.replyToEventId,
+        mediaKind: mediaKind ?? this.mediaKind,
+        mediaFilename: mediaFilename ?? this.mediaFilename,
+        mediaSourceJson: mediaSourceJson ?? this.mediaSourceJson,
+        forwardedFromSender: forwardedFromSender ?? this.forwardedFromSender,
+        forwardedFromRoom: forwardedFromRoom ?? this.forwardedFromRoom,
+        reactions: reactions ?? this.reactions,
+        readReceipts: readReceipts ?? this.readReceipts,
+        callId: callId ?? this.callId,
+        callKind: callKind ?? this.callKind,
+        callVideo: callVideo ?? this.callVideo,
+        callDurationMs: callDurationMs ?? this.callDurationMs,
+        systemEventKind: systemEventKind ?? this.systemEventKind,
+        systemTargetEventId: systemTargetEventId ?? this.systemTargetEventId,
+        isLocalEcho: isLocalEcho ?? this.isLocalEcho,
+        sendError: sendError ?? this.sendError,
+        mediaWidth: mediaWidth ?? this.mediaWidth,
+        mediaHeight: mediaHeight ?? this.mediaHeight,
+        mediaBlurhash: mediaBlurhash ?? this.mediaBlurhash,
+        mediaDurationMs: mediaDurationMs ?? this.mediaDurationMs,
+        isVoiceMessage: isVoiceMessage ?? this.isVoiceMessage,
+        voiceWaveform: voiceWaveform ?? this.voiceWaveform,
+        formattedBody: formattedBody ?? this.formattedBody,
+        pollJson: pollJson ?? this.pollJson,
+        isSilent: isSilent ?? this.isSilent,
+        locationGeoUri: locationGeoUri ?? this.locationGeoUri,
+        contactCardJson: contactCardJson ?? this.contactCardJson,
+        clientKey: clientKey ?? this.clientKey,
+      );
+
+  /// `true` while this message is an unconfirmed local echo (synthetic
+  /// `local-*` ID or SDK SendQueue `TransactionId` without a `$eventId`).
+  bool get isPendingLocal => isLocalEcho || isPendingMessageId(id);
+
+  /// `true` only once the homeserver has assigned a real `$eventId`.
+  bool get hasServerEventId => !isPendingLocal;
 
   bool get isForwarded =>
       forwardedFromSender != null && forwardedFromSender!.trim().isNotEmpty;
+
+  bool get isCall => callKind != null && callKind!.isNotEmpty;
+
+  bool get isPinSystemEvent =>
+      systemEventKind != null && systemEventKind!.startsWith('pinned_');
+
+  bool get isLifecycleNotice => switch (systemEventKind) {
+        'member_joined' ||
+        'member_left' ||
+        'room_renamed' ||
+        'room_avatar_changed' ||
+        'room_encryption_enabled' =>
+          true,
+        _ => false,
+      };
+
+  bool get isLocation =>
+      locationGeoUri != null && locationGeoUri!.trim().isNotEmpty;
+
+  bool get isContactCard =>
+      contactCardJson != null && contactCardJson!.trim().isNotEmpty;
 
   DateTime get timestamp => DateTime.fromMillisecondsSinceEpoch(timestampMs);
 }
@@ -277,6 +497,47 @@ class EncryptionStatus {
   final String backupState;
   final bool isCrossSigningReady;
   final bool backupExistsOnServer;
+}
+
+@immutable
+class SasEmoji {
+  const SasEmoji({
+    required this.symbol,
+    required this.description,
+  });
+
+  final String symbol;
+  final String description;
+}
+
+@immutable
+class SasVerificationState {
+  const SasVerificationState({
+    required this.flowId,
+    required this.otherUserId,
+    this.otherDeviceId,
+    required this.phase,
+    this.emojis = const [],
+    this.cancelReason,
+    this.isIncoming = false,
+  });
+
+  final String flowId;
+  final String otherUserId;
+  final String? otherDeviceId;
+
+  /// One of `"requested"`, `"ready"`, `"started"`, `"emojis"`, `"confirmed"`,
+  /// `"done"`, or `"cancelled"`.
+  final String phase;
+  final List<SasEmoji> emojis;
+  final String? cancelReason;
+  final bool isIncoming;
+
+  bool get isDone => phase == 'done';
+  bool get isCancelled => phase == 'cancelled';
+  bool get hasEmojis => emojis.isNotEmpty;
+  bool get canAccept => isIncoming && phase == 'requested';
+  bool get canConfirm => phase == 'emojis' && emojis.isNotEmpty;
 }
 
 enum PendingSendStatus { sending, pausedTransient, failedPermanent }
@@ -476,7 +737,140 @@ class TypingUpdateEvent {
   final List<String> userIds;
 }
 
-enum ChatFolder { all, unread, dms, groups, admin }
+@immutable
+class RoomDraft {
+  const RoomDraft({
+    this.text = '',
+    this.replyToEventId,
+    this.replyToSender,
+    this.replyToBody,
+  });
+
+  final String text;
+  final String? replyToEventId;
+  final String? replyToSender;
+  final String? replyToBody;
+
+  bool get hasReplyTarget =>
+      replyToEventId != null && replyToEventId!.isNotEmpty;
+
+  bool get isEmpty => text.isEmpty && !hasReplyTarget;
+
+  RoomDraft copyWith({
+    String? text,
+    String? replyToEventId,
+    String? replyToSender,
+    String? replyToBody,
+    bool clearReplyTarget = false,
+  }) =>
+      RoomDraft(
+        text: text ?? this.text,
+        replyToEventId:
+            clearReplyTarget ? null : (replyToEventId ?? this.replyToEventId),
+        replyToSender:
+            clearReplyTarget ? null : (replyToSender ?? this.replyToSender),
+        replyToBody:
+            clearReplyTarget ? null : (replyToBody ?? this.replyToBody),
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'text': text,
+        if (hasReplyTarget) ...<String, dynamic>{
+          'replyToEventId': replyToEventId,
+          if (replyToSender != null) 'replyToSender': replyToSender,
+          if (replyToBody != null) 'replyToBody': replyToBody,
+        },
+      };
+
+  static RoomDraft? fromJson(Object? raw) {
+    if (raw is String) {
+      return raw.isEmpty ? null : RoomDraft(text: raw);
+    }
+    if (raw is! Map) return null;
+    final text = raw['text'] is String ? raw['text'] as String : '';
+    final replyId = raw['replyToEventId'] is String
+        ? raw['replyToEventId'] as String
+        : null;
+    final replySender = raw['replyToSender'] is String
+        ? raw['replyToSender'] as String
+        : null;
+    final replyBody =
+        raw['replyToBody'] is String ? raw['replyToBody'] as String : null;
+    final draft = RoomDraft(
+      text: text,
+      replyToEventId: (replyId != null && replyId.isNotEmpty) ? replyId : null,
+      replyToSender: replySender,
+      replyToBody: replyBody,
+    );
+    return draft.isEmpty ? null : draft;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is RoomDraft &&
+      other.text == text &&
+      other.replyToEventId == replyToEventId &&
+      other.replyToSender == replyToSender &&
+      other.replyToBody == replyToBody;
+
+  @override
+  int get hashCode =>
+      Object.hash(text, replyToEventId, replyToSender, replyToBody);
+}
+
+@immutable
+class RoomPermissions {
+  const RoomPermissions({
+    this.ownPowerLevel = 0,
+    this.canChangeName = false,
+    this.canChangeTopic = false,
+    this.canChangeAvatar = false,
+    this.canInvite = false,
+    this.canKick = false,
+    this.canBan = false,
+    this.canChangePowerLevels = false,
+    this.canRedactOthers = false,
+    this.canPin = false,
+  });
+
+  static const none = RoomPermissions();
+
+  final int ownPowerLevel;
+  final bool canChangeName;
+  final bool canChangeTopic;
+  final bool canChangeAvatar;
+  final bool canInvite;
+  final bool canKick;
+  final bool canBan;
+  final bool canChangePowerLevels;
+  final bool canRedactOthers;
+  final bool canPin;
+}
+
+@immutable
+class GlobalSearchHit {
+  const GlobalSearchHit({
+    required this.roomId,
+    required this.eventId,
+    required this.senderId,
+    required this.senderName,
+    required this.body,
+    required this.snippet,
+    required this.timestampMs,
+  });
+
+  final String roomId;
+  final String eventId;
+  final String senderId;
+  final String senderName;
+  final String body;
+  final String snippet;
+  final int timestampMs;
+
+  DateTime get timestamp => DateTime.fromMillisecondsSinceEpoch(timestampMs);
+}
+
+enum ChatFolder { all, unread, dms, groups, admin, archived }
 
 enum AppSidebarSection { chats, calls, settings }
 

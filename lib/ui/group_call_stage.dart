@@ -1,9 +1,17 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/theme.dart';
+import '../services/call_diagnostics_service.dart';
 import '../services/group_call_layout.dart';
 import 'design/design_system.dart';
+
+bool _looksLikeGroupMatrixId(String value) {
+  final trimmed = value.trim();
+  return trimmed.startsWith('@') && trimmed.contains(':');
+}
 
 /// Full interactive group-call stage supporting:
 /// - Grid & Speaker layouts
@@ -20,6 +28,7 @@ class GroupCallStage extends StatefulWidget {
     required this.layoutController,
     required this.onClose,
     this.isHost = true,
+    this.diagnosticsRecorder,
   });
 
   final String roomName;
@@ -27,6 +36,7 @@ class GroupCallStage extends StatefulWidget {
   final GroupCallLayoutController layoutController;
   final VoidCallback onClose;
   final bool isHost;
+  final CallDiagnosticsRecorder? diagnosticsRecorder;
 
   @override
   State<GroupCallStage> createState() => _GroupCallStageState();
@@ -122,9 +132,211 @@ class _GroupCallStageState extends State<GroupCallStage> {
     ctrl.setTiles(next);
   }
 
+  Future<void> _openDiagnosticsPopover(
+    BuildContext context,
+    GroupCallLayoutController ctrl,
+  ) async {
+    final locale = Localizations.maybeLocaleOf(context);
+    final isRtl = Directionality.of(context) == TextDirection.rtl ||
+        locale?.languageCode == 'fa';
+    final recorder = widget.diagnosticsRecorder ?? CallDiagnosticsRecorder.global;
+    final participantsCount =
+        ctrl.tiles.where((t) => !t.isScreenShare).length;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierColor: Colors.black26,
+      builder: (dialogCtx) {
+        final c = dialogCtx.briskColors;
+        final brightness = Theme.of(dialogCtx).brightness;
+        final media = MediaQuery.sizeOf(dialogCtx);
+        final maxPanelW = math.min(340.0, math.max(240.0, media.width - 24.0));
+
+        return Directionality(
+          textDirection: isRtl ? TextDirection.rtl : TextDirection.ltr,
+          child: SafeArea(
+            child: Align(
+              alignment: AlignmentDirectional.topEnd,
+              child: Padding(
+                padding: const EdgeInsetsDirectional.only(
+                  top: 56,
+                  end: 16,
+                  start: 16,
+                  bottom: 16,
+                ),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: maxPanelW,
+                    maxHeight: math.max(220.0, media.height - 96.0),
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      key: const ValueKey('group_call_diagnostics_popover'),
+                      decoration: BoxDecoration(
+                        color: c.elevated,
+                        borderRadius: BriskRadius.lg,
+                        border: Border.all(color: c.borderSubtle),
+                        boxShadow: BriskElevation.floating(brightness),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    LucideIcons.activity,
+                                    size: 16,
+                                    color: widget.discovery.supported
+                                        ? c.statusOnline
+                                        : c.statusWarning,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      isRtl
+                                          ? 'وضعیت اتصال و عیب‌یابی'
+                                          : 'Connection & diagnostics',
+                                      style: BriskType.labelStrong(
+                                        isPersian: isRtl,
+                                        color: c.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: isRtl ? 'بستن' : 'Close',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(
+                                      LucideIcons.x,
+                                      size: 16,
+                                      color: c.textSecondary,
+                                    ),
+                                    onPressed: () =>
+                                        Navigator.of(dialogCtx).pop(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Divider(height: 1, color: c.borderSubtle),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          isRtl ? 'وضعیت MatrixRTC' : 'MatrixRTC',
+                                          style: BriskType.caption(
+                                            isPersian: isRtl,
+                                            color: c.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        widget.discovery.supported
+                                            ? (isRtl ? 'متصل' : 'Connected')
+                                            : (isRtl ? 'حالت پیش‌نمایش' : 'Preview mode'),
+                                        style: BriskType.caption(
+                                          isPersian: isRtl,
+                                          color: widget.discovery.supported
+                                              ? c.statusOnline
+                                              : c.statusWarning,
+                                          weight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          isRtl ? 'شرکت‌کنندگان' : 'Participants',
+                                          style: BriskType.caption(
+                                            isPersian: isRtl,
+                                            color: c.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        BriskDigits.localize(
+                                          '$participantsCount',
+                                          isPersian: isRtl,
+                                        ),
+                                        style: BriskType.caption(
+                                          isPersian: isRtl,
+                                          color: c.textPrimary,
+                                          weight: FontWeight.w600,
+                                          tabular: true,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Container(
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: c.surface2,
+                                      borderRadius: BriskRadius.sm,
+                                      border: Border.all(color: c.borderSubtle),
+                                    ),
+                                    child: Text(
+                                      widget.discovery.supported &&
+                                              (widget.discovery.livekitServiceUrl
+                                                      ?.isNotEmpty ??
+                                                  false)
+                                          ? '${widget.discovery.detail}\n${widget.discovery.livekitServiceUrl}'
+                                          : widget.discovery.detail,
+                                      key: const ValueKey(
+                                        'group_call_diagnostics_detail',
+                                      ),
+                                      style: BriskType.caption(
+                                        isPersian: isRtl,
+                                        color: c.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Divider(height: 1, color: c.borderSubtle),
+                            _GroupExportDiagnosticsRow(
+                              recorder: recorder,
+                              isRtl: isRtl,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final locale = Localizations.maybeLocaleOf(context);
+    final isRtl = Directionality.of(context) == TextDirection.rtl ||
+        locale?.languageCode == 'fa';
+    final signalColor = widget.discovery.supported
+        ? const Color(0xFF3CCB7F)
+        : Colors.amber;
+    final activeBars = widget.discovery.supported ? 4 : 2;
+
     return Material(
       color: const Color(0xFF0D1117),
       child: SafeArea(
@@ -211,6 +423,55 @@ class _GroupCallStageState extends State<GroupCallStage> {
                           ),
                         ),
                       ],
+                      const SizedBox(width: 8),
+                      Tooltip(
+                        message: isRtl
+                            ? 'وضعیت اتصال و عیب‌یابی'
+                            : 'Connection & diagnostics',
+                        child: Semantics(
+                          button: true,
+                          label: isRtl
+                              ? 'وضعیت اتصال و عیب‌یابی'
+                              : 'Connection & diagnostics',
+                          child: Material(
+                            color: const Color(0xFF1F2735),
+                            borderRadius: BorderRadius.circular(10),
+                            child: InkWell(
+                              key: const ValueKey('group_call_signal_indicator'),
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => _openDiagnosticsPopover(context, ctrl),
+                              child: Container(
+                                height: 30,
+                                padding: const EdgeInsets.symmetric(horizontal: 9),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: Colors.white12),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    for (int i = 0; i < 4; i++) ...[
+                                      if (i > 0) const SizedBox(width: 2),
+                                      Container(
+                                        width: 3,
+                                        height: 5.0 + i * 3.0,
+                                        margin: const EdgeInsets.only(bottom: 7),
+                                        decoration: BoxDecoration(
+                                          color: i < activeBars
+                                              ? signalColor
+                                              : Colors.white.withValues(alpha: 0.22),
+                                          borderRadius: BorderRadius.circular(1.5),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                       if (widget.isHost) ...[
                         const SizedBox(width: 8),
                         TextButton.icon(
@@ -232,36 +493,6 @@ class _GroupCallStageState extends State<GroupCallStage> {
                         tooltip: 'Close group stage',
                         icon: const Icon(Icons.close_rounded, color: Colors.white, size: 18),
                         onPressed: widget.onClose,
-                      ),
-                    ],
-                  ),
-                ),
-                // Server discovery status banner
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  color: widget.discovery.supported
-                      ? const Color(0xFF1A3A2B)
-                      : const Color(0xFF3A2C14),
-                  child: Row(
-                    children: [
-                      Icon(
-                        widget.discovery.supported
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.info_outline_rounded,
-                        size: 16,
-                        color: widget.discovery.supported
-                            ? const Color(0xFF3CCB7F)
-                            : Colors.amberAccent,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          widget.discovery.supported
-                              ? '${widget.discovery.detail} (${widget.discovery.livekitServiceUrl ?? ""})'
-                              : '${widget.discovery.detail}  •  Layout preview active (Grid / Speaker / Multi-pin / Drag / Resize / Double-click maximize).',
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                        ),
                       ),
                     ],
                   ),
@@ -461,19 +692,21 @@ class _GroupCallStageState extends State<GroupCallStage> {
       isScreenShare: tile.isScreenShare,
       tileWidthPx: widthPx,
     );
-    final colors = [
-      const Color(0xFF1F3B5C),
-      const Color(0xFF1E4D44),
-      const Color(0xFF43305C),
-      const Color(0xFF523828),
-      const Color(0xFF284654),
-    ];
-    final hash = tile.participantId.codeUnits.fold<int>(0, (a, c) => (a * 31 + c) & 0x7fffffff);
-    final bg = tile.isScreenShare ? const Color(0xFF14212E) : colors[hash % colors.length];
+    final locale = Localizations.maybeLocaleOf(context);
+    final isRtl = Directionality.of(context) == TextDirection.rtl ||
+        locale?.languageCode == 'fa';
+    final bg = tile.isScreenShare
+        ? const Color(0xFF14212E)
+        : const Color(0xFF101724);
+    final showSecondaryMxid = _looksLikeGroupMatrixId(tile.participantId) &&
+        tile.participantId.trim().toLowerCase() !=
+            tile.displayName.trim().toLowerCase();
+    final isCompactTile = !isMaximized && widthPx < 240;
 
     return GestureDetector(
       onDoubleTap: () => ctrl.toggleMaximize(tile.id),
       child: Container(
+        key: ValueKey('group_call_tile_${tile.id}'),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(14),
@@ -497,22 +730,117 @@ class _GroupCallStageState extends State<GroupCallStage> {
                         Text('Screen Share', style: TextStyle(color: Colors.white70, fontSize: 12)),
                       ],
                     )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircleAvatar(
-                          radius: isMaximized ? 44 : 28,
-                          backgroundColor: Colors.white12,
-                          child: Text(
-                            BriskAvatarHelper.initialsFor(tile.displayName),
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                              fontSize: isMaximized ? 32 : 20,
-                            ),
+                  : Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isCompactTile ? 10 : 18,
+                        vertical: isCompactTile ? 10 : 16,
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: math.max(120.0, widthPx - 28.0),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: EdgeInsets.all(isMaximized ? 4.5 : 3.0),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: tile.isSpeaking
+                                        ? context.briskColors.glacierAccent
+                                            .withValues(alpha: 0.65)
+                                        : Colors.white.withValues(alpha: 0.16),
+                                    width: isMaximized ? 2.0 : 1.5,
+                                  ),
+                                ),
+                                child: BriskAvatar(
+                                  key: ValueKey('group_call_avatar_${tile.id}'),
+                                  initials: BriskAvatarHelper.initialsFor(
+                                    tile.displayName,
+                                  ),
+                                  color: BriskAvatarHelper.toneFor(
+                                    tile.participantId,
+                                    BriskColors.dark,
+                                  ),
+                                  size: isMaximized ? 88 : (isCompactTile ? 46 : 58),
+                                  fontSize: isMaximized ? 32 : (isCompactTile ? 18 : 22),
+                                  borderColor: Colors.white.withValues(alpha: 0.14),
+                                ),
+                              ),
+                              SizedBox(height: isMaximized ? 12 : 8),
+                              Text(
+                                tile.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                textDirection: _looksLikeGroupMatrixId(tile.displayName)
+                                    ? TextDirection.ltr
+                                    : null,
+                                style: TextStyle(
+                                  fontFamily: BriskType.fontFamily,
+                                  color: Colors.white,
+                                  fontSize: isMaximized ? 18 : (isCompactTile ? 12.5 : 14),
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (showSecondaryMxid) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  tile.participantId,
+                                  key: ValueKey('group_call_mxid_${tile.id}'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  textDirection: TextDirection.ltr,
+                                  style: const TextStyle(
+                                    fontFamily: BriskType.fontFamily,
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 11.5,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                              if (!tile.isCameraOn) ...[
+                                const SizedBox(height: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1A2436),
+                                    borderRadius: BriskRadius.full,
+                                    border: Border.all(color: Colors.white12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        LucideIcons.videoOff,
+                                        size: 11,
+                                        color: Colors.white70,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        isRtl ? 'دوربین خاموش' : 'Camera off',
+                                        style: const TextStyle(
+                                          fontFamily: BriskType.fontFamily,
+                                          color: Colors.white70,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
             ),
             // Top-left adaptive stream tier pill
@@ -594,55 +922,58 @@ class _GroupCallStageState extends State<GroupCallStage> {
                 ],
               ),
             ),
-            // Bottom label + crisp red Muted badge
-            Positioned(
-              left: 10,
-              bottom: 8,
-              right: 10,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      tile.displayName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        shadows: [Shadow(blurRadius: 4, color: Colors.black87)],
-                      ),
-                    ),
-                  ),
-                  if (tile.isMuted) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xE6DC2626),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white24),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.mic_off_rounded, color: Colors.white, size: 11),
-                          SizedBox(width: 3),
-                          Text(
-                            'Muted',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+            // Bottom-left screen-share label / bottom-right crisp red Muted badge
+            if (tile.isScreenShare || tile.isMuted)
+              Positioned(
+                left: 10,
+                bottom: 8,
+                right: 10,
+                child: Row(
+                  children: [
+                    if (tile.isScreenShare)
+                      Expanded(
+                        child: Text(
+                          tile.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
                           ),
-                        ],
+                        ),
+                      )
+                    else
+                      const Spacer(),
+                    if (tile.isMuted) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xE6DC2626),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.mic_off_rounded, color: Colors.white, size: 11),
+                            SizedBox(width: 3),
+                            Text(
+                              'Muted',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -921,6 +1252,106 @@ class _GroupCallStageState extends State<GroupCallStage> {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _GroupExportDiagnosticsRow extends StatefulWidget {
+  const _GroupExportDiagnosticsRow({
+    required this.recorder,
+    required this.isRtl,
+  });
+
+  final CallDiagnosticsRecorder recorder;
+  final bool isRtl;
+
+  @override
+  State<_GroupExportDiagnosticsRow> createState() =>
+      _GroupExportDiagnosticsRowState();
+}
+
+class _GroupExportDiagnosticsRowState
+    extends State<_GroupExportDiagnosticsRow> {
+  bool _exporting = false;
+  String? _status;
+
+  Future<void> _export() async {
+    if (_exporting) return;
+    setState(() {
+      _exporting = true;
+      _status = null;
+    });
+    final res = await CallDiagnosticsService.exportToFile(
+      recorder: widget.recorder,
+    );
+    if (!mounted) return;
+    setState(() {
+      _exporting = false;
+      if (res.cancelled) {
+        _status = null;
+      } else if (res.saved) {
+        final name = res.path == null
+            ? 'diagnostics.json'
+            : res.path!.split(RegExp(r'[/\\]')).last;
+        _status = widget.isRtl ? 'ذخیره شد: $name' : 'Saved $name';
+      } else {
+        _status = widget.isRtl ? 'خروجی ناموفق بود' : 'Export failed';
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.briskColors;
+    final title =
+        widget.isRtl ? 'خروجی عیب‌یابی تماس' : 'Export call diagnostics';
+    final defaultSub = widget.isRtl
+        ? 'فقط آمار صوت و شبکه (بدون IP یا توکن)'
+        : 'Audio & network stats only (no IPs or tokens)';
+    final btnLabel = _exporting
+        ? (widget.isRtl ? 'در حال ذخیره…' : 'Saving…')
+        : (widget.isRtl ? 'خروجی' : 'Export');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+      child: Row(
+        children: [
+          Icon(LucideIcons.fileDown, color: c.textSecondary, size: 17),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: BriskType.bodyCompact(
+                    isPersian: widget.isRtl,
+                    color: c.textPrimary,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _status ?? defaultSub,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: BriskType.micro(
+                    isPersian: widget.isRtl,
+                    color: _status == null ? c.textMuted : c.statusOnline,
+                    tabular: false,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('group-call-diagnostics-export-btn'),
+            onPressed: _exporting ? null : _export,
+            child: Text(btnLabel),
+          ),
+        ],
       ),
     );
   }

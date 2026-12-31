@@ -9,7 +9,9 @@ import 'package:brisk/services/call_audio_config.dart';
 import 'package:brisk/services/call_controller.dart';
 import 'package:brisk/services/call_models.dart';
 import 'package:brisk/services/matrix_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 class _SentEvent {
@@ -811,6 +813,199 @@ void main() {
 
       ctrl.dispose();
       await matrix.dispose();
+    });
+
+    test('BUG 1: native floating mini video attaches and detaches on Windows & macOS', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final channel = const MethodChannel('io.github.mirhajian.brisk/mini_panel');
+      final recorded = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recorded.add(call);
+        return true;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final matrix = _FakeMatrixService();
+      final ctrl = CallController(
+        matrixService: matrix,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+      );
+      ctrl.debugForceSupportsNativeMiniVideo = true;
+
+      // Simulate an active video call and open the floating mini window.
+      matrix.callSignals.add(makeInvite(callId: 'c-win-vid', eventId: '\$w1', video: true));
+      await flushSignals(ctrl);
+      ctrl.phase = CallPhase.connected;
+      ctrl.hasRemoteStream = true;
+      ctrl.cameraEnabled = true;
+
+      ctrl.setMiniWindowEnabled(true);
+      await ctrl.popOutMiniWindow();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        recorded.any((c) => c.method == 'attachMiniVideo'),
+        isTrue,
+        reason: 'Opening floating mini window on Windows must invoke attachMiniVideo',
+      );
+
+      recorded.clear();
+      ctrl.setMiniWindowEnabled(false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        recorded.any((c) => c.method == 'detachMiniVideo'),
+        isTrue,
+        reason: 'Returning focus / closing floating mini window on Windows must invoke detachMiniVideo',
+      );
+
+      ctrl.dispose();
+      await matrix.dispose();
+    });
+
+    test('BUG 2: persists mic, speaker, camera across restarts, re-asserts on reconnect & restores on replug', () async {
+      SharedPreferences.setMockInitialValues({});
+      var liveDevices = <MediaDeviceInfo>[
+        MediaDeviceInfo(deviceId: 'airpods-in', kind: 'audioinput', label: 'AirPods Hands-Free'),
+        MediaDeviceInfo(deviceId: 'usb-mic-1', kind: 'audioinput', label: 'Blue Yeti USB'),
+        MediaDeviceInfo(deviceId: 'airpods-out', kind: 'audiooutput', label: 'AirPods Stereo'),
+        MediaDeviceInfo(deviceId: 'desk-spk-1', kind: 'audiooutput', label: 'Realtek Speakers'),
+        MediaDeviceInfo(deviceId: 'builtin-cam', kind: 'videoinput', label: 'Integrated Webcam'),
+        MediaDeviceInfo(deviceId: 'usb-cam-1', kind: 'videoinput', label: 'Logitech C920'),
+      ];
+      final nativeInCalls = <String>[];
+      final nativeOutCalls = <String>[];
+      final capturedConstraints = <Map<String, dynamic>>[];
+
+      Future<MediaStream> fakeGetUserMedia(Map<String, dynamic> c) async {
+        capturedConstraints.add(c);
+        final hasVideo = c['video'] != false;
+        final tracks = <MediaStreamTrack>[
+          _FakeTrack('a-${capturedConstraints.length}', 'audio'),
+          if (hasVideo) _FakeTrack('v-${capturedConstraints.length}', 'video'),
+        ];
+        return _FakeStream('stream-${capturedConstraints.length}', 'local', tracks);
+      }
+
+      // 1. User selects USB mic, Desk Speakers, and USB Camera -> persisted to SharedPreferences.
+      final matrix1 = _FakeMatrixService();
+      final ctrl1 = CallController(
+        matrixService: matrix1,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+        enumerateDevicesOverride: () async => liveDevices,
+        getUserMediaOverride: fakeGetUserMedia,
+        selectAudioInputNativeOverride: (id) async => nativeInCalls.add(id),
+        selectAudioOutputNativeOverride: (id) async => nativeOutCalls.add(id),
+        createPeerConnectionOverride: (_) async => _FakePeerConnection(),
+      );
+      await ctrl1.refreshDevices();
+      await ctrl1.selectAudioInput('usb-mic-1');
+      await ctrl1.selectAudioOutput('desk-spk-1');
+      await ctrl1.switchVideoDevice('usb-cam-1');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl1.preferredAudioInputId, 'usb-mic-1');
+      expect(ctrl1.preferredAudioOutputId, 'desk-spk-1');
+      expect(ctrl1.preferredVideoInputId, 'usb-cam-1');
+      ctrl1.dispose();
+      await matrix1.dispose();
+
+      // 2. App restarts (brand-new CallController instance) -> loads saved mic, speaker, camera
+      //    and starts a call using Windows optional sourceId for both mic and camera.
+      nativeInCalls.clear();
+      nativeOutCalls.clear();
+      capturedConstraints.clear();
+      final pc2 = _FakePeerConnection();
+      final matrix2 = _FakeMatrixService();
+      final ctrl2 = CallController(
+        matrixService: matrix2,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+        enumerateDevicesOverride: () async => liveDevices,
+        getUserMediaOverride: fakeGetUserMedia,
+        selectAudioInputNativeOverride: (id) async => nativeInCalls.add(id),
+        selectAudioOutputNativeOverride: (id) async => nativeOutCalls.add(id),
+        createPeerConnectionOverride: (_) async => pc2,
+      );
+      await ctrl2.startCall(
+        targetRoomId: '!r:example.org',
+        targetPeerName: 'Bob',
+        video: true,
+      );
+      expect(ctrl2.selectedAudioInputId, 'usb-mic-1');
+      expect(ctrl2.selectedAudioOutputId, 'desk-spk-1');
+      expect(ctrl2.selectedVideoInputId, 'usb-cam-1');
+      final initialAudio = capturedConstraints.first['audio'] as Map<String, dynamic>;
+      final initialVideo = capturedConstraints.first['video'] as Map<String, dynamic>;
+      expect(initialAudio['optional'], [{'sourceId': 'usb-mic-1'}]);
+      expect(initialVideo['optional'], [{'sourceId': 'usb-cam-1'}]);
+
+      // 3. ICE disconnects & reconnects -> MUST re-assert usb-mic-1 & desk-spk-1 (not AirPods!).
+      nativeInCalls.clear();
+      nativeOutCalls.clear();
+      pc2.onIceConnectionState?.call(
+        RTCIceConnectionState.RTCIceConnectionStateDisconnected,
+      );
+      pc2.onIceConnectionState?.call(
+        RTCIceConnectionState.RTCIceConnectionStateConnected,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(nativeInCalls, contains('usb-mic-1'));
+      expect(nativeOutCalls, contains('desk-spk-1'));
+
+      // 4. Unplug USB mic, speakers & camera -> temporary fallback to AirPods/builtin WITHOUT erasing preference!
+      liveDevices = [
+        MediaDeviceInfo(deviceId: 'airpods-in', kind: 'audioinput', label: 'AirPods Hands-Free'),
+        MediaDeviceInfo(deviceId: 'airpods-out', kind: 'audiooutput', label: 'AirPods Stereo'),
+        MediaDeviceInfo(deviceId: 'builtin-cam', kind: 'videoinput', label: 'Integrated Webcam'),
+      ];
+      await ctrl2.reconcileAndReassertDevices(reassertActive: true);
+      expect(ctrl2.selectedAudioInputId, 'airpods-in');
+      expect(ctrl2.selectedAudioOutputId, 'airpods-out');
+      expect(ctrl2.selectedVideoInputId, 'builtin-cam');
+      // Saved preferences stay intact!
+      expect(ctrl2.preferredAudioInputId, 'usb-mic-1');
+      expect(ctrl2.preferredAudioOutputId, 'desk-spk-1');
+      expect(ctrl2.preferredVideoInputId, 'usb-cam-1');
+
+      // 5. Replug USB mic (even with a new Windows GUID!) & speakers & camera -> auto-restores!
+      nativeInCalls.clear();
+      nativeOutCalls.clear();
+      liveDevices = [
+        MediaDeviceInfo(deviceId: 'airpods-in', kind: 'audioinput', label: 'AirPods Hands-Free'),
+        MediaDeviceInfo(deviceId: 'usb-mic-new-guid', kind: 'audioinput', label: 'Blue Yeti USB'),
+        MediaDeviceInfo(deviceId: 'airpods-out', kind: 'audiooutput', label: 'AirPods Stereo'),
+        MediaDeviceInfo(deviceId: 'desk-spk-1', kind: 'audiooutput', label: 'Realtek Speakers'),
+        MediaDeviceInfo(deviceId: 'builtin-cam', kind: 'videoinput', label: 'Integrated Webcam'),
+        MediaDeviceInfo(deviceId: 'usb-cam-1', kind: 'videoinput', label: 'Logitech C920'),
+      ];
+      await ctrl2.reconcileAndReassertDevices(reassertActive: true);
+      expect(ctrl2.selectedAudioInputId, 'usb-mic-new-guid');
+      expect(ctrl2.selectedAudioOutputId, 'desk-spk-1');
+      expect(ctrl2.selectedVideoInputId, 'usb-cam-1');
+      expect(nativeInCalls, contains('usb-mic-new-guid'));
+      expect(nativeOutCalls, contains('desk-spk-1'));
+
+      ctrl2.dispose();
+      await matrix2.dispose();
     });
   });
 }

@@ -13,6 +13,14 @@ abstract class MatrixService {
   String? get lastSyncError => null;
   Stream<List<RoomSummary>> get roomsStream;
   Stream<List<ChatMessage>> roomMessagesStream(String roomId);
+
+  /// Updates (or clears, when `null`) the currently active room watched by
+  /// background sync refreshes (BUG-A2-24).
+  void setActiveRoom(String? roomId) {}
+
+  /// Clears the currently active room so background sync stops polling it.
+  void clearActiveRoom() => setActiveRoom(null);
+
   Stream<CallSignalEvent> get callSignalStream => const Stream.empty();
   Stream<TypingUpdateEvent> get typingStream => const Stream.empty();
   Stream<PresenceUpdateEvent> get presenceStream => const Stream.empty();
@@ -59,6 +67,8 @@ abstract class MatrixService {
 
   Future<List<RoomSummary>> loadRooms();
   Future<List<ChatMessage>> loadMessages(String roomId, {int limit = 80});
+  Future<ChatMessage?> fetchRoomEvent(String roomId, String eventId) async =>
+      null;
   bool get useSdkTimeline => true;
   Future<void> setUseSdkTimeline(bool enabled) async {}
   Future<bool> getUseSdkTimeline() async => useSdkTimeline;
@@ -87,14 +97,149 @@ abstract class MatrixService {
     required bool pinned,
     double? order,
   }) async {}
+  Future<void> setRoomMarkedUnread({
+    required String roomId,
+    required bool unread,
+  }) async {}
+  Future<void> setRoomArchived({
+    required String roomId,
+    required bool archived,
+  }) async {}
+  Future<List<String>> getIgnoredUsers() async => const [];
+  Future<void> ignoreUser(String userId) async {}
+  Future<void> unignoreUser(String userId) async {}
   Future<void> sendTyping({required String roomId, required bool typing});
   Future<void> markRead({required String roomId, required String eventId});
+  Future<void> markReadUpTo({required String roomId, required String eventId}) =>
+      markRead(roomId: roomId, eventId: eventId);
   Future<String> sendFileAttachment({
     required String roomId,
     required String filePath,
     required String filename,
     required String mimeType,
+    String? caption,
   });
+
+  /// Sends a media or voice attachment with optional dimensions, BlurHash,
+  /// duration, and MSC3245/MSC1767 voice waveform metadata.
+  Future<String> sendMediaAttachment({
+    required String roomId,
+    required String filePath,
+    required String filename,
+    required String mimeType,
+    String? caption,
+    int? width,
+    int? height,
+    String? blurhash,
+    int? durationMs,
+    bool isVoice = false,
+    List<int>? waveform,
+  }) =>
+      sendFileAttachment(
+        roomId: roomId,
+        filePath: filePath,
+        filename: filename,
+        mimeType: mimeType,
+        caption: caption,
+      );
+
+  /// Sends a rich HTML formatted Matrix message (`org.matrix.custom.html`)
+  /// with automatic `m.mentions` and optional reply relation.
+  Future<String> sendFormattedMessage({
+    required String roomId,
+    required String body,
+    required String formattedBody,
+    String? replyToEventId,
+  }) =>
+      replyToEventId != null && replyToEventId.isNotEmpty
+          ? sendReplyMessage(
+              roomId: roomId,
+              replyToEventId: replyToEventId,
+              body: body,
+            )
+          : sendTextMessage(roomId: roomId, body: body);
+
+  /// Sends a silent Matrix text message (`im.brisk.silent: true`) via SendQueue.
+  Future<String> sendSilentTextMessage({
+    required String roomId,
+    required String body,
+    String? replyToEventId,
+  }) =>
+      replyToEventId != null && replyToEventId.isNotEmpty
+          ? sendReplyMessage(
+              roomId: roomId,
+              replyToEventId: replyToEventId,
+              body: body,
+            )
+          : sendTextMessage(roomId: roomId, body: body);
+
+  /// Sends a standard Matrix `m.location` (`geo:lat,lon`) message via SendQueue.
+  Future<String> sendLocationMessage({
+    required String roomId,
+    required double latitude,
+    required double longitude,
+    required String label,
+  }) =>
+      sendTextMessage(roomId: roomId, body: label);
+
+  /// Sends a Matrix contact card (`im.brisk.contact`) with plain fallback.
+  Future<String> sendContactCard({
+    required String roomId,
+    required String contactUserId,
+    required String displayName,
+  }) =>
+      sendTextMessage(
+        roomId: roomId,
+        body: 'Contact: $displayName ($contactUserId)',
+      );
+
+  /// Uploads and sends a standard Matrix `m.sticker` event via SendQueue.
+  Future<String> sendStickerAttachment({
+    required String roomId,
+    required String filePath,
+    required String body,
+    required String mimeType,
+    int? width,
+    int? height,
+  }) =>
+      sendFileAttachment(
+        roomId: roomId,
+        filePath: filePath,
+        filename: body,
+        mimeType: mimeType,
+      );
+
+  /// Sets the Matrix push-rule notification mode for [roomId]
+  /// (`"all"`, `"mentions_only"`, or `"muted"`).
+  Future<void> setRoomNotificationMode({
+    required String roomId,
+    required String mode,
+  }) async {}
+
+  /// Sends an MSC3381 poll start event via the room's SendQueue.
+  Future<String> sendPollStart({
+    required String roomId,
+    required String question,
+    required List<String> options,
+    bool disclosed = true,
+  }) async =>
+      sendTextMessage(roomId: roomId, body: question);
+
+  /// Sends an MSC3381 poll vote response via the room's SendQueue.
+  Future<String> sendPollResponse({
+    required String roomId,
+    required String pollStartEventId,
+    required List<String> optionIds,
+  }) async =>
+      '';
+
+  /// Ends an MSC3381 poll via the room's SendQueue.
+  Future<String> sendPollEnd({
+    required String roomId,
+    required String pollStartEventId,
+    required String fallbackText,
+  }) async =>
+      '';
   Future<Uint8List> downloadMediaBytes(
     String mediaSourceJson, {
     String? roomId,
@@ -162,6 +307,43 @@ abstract class MatrixService {
   Future<int> countPendingSends() async => 0;
 
   Future<List<RoomMember>> loadRoomMembers(String roomId);
+
+  Future<void> setRoomName({
+    required String roomId,
+    required String name,
+  }) async {}
+  Future<void> setRoomTopic({
+    required String roomId,
+    required String topic,
+  }) async {}
+  Future<void> setRoomAvatar({
+    required String roomId,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {}
+  Future<void> inviteUserToRoom({
+    required String roomId,
+    required String userId,
+  }) async {}
+  Future<void> kickUserFromRoom({
+    required String roomId,
+    required String userId,
+    String? reason,
+  }) async {}
+  Future<void> banUserFromRoom({
+    required String roomId,
+    required String userId,
+    String? reason,
+  }) async {}
+  Future<void> setMemberPowerLevel({
+    required String roomId,
+    required String userId,
+    required int powerLevel,
+  }) async {}
+  Future<String> getRoomInviteLink(String roomId) async =>
+      'https://matrix.to/#/$roomId';
+  Future<RoomPermissions> getRoomPermissions(String roomId) async =>
+      RoomPermissions.none;
   Future<EncryptionStatus> getEncryptionStatus();
   Future<String> enableKeyBackup({String? passphrase}) async => '';
   Future<String> resetRecoveryKey() async => '';
@@ -177,6 +359,49 @@ abstract class MatrixService {
       0;
   Future<void> downloadRoomKeys(String roomId) async {}
 
+  /// Starts an interactive Matrix SAS emoji verification with [userId] (and
+  /// optionally a specific [deviceId]).
+  Future<SasVerificationState> startSasVerification({
+    required String userId,
+    String? deviceId,
+  }) async =>
+      throw UnsupportedError('SAS verification not implemented by this backend');
+
+  /// Fetches the current state (including 7 emojis once keys are exchanged) of
+  /// an interactive SAS verification flow.
+  Future<SasVerificationState?> getSasVerificationState({
+    required String userId,
+    required String flowId,
+  }) async =>
+      null;
+
+  /// Accepts an incoming verification request and starts SAS key exchange.
+  Future<SasVerificationState> acceptSasVerification({
+    required String userId,
+    required String flowId,
+  }) async =>
+      throw UnsupportedError('SAS verification not implemented by this backend');
+
+  /// Confirms that the displayed 7 SAS emojis match on both devices.
+  Future<SasVerificationState> confirmSasVerification({
+    required String userId,
+    required String flowId,
+  }) async =>
+      throw UnsupportedError('SAS verification not implemented by this backend');
+
+  /// Cancels an active SAS verification (or reports an emoji mismatch when
+  /// [mismatch] is `true`).
+  Future<void> cancelSasVerification({
+    required String userId,
+    required String flowId,
+    bool mismatch = false,
+  }) async {}
+
+  /// Lists pending incoming/active verification requests so a receiving device
+  /// can inspect and accept them.
+  Future<List<SasVerificationState>> listPendingVerifications() async =>
+      const [];
+
   Future<TurnServerInfo> fetchTurnServer();
   Future<void> sendCallEvent({
     required String roomId,
@@ -191,6 +416,35 @@ abstract class MatrixService {
 
   Future<void> logout();
   Future<void> closeAccountClient(String userId) async {}
+
+  /// Persists the active account's serialized per-room drafts inside the
+  /// backend's encrypted store. Returns `true` when persisted by the backend,
+  /// or `false` if this backend does not implement encrypted draft storage.
+  Future<bool> saveDraftsJson(String draftsJson) async => false;
+
+  /// Loads the active account's encrypted per-room drafts JSON from the
+  /// backend's encrypted store.
+  Future<String?> loadDraftsJson() async => null;
+
+  /// Indexes confirmed messages into the account's encrypted-at-rest FTS5
+  /// global search index.
+  Future<void> indexMessagesForSearch({
+    required String roomId,
+    required List<ChatMessage> messages,
+  }) async {}
+
+  /// Searches indexed messages across all rooms (or scoped to [roomId]) using
+  /// the in-memory SQLite FTS5 index.
+  Future<List<GlobalSearchHit>> searchGlobalMessages(
+    String query, {
+    String? roomId,
+    int limit = 50,
+  }) async =>
+      const [];
+
+  /// Clears the active account's in-memory and encrypted-at-rest FTS5 global
+  /// search index.
+  Future<void> clearGlobalSearchIndex() async {}
   Future<CacheUsage> getCacheUsage() async => CacheUsage.empty;
   Future<CacheUsage> setCachePolicy({
     required int maxCacheSizeMb,

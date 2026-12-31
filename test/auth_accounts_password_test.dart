@@ -186,7 +186,7 @@ void main() {
       expect(bare.host, 'example.org');
       expect(bare.explicitHttp, isFalse);
 
-      final upper = ServerUrlUtils.normalizeHomeserverInput('  HTTPS://Example.org/  ');
+      final upper = ServerUrlUtils.normalizeHomeserverInput('  HTTPS://Example.ORG/  ');
       expect(upper.isValid, isTrue);
       expect(upper.normalizedUrl, 'https://example.org');
       expect(upper.explicitHttp, isFalse);

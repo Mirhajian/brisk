@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../platform/mini_window_service.dart';
 import '../platform/notification_service.dart';
@@ -53,7 +54,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     this.notificationsEnabledProvider,
     this.hideNotificationsProvider,
     this.onCallRecorded,
-    this.fallbackStun = 'stun:example.com:3478',
+    this.onCallEnded,
+    this.fallbackStun = 'stun:example.org:3478',
     this.nowMsProvider,
     this.enumerateDevicesOverride,
     this.getUserMediaOverride,
@@ -64,6 +66,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     this.platformOverride,
     this.enablePlatformAudioSession = true,
     this.bindMediaDeviceChanges = true,
+    this.prefsProvider,
     CallDiagnosticsRecorder? diagnosticsRecorder,
   })  : soundService = soundService ?? SoundService(),
         notificationService = notificationService ?? NotificationService(),
@@ -72,10 +75,18 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     _signalSub = matrixService.callSignalStream.listen(_enqueueSignal);
     miniWindowService.setActionHandler(_handleMiniAction);
     WidgetsBinding.instance.addObserver(this);
+    _devicePrefsLoadFuture = _loadDevicePreferences();
     if (bindMediaDeviceChanges) {
       _bindDeviceChangeListener();
     }
   }
+
+  static const String _kPrefAudioInputId = 'brisk.call.preferred_audio_input_id';
+  static const String _kPrefAudioInputLabel = 'brisk.call.preferred_audio_input_label';
+  static const String _kPrefAudioOutputId = 'brisk.call.preferred_audio_output_id';
+  static const String _kPrefAudioOutputLabel = 'brisk.call.preferred_audio_output_label';
+  static const String _kPrefVideoInputId = 'brisk.call.preferred_video_input_id';
+  static const String _kPrefVideoInputLabel = 'brisk.call.preferred_video_input_label';
 
   static const int _maxSeenEventIds = 512;
   static const int _maxEndedCallIds = 256;
@@ -94,6 +105,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   final bool Function()? notificationsEnabledProvider;
   final bool Function()? hideNotificationsProvider;
   final void Function(CallHistoryEntry entry)? onCallRecorded;
+  final void Function(String roomId, String? callId)? onCallEnded;
   final String fallbackStun;
   final int Function()? nowMsProvider;
   final Future<List<MediaDeviceInfo>> Function()? enumerateDevicesOverride;
@@ -108,6 +120,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   final CallAudioPlatform? platformOverride;
   final bool enablePlatformAudioSession;
   final bool bindMediaDeviceChanges;
+  final Future<SharedPreferences> Function()? prefsProvider;
 
   final RTCVideoRenderer localRenderer = RTCVideoRenderer();
   final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
@@ -160,6 +173,22 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   String? selectedAudioInputId;
   String? selectedAudioOutputId;
   String? selectedVideoInputId;
+
+  // User's explicitly chosen preferred devices, persisted across reconnects,
+  // new calls, and app restarts. Kept strictly separate from the active
+  // `selected*Id` fields so temporary unplug fallbacks never erase preferences.
+  String? _preferredAudioInputId;
+  String? _preferredAudioInputLabel;
+  String? _preferredAudioOutputId;
+  String? _preferredAudioOutputLabel;
+  String? _preferredVideoInputId;
+  String? _preferredVideoInputLabel;
+  Future<void>? _devicePrefsLoadFuture;
+  bool _reconcilingDevices = false;
+
+  String? get preferredAudioInputId => _preferredAudioInputId;
+  String? get preferredAudioOutputId => _preferredAudioOutputId;
+  String? get preferredVideoInputId => _preferredVideoInputId;
 
   RTCPeerConnection? _pc;
   MediaStream? _localStream;
@@ -484,7 +513,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       };
 
   void _syncMini() {
-    if (!isInCall) return;
+    if (!isInCall || !_miniWindowOpen) return;
     unawaited(
       miniWindowService.updateMiniState(
         title: peerName ?? 'Call',
@@ -497,38 +526,81 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     _updateMiniFrameTimer();
   }
 
+  bool? debugForceSupportsNativeMiniVideo;
+
+  bool get _supportsNativeMiniVideo =>
+      debugForceSupportsNativeMiniVideo ??
+      (Platform.isMacOS || Platform.isWindows);
+
   void _updateMiniFrameTimer() {
-    if (!Platform.isMacOS || !_miniWindowOpen || !isInCall) {
+    if (!_supportsNativeMiniVideo || !_miniWindowOpen || !isInCall) {
       _stopMiniFrameTimer();
       return;
     }
     _syncMiniVideoTracks();
     // Retry shortly after srcObject updates so the native renderer dictionary
-    // has registered the new track before Metal attaches.
+    // has registered the new track before Metal / Win32 libwebrtc attaches.
     _miniAttachRetryTimer?.cancel();
     _miniAttachRetryTimer = Timer(const Duration(milliseconds: 220), () {
-      if (_miniWindowOpen && isInCall && Platform.isMacOS) {
+      if (_miniWindowOpen && isInCall && _supportsNativeMiniVideo) {
         _syncMiniVideoTracks();
       }
     });
   }
 
+  /// Resolves the active remote & local video track IDs for the native floating
+  /// mini call window (macOS Metal / Windows Win32 libwebrtc sink).
+  ({
+    bool wantRemote,
+    bool wantLocal,
+    String? remoteTrackId,
+    String? localTrackId,
+  })
+  resolveMiniVideoTargets() {
+    final remoteStream =
+        (remoteIsScreenSharing &&
+                remoteHasSeparateScreenTrack &&
+                remoteScreenRenderer.srcObject != null)
+            ? remoteScreenRenderer.srcObject
+            : remoteRenderer.srcObject;
+    final remoteTrackId = remoteStream?.getVideoTracks().firstOrNull?.id;
+    final wantRemote =
+        remoteTrackId != null &&
+        (isVideo || hasRemoteStream || remoteIsScreenSharing);
+
+    final localStream =
+        (screenSharing && !cameraEnabled && screenRenderer.srcObject != null)
+            ? screenRenderer.srcObject
+            : localRenderer.srcObject;
+    final localTrackId = localStream?.getVideoTracks().firstOrNull?.id;
+    final wantLocal = localTrackId != null && (cameraEnabled || screenSharing);
+    return (
+      wantRemote: wantRemote,
+      wantLocal: wantLocal,
+      remoteTrackId: remoteTrackId,
+      localTrackId: localTrackId,
+    );
+  }
+
   void _syncMiniVideoTracks() {
-    if (!Platform.isMacOS || !_miniWindowOpen || !isInCall) return;
-    final wantRemote = isVideo && hasRemoteStream;
-    final wantLocal = cameraEnabled || screenSharing;
-    final remoteTrackId =
-        remoteRenderer.srcObject?.getVideoTracks().firstOrNull?.id;
-    final localTrackId =
-        localRenderer.srcObject?.getVideoTracks().firstOrNull?.id;
+    if (!_supportsNativeMiniVideo || !_miniWindowOpen || !isInCall) return;
+    final targets = resolveMiniVideoTargets();
     unawaited(
       _miniPanelChannel.invokeMethod<void>('attachMiniVideo', {
-        'wantRemote': wantRemote,
-        'wantLocal': wantLocal,
-        'remoteTextureId': remoteRenderer.textureId,
-        'localTextureId': localRenderer.textureId,
-        'remoteTrackId': remoteTrackId,
-        'localTrackId': localTrackId,
+        'wantRemote': targets.wantRemote,
+        'wantLocal': targets.wantLocal,
+        'remoteTextureId':
+            (remoteIsScreenSharing &&
+                    remoteHasSeparateScreenTrack &&
+                    remoteScreenRenderer.srcObject != null)
+                ? remoteScreenRenderer.textureId
+                : remoteRenderer.textureId,
+        'localTextureId':
+            (screenSharing && !cameraEnabled && screenRenderer.srcObject != null)
+                ? screenRenderer.textureId
+                : localRenderer.textureId,
+        'remoteTrackId': targets.remoteTrackId,
+        'localTrackId': targets.localTrackId,
       }).catchError((_) {}),
     );
   }
@@ -536,7 +608,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   void _stopMiniFrameTimer() {
     _miniAttachRetryTimer?.cancel();
     _miniAttachRetryTimer = null;
-    if (Platform.isMacOS) {
+    if (_supportsNativeMiniVideo) {
       unawaited(
         _miniPanelChannel.invokeMethod<void>('detachMiniVideo').catchError((_) {}),
       );
@@ -599,8 +671,117 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     await Helper.selectAudioOutput(deviceId);
   }
 
+  Future<SharedPreferences?> _getPrefs() async {
+    try {
+      final provider = prefsProvider;
+      if (provider != null) return await provider();
+      return await SharedPreferences.getInstance();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadDevicePreferences() async {
+    final prefs = await _getPrefs();
+    if (prefs == null || _disposed) return;
+    _preferredAudioInputId = _nonEmptyOrNull(prefs.getString(_kPrefAudioInputId));
+    _preferredAudioInputLabel = _nonEmptyOrNull(prefs.getString(_kPrefAudioInputLabel));
+    _preferredAudioOutputId = _nonEmptyOrNull(prefs.getString(_kPrefAudioOutputId));
+    _preferredAudioOutputLabel = _nonEmptyOrNull(prefs.getString(_kPrefAudioOutputLabel));
+    _preferredVideoInputId = _nonEmptyOrNull(prefs.getString(_kPrefVideoInputId));
+    _preferredVideoInputLabel = _nonEmptyOrNull(prefs.getString(_kPrefVideoInputLabel));
+
+    // Seed active selection if nothing was selected yet.
+    selectedAudioInputId ??= _preferredAudioInputId;
+    selectedAudioOutputId ??= _preferredAudioOutputId;
+    selectedVideoInputId ??= _preferredVideoInputId;
+  }
+
+  Future<void> _ensureDevicePrefsLoaded() async {
+    final pending = _devicePrefsLoadFuture;
+    if (pending != null) {
+      await pending;
+    }
+  }
+
+  static String? _nonEmptyOrNull(String? v) {
+    final t = v?.trim();
+    return (t == null || t.isEmpty) ? null : t;
+  }
+
+  Future<void> _persistPreferredDevice({
+    required String idKey,
+    required String labelKey,
+    required String deviceId,
+    required String? label,
+  }) async {
+    final prefs = await _getPrefs();
+    if (prefs == null) return;
+    await prefs.setString(idKey, deviceId);
+    final cleanLabel = _nonEmptyOrNull(label);
+    if (cleanLabel != null) {
+      await prefs.setString(labelKey, cleanLabel);
+    } else {
+      await prefs.remove(labelKey);
+    }
+  }
+
+  String? _labelForDevice(List<MediaDeviceInfo> list, String deviceId) {
+    for (final d in list) {
+      if (d.deviceId == deviceId) {
+        return _nonEmptyOrNull(d.label);
+      }
+    }
+    return null;
+  }
+
+  void _syncSelectedDevicesFromPreferences() {
+    if (_preferredAudioInputId != null || _preferredAudioInputLabel != null) {
+      final resolvedIn = AudioDeviceUtils.resolvePreferredDevice(
+        audioInputDevices,
+        preferredId: _preferredAudioInputId,
+        preferredLabel: _preferredAudioInputLabel,
+      );
+      if (resolvedIn != null) {
+        selectedAudioInputId = resolvedIn.deviceId;
+      } else if (selectedAudioInputId != null &&
+          !audioInputDevices.any((d) => d.deviceId == selectedAudioInputId)) {
+        selectedAudioInputId = audioInputDevices.firstOrNull?.deviceId;
+      }
+    }
+
+    if (_preferredAudioOutputId != null || _preferredAudioOutputLabel != null) {
+      final resolvedOut = AudioDeviceUtils.resolvePreferredDevice(
+        audioOutputDevices,
+        preferredId: _preferredAudioOutputId,
+        preferredLabel: _preferredAudioOutputLabel,
+      );
+      if (resolvedOut != null) {
+        selectedAudioOutputId = resolvedOut.deviceId;
+      } else if (selectedAudioOutputId != null &&
+          !audioOutputDevices.any((d) => d.deviceId == selectedAudioOutputId)) {
+        selectedAudioOutputId = audioOutputDevices.firstOrNull?.deviceId;
+      }
+    }
+
+    if (_preferredVideoInputId != null || _preferredVideoInputLabel != null) {
+      final resolvedCam = AudioDeviceUtils.resolvePreferredDevice(
+        videoDevices,
+        preferredId: _preferredVideoInputId,
+        preferredLabel: _preferredVideoInputLabel,
+      );
+      if (resolvedCam != null) {
+        selectedVideoInputId = resolvedCam.deviceId;
+      } else if (selectedVideoInputId != null &&
+          !videoDevices.any((d) => d.deviceId == selectedVideoInputId)) {
+        selectedVideoInputId = videoDevices.firstOrNull?.deviceId;
+      }
+    }
+  }
+
   Future<void> refreshDevices() async {
     try {
+      await _ensureDevicePrefsLoaded();
       final devices = await _enumerateRawDevices();
       final nativeMeta = listNativeAudioDevicesOverride != null
           ? await listNativeAudioDevicesOverride!()
@@ -620,41 +801,179 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         nativeMeta: nativeMeta,
         platform: _platform,
       );
+      if (!isInCall) {
+        _syncSelectedDevicesFromPreferences();
+      }
       _syncDiagnosticsDevices();
       notifyListeners();
     } catch (_) {}
   }
 
+  /// Called on OS wake or network change so active calls re-assert preferred
+  /// audio/video devices (preventing Windows WASAPI from drifting to AirPods
+  /// or default endpoints after sleep/network transitions).
+  Future<void> onSystemWakeOrNetworkChange() async {
+    if (_disposed || !isInCall) return;
+    await reconcileAndReassertDevices(reassertActive: true);
+  }
+
+  /// Reconciles live devices against the user's persisted preferences:
+  /// - If a preferred device was temporarily unplugged and has now returned
+  ///   (matching by exact ID or label), restores it automatically.
+  /// - If a preferred device is currently plugged in and [reassertActive] is
+  ///   true, re-asserts it to the native ADM (defeating Windows default-device
+  ///   switches when Bluetooth headsets/AirPods connect or reconnect).
+  /// - If the active device was unplugged, falls back temporarily to an
+  ///   available device WITHOUT overwriting the saved preference.
+  Future<void> reconcileAndReassertDevices({bool reassertActive = true}) async {
+    if (_disposed || _reconcilingDevices) return;
+    _reconcilingDevices = true;
+    try {
+      await _ensureDevicePrefsLoaded();
+      final prevInputId = selectedAudioInputId;
+      final prevOutputId = selectedAudioOutputId;
+      final prevVideoId = selectedVideoInputId;
+
+      await refreshDevices();
+      if (_disposed) return;
+
+      // 1. Audio Input reconciliation.
+      final hasPrefIn =
+          _preferredAudioInputId != null || _preferredAudioInputLabel != null;
+      final resolvedPrefIn = hasPrefIn
+          ? AudioDeviceUtils.resolvePreferredDevice(
+              audioInputDevices,
+              preferredId: _preferredAudioInputId,
+              preferredLabel: _preferredAudioInputLabel,
+            )
+          : null;
+      final prevInPresent = prevInputId != null &&
+          audioInputDevices.any((d) => d.deviceId == prevInputId);
+
+      if (resolvedPrefIn != null) {
+        final targetId = resolvedPrefIn.deviceId;
+        final returningFromFallback = prevInputId != targetId;
+        if (returningFromFallback) {
+          _log('Preferred audio input returned ($targetId) — restoring');
+        }
+        if (isInCall && _pc != null) {
+          if (returningFromFallback) {
+            await selectAudioInput(targetId, persistPreference: false);
+          } else if (reassertActive) {
+            try {
+              await _selectAudioInputNative(targetId);
+              selectedAudioInputId = targetId;
+            } catch (e) {
+              _log('reassert audio input native skipped ($e)');
+            }
+          }
+        } else {
+          selectedAudioInputId = targetId;
+        }
+      } else if (prevInputId != null && !prevInPresent) {
+        final fallbackInputId = audioInputDevices.firstOrNull?.deviceId;
+        _log('Active audio input unplugged ($prevInputId) -> temporary fallback=$fallbackInputId');
+        if (isInCall && _pc != null) {
+          await _reacquireAudioInput(fallbackInputId, persistPreference: false);
+        } else {
+          selectedAudioInputId = fallbackInputId;
+        }
+      } else if (prevInPresent && reassertActive && isInCall && _pc != null) {
+        try {
+          await _selectAudioInputNative(prevInputId);
+        } catch (e) {
+          _log('reassert current audio input skipped ($e)');
+        }
+      }
+
+      // 2. Audio Output reconciliation.
+      final hasPrefOut =
+          _preferredAudioOutputId != null || _preferredAudioOutputLabel != null;
+      final resolvedPrefOut = hasPrefOut
+          ? AudioDeviceUtils.resolvePreferredDevice(
+              audioOutputDevices,
+              preferredId: _preferredAudioOutputId,
+              preferredLabel: _preferredAudioOutputLabel,
+            )
+          : null;
+      final prevOutPresent = prevOutputId != null &&
+          audioOutputDevices.any((d) => d.deviceId == prevOutputId);
+
+      if (resolvedPrefOut != null) {
+        final targetId = resolvedPrefOut.deviceId;
+        final returningFromFallback = prevOutputId != targetId;
+        if (returningFromFallback) {
+          _log('Preferred audio output returned ($targetId) — restoring');
+        }
+        if (returningFromFallback || (reassertActive && isInCall)) {
+          await selectAudioOutput(targetId, persistPreference: false);
+        } else {
+          selectedAudioOutputId = targetId;
+        }
+      } else if (prevOutputId != null && !prevOutPresent) {
+        final fallbackOutputId = audioOutputDevices.firstOrNull?.deviceId;
+        _log('Active audio output unplugged ($prevOutputId) -> temporary fallback=$fallbackOutputId');
+        if (fallbackOutputId != null) {
+          await selectAudioOutput(fallbackOutputId, persistPreference: false);
+        } else {
+          selectedAudioOutputId = null;
+        }
+      } else if (prevOutPresent && reassertActive && isInCall) {
+        try {
+          await _selectAudioOutputNative(prevOutputId);
+        } catch (e) {
+          _log('reassert current audio output skipped ($e)');
+        }
+      }
+
+      // 3. Video Input (camera) reconciliation.
+      final hasPrefCam =
+          _preferredVideoInputId != null || _preferredVideoInputLabel != null;
+      final resolvedPrefCam = hasPrefCam
+          ? AudioDeviceUtils.resolvePreferredDevice(
+              videoDevices,
+              preferredId: _preferredVideoInputId,
+              preferredLabel: _preferredVideoInputLabel,
+            )
+          : null;
+      final prevCamPresent = prevVideoId != null &&
+          videoDevices.any((d) => d.deviceId == prevVideoId);
+
+      if (resolvedPrefCam != null) {
+        final targetCamId = resolvedPrefCam.deviceId;
+        final returningFromFallback = prevVideoId != targetCamId;
+        if (returningFromFallback) {
+          _log('Preferred camera returned ($targetCamId) — restoring');
+          if (isInCall && _pc != null && isVideo && cameraEnabled && !screenSharing) {
+            await switchVideoDevice(targetCamId, persistPreference: false);
+          } else {
+            selectedVideoInputId = targetCamId;
+          }
+        }
+      } else if (prevVideoId != null && !prevCamPresent) {
+        final fallbackCamId = videoDevices.firstOrNull?.deviceId;
+        _log('Active camera unplugged ($prevVideoId) -> temporary fallback=$fallbackCamId');
+        if (fallbackCamId != null &&
+            isInCall &&
+            _pc != null &&
+            isVideo &&
+            cameraEnabled &&
+            !screenSharing) {
+          await switchVideoDevice(fallbackCamId, persistPreference: false);
+        } else {
+          selectedVideoInputId = fallbackCamId;
+        }
+      }
+
+      _syncDiagnosticsDevices();
+      notifyListeners();
+    } finally {
+      _reconcilingDevices = false;
+    }
+  }
+
   Future<void> _handleDeviceChange() async {
-    final prevInputId = selectedAudioInputId;
-    final prevOutputId = selectedAudioOutputId;
-
-    await refreshDevices();
-    if (_disposed) return;
-
-    if (prevInputId != null &&
-        !audioInputDevices.any((d) => d.deviceId == prevInputId)) {
-      final fallbackInputId = audioInputDevices.firstOrNull?.deviceId;
-      _log('Active audio input unplugged ($prevInputId) -> fallback=$fallbackInputId');
-      if (isInCall && _pc != null) {
-        await _reacquireAudioInput(fallbackInputId);
-      } else {
-        selectedAudioInputId = fallbackInputId;
-        notifyListeners();
-      }
-    }
-
-    if (prevOutputId != null &&
-        !audioOutputDevices.any((d) => d.deviceId == prevOutputId)) {
-      final fallbackOutputId = audioOutputDevices.firstOrNull?.deviceId;
-      _log('Active audio output unplugged ($prevOutputId) -> fallback=$fallbackOutputId');
-      if (fallbackOutputId != null) {
-        await selectAudioOutput(fallbackOutputId);
-      } else {
-        selectedAudioOutputId = null;
-        notifyListeners();
-      }
-    }
+    await reconcileAndReassertDevices(reassertActive: true);
   }
 
   void _attachAudioTrackEndedHandler(MediaStreamTrack track) {
@@ -674,17 +993,27 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await refreshDevices();
       if (_disposed || !isInCall || _pc == null) return;
+      final preferred = AudioDeviceUtils.resolvePreferredDevice(
+        audioInputDevices,
+        preferredId: _preferredAudioInputId,
+        preferredLabel: _preferredAudioInputLabel,
+      );
       final currentStillPresent = selectedAudioInputId != null &&
           audioInputDevices.any((d) => d.deviceId == selectedAudioInputId);
-      final targetId =
-          currentStillPresent ? selectedAudioInputId : audioInputDevices.firstOrNull?.deviceId;
-      await _reacquireAudioInput(targetId);
+      final targetId = preferred?.deviceId ??
+          (currentStillPresent
+              ? selectedAudioInputId
+              : audioInputDevices.firstOrNull?.deviceId);
+      await _reacquireAudioInput(targetId, persistPreference: false);
     } finally {
       _recoveringAudioTrack = false;
     }
   }
 
-  Future<void> _reacquireAudioInput(String? deviceId) async {
+  Future<void> _reacquireAudioInput(
+    String? deviceId, {
+    bool persistPreference = false,
+  }) async {
     final pc = _pc;
     if (pc == null) {
       selectedAudioInputId = deviceId;
@@ -693,6 +1022,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     }
     try {
       MediaStream stream;
+      var fellBackToDefault = false;
       try {
         stream = await _getUserMedia({
           'audio': CallAudioConfig.buildAudioConstraints(
@@ -702,6 +1032,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           'video': false,
         });
       } catch (_) {
+        fellBackToDefault = deviceId != null;
         stream = await _getUserMedia({
           'audio': CallAudioConfig.buildAudioConstraints(
             deviceId: null,
@@ -744,15 +1075,53 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       for (final old in oldTracks) {
         await old.stop();
       }
-      selectedAudioInputId = deviceId;
-      _log('_reacquireAudioInput ok: deviceId=$deviceId track=${newTrack.id}');
+      final effectiveId = fellBackToDefault ? null : deviceId;
+      selectedAudioInputId = effectiveId;
+      if (effectiveId != null && _platform == CallAudioPlatform.windows) {
+        try {
+          await _selectAudioInputNative(effectiveId);
+        } catch (_) {}
+      }
+      if (persistPreference && effectiveId != null) {
+        _preferredAudioInputId = effectiveId;
+        _preferredAudioInputLabel =
+            _labelForDevice(audioInputDevices, effectiveId) ??
+                _preferredAudioInputLabel;
+        unawaited(
+          _persistPreferredDevice(
+            idKey: _kPrefAudioInputId,
+            labelKey: _kPrefAudioInputLabel,
+            deviceId: effectiveId,
+            label: _preferredAudioInputLabel,
+          ),
+        );
+      }
+      _log('_reacquireAudioInput ok: deviceId=$effectiveId track=${newTrack.id}');
       notifyListeners();
     } catch (e) {
       _log('_reacquireAudioInput ERR: $e');
     }
   }
 
-  Future<void> selectAudioInput(String deviceId) async {
+  Future<void> selectAudioInput(
+    String deviceId, {
+    bool persistPreference = true,
+  }) async {
+    if (persistPreference) {
+      _preferredAudioInputId = deviceId;
+      _preferredAudioInputLabel =
+          _labelForDevice(audioInputDevices, deviceId) ??
+              _preferredAudioInputLabel;
+      unawaited(
+        _persistPreferredDevice(
+          idKey: _kPrefAudioInputId,
+          labelKey: _kPrefAudioInputLabel,
+          deviceId: deviceId,
+          label: _preferredAudioInputLabel,
+        ),
+      );
+    }
+
     final pc = _pc;
     if (pc == null) {
       selectedAudioInputId = deviceId;
@@ -777,10 +1146,27 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    await _reacquireAudioInput(deviceId);
+    await _reacquireAudioInput(deviceId, persistPreference: persistPreference);
   }
 
-  Future<void> selectAudioOutput(String deviceId) async {
+  Future<void> selectAudioOutput(
+    String deviceId, {
+    bool persistPreference = true,
+  }) async {
+    if (persistPreference) {
+      _preferredAudioOutputId = deviceId;
+      _preferredAudioOutputLabel =
+          _labelForDevice(audioOutputDevices, deviceId) ??
+              _preferredAudioOutputLabel;
+      unawaited(
+        _persistPreferredDevice(
+          idKey: _kPrefAudioOutputId,
+          labelKey: _kPrefAudioOutputLabel,
+          deviceId: deviceId,
+          label: _preferredAudioOutputLabel,
+        ),
+      );
+    }
     try {
       await _selectAudioOutputNative(deviceId);
     } catch (e) {
@@ -1010,6 +1396,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       _log('onIceConnectionState=$state');
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        final wasReconnecting = phase == CallPhase.reconnecting;
         phase = CallPhase.connected;
         _callWasConnected = true;
         _iceRestartAttempts = 0;
@@ -1017,6 +1404,11 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         if (_pc != null) {
           unawaited(_applyMediaEncoderQuality(_pc!));
         }
+        unawaited(
+          wasReconnecting
+              ? reconcileAndReassertDevices(reassertActive: true)
+              : _applySavedAudioSelections(),
+        );
         _startTimers();
         _syncMini();
         _setStatus('Connected');
@@ -1038,6 +1430,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     pc.onConnectionState = (state) {
       _log('onConnectionState=$state');
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        final wasReconnecting = phase == CallPhase.reconnecting;
         phase = CallPhase.connected;
         _callWasConnected = true;
         _iceRestartAttempts = 0;
@@ -1045,6 +1438,11 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         if (_pc != null) {
           unawaited(_applyMediaEncoderQuality(_pc!));
         }
+        unawaited(
+          wasReconnecting
+              ? reconcileAndReassertDevices(reassertActive: true)
+              : _applySavedAudioSelections(),
+        );
         _startTimers();
         _syncMini();
         _setStatus('Connected');
@@ -1380,6 +1778,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
 
+      await _ensureDevicePrefsLoaded();
+      await refreshDevices();
+      _syncSelectedDevicesFromPreferences();
+
       _localStream = await _captureLocalMedia(video);
       for (final t in _localStream!.getTracks()) {
         t.enabled = true;
@@ -1388,6 +1790,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         localRenderer.srcObject = _localStream;
       }
       await refreshDevices();
+      _syncSelectedDevicesFromPreferences();
       await _applySavedAudioSelections();
 
       _pc = await _createPeerConnection();
@@ -1473,6 +1876,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
 
+      await _ensureDevicePrefsLoaded();
+      await refreshDevices();
+      _syncSelectedDevicesFromPreferences();
+
       _localStream = await _captureLocalMedia(answerVideo);
       for (final t in _localStream!.getTracks()) {
         t.enabled = true;
@@ -1481,6 +1888,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         localRenderer.srcObject = _localStream;
       }
       await refreshDevices();
+      _syncSelectedDevicesFromPreferences();
       await _applySavedAudioSelections();
 
       _pc = await _createPeerConnection();
@@ -1537,33 +1945,55 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> declineCall() async {
-    if (roomId != null && callId != null) {
-      final pid = _partyId ?? CallSignalingUtils.generateId('party');
+    final targetRoomId = roomId;
+    final targetCallId = callId;
+    final pid = _partyId ?? CallSignalingUtils.generateId('party');
+    if (targetCallId != null && targetCallId.isNotEmpty) {
+      _rememberLru(_endedCallIds, targetCallId, _maxEndedCallIds);
+    }
+    if (targetRoomId != null && targetCallId != null) {
       unawaited(
         matrixService
             .sendCallEvent(
-              roomId: roomId!,
+              roomId: targetRoomId,
               eventType: 'm.call.reject',
-              contentJson: CallSignalingUtils.buildRejectJson(callId: callId!, partyId: pid),
+              contentJson: CallSignalingUtils.buildRejectJson(
+                callId: targetCallId,
+                partyId: pid,
+              ),
             )
             .catchError((_) {}),
       );
+    }
+    if (targetRoomId != null && targetRoomId.isNotEmpty) {
+      onCallEnded?.call(targetRoomId, targetCallId);
     }
     await _cleanup(CallPhase.idle, recordOutcome: CallOutcome.declined);
   }
 
   Future<void> hangUp() async {
-    if (roomId != null && callId != null) {
-      final pid = _partyId ?? CallSignalingUtils.generateId('party');
+    final targetRoomId = roomId;
+    final targetCallId = callId;
+    final pid = _partyId ?? CallSignalingUtils.generateId('party');
+    if (targetCallId != null && targetCallId.isNotEmpty) {
+      _rememberLru(_endedCallIds, targetCallId, _maxEndedCallIds);
+    }
+    if (targetRoomId != null && targetCallId != null) {
       unawaited(
         matrixService
             .sendCallEvent(
-              roomId: roomId!,
+              roomId: targetRoomId,
               eventType: 'm.call.hangup',
-              contentJson: CallSignalingUtils.buildHangupJson(callId: callId!, partyId: pid),
+              contentJson: CallSignalingUtils.buildHangupJson(
+                callId: targetCallId,
+                partyId: pid,
+              ),
             )
             .catchError((_) {}),
       );
+    }
+    if (targetRoomId != null && targetRoomId.isNotEmpty) {
+      onCallEnded?.call(targetRoomId, targetCallId);
     }
     final outcome = _callWasConnected
         ? CallOutcome.answered
@@ -1946,7 +2376,23 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> switchVideoDevice(String deviceId) async {
+  Future<void> switchVideoDevice(
+    String deviceId, {
+    bool persistPreference = true,
+  }) async {
+    if (persistPreference) {
+      _preferredVideoInputId = deviceId;
+      _preferredVideoInputLabel =
+          _labelForDevice(videoDevices, deviceId) ?? _preferredVideoInputLabel;
+      unawaited(
+        _persistPreferredDevice(
+          idKey: _kPrefVideoInputId,
+          labelKey: _kPrefVideoInputLabel,
+          deviceId: deviceId,
+          label: _preferredVideoInputLabel,
+        ),
+      );
+    }
     final pc = _pc;
     if (pc == null) {
       selectedVideoInputId = deviceId;
@@ -1985,7 +2431,9 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         }
         await _localStream!.addTrack(newTrack);
       }
-      localRenderer.srcObject = _localStream ?? stream;
+      if (_renderersReady) {
+        localRenderer.srcObject = _localStream ?? stream;
+      }
       _updateMiniFrameTimer();
       for (final old in oldTracks) {
         await old.stop();
@@ -2149,6 +2597,15 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  bool _isOwnSenderSignal(CallSignalEvent ev) {
+    if (ev.content['is_own_sender'] == true) return true;
+    final myLabel = accountLabelProvider?.call().trim() ?? '';
+    if (myLabel.isEmpty) return false;
+    if (ev.senderId == myLabel) return true;
+    final match = RegExp(r'@[^\s:]+:[^\s)]+').firstMatch(myLabel);
+    return match != null && match.group(0) == ev.senderId;
+  }
+
   void _enqueueSignal(CallSignalEvent ev) {
     final gen = _sessionGeneration;
     _signalQueue = _signalQueue.then((_) async {
@@ -2253,6 +2710,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
 
+        if (_endedCallIds.contains(evCallId)) {
+          _log('Ignoring m.call.invite for already-ended callId=$evCallId');
+          return;
+        }
         roomId = ev.roomId;
         callId = evCallId;
         peerName = ev.senderId;
@@ -2279,7 +2740,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
             ),
           );
         }
-        if (notificationsEnabledProvider?.call() ?? true) {
+        if (!_endedCallIds.contains(evCallId) &&
+            (notificationsEnabledProvider?.call() ?? true)) {
           final maskCall = hideNotificationsProvider?.call() ?? false;
           unawaited(
             notificationService.showIncomingCallNotification(
@@ -2297,6 +2759,20 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         _setStatus('Incoming call from ${ev.senderId}');
 
       case 'm.call.answer':
+        if (_isOwnSenderSignal(ev)) {
+          if (_partyId == null || ev.partyId != _partyId) {
+            final alreadyEnded = _endedCallIds.contains(evCallId);
+            _rememberLru(_endedCallIds, evCallId, _maxEndedCallIds);
+            unawaited(notificationService.cancelCallNotifications(callId: evCallId));
+            if (!alreadyEnded) {
+              onCallEnded?.call(ev.roomId, evCallId);
+            }
+            if (evCallId == callId) {
+              await _cleanup(CallPhase.idle, recordOutcome: CallOutcome.answered);
+            }
+          }
+          return;
+        }
         if (evCallId != callId || _pc == null) return;
         final ansMap = ev.content['answer'] as Map<String, dynamic>?;
         final sdp = ansMap?['sdp'] as String?;
@@ -2332,10 +2808,27 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         }
 
       case 'm.call.select_answer':
+        if (_isOwnSenderSignal(ev)) {
+          if (_partyId == null || ev.partyId != _partyId) {
+            final alreadyEnded = _endedCallIds.contains(evCallId);
+            _rememberLru(_endedCallIds, evCallId, _maxEndedCallIds);
+            unawaited(notificationService.cancelCallNotifications(callId: evCallId));
+            if (!alreadyEnded) {
+              onCallEnded?.call(ev.roomId, evCallId);
+            }
+            if (evCallId == callId) {
+              await _cleanup(CallPhase.idle, recordOutcome: CallOutcome.answered);
+            }
+          }
+          return;
+        }
         if (evCallId != callId) return;
         final selected = ev.content['selected_party_id'] as String?;
         if (selected != null && _partyId != null && selected != _partyId) {
           // Another device answered this call.
+          _rememberLru(_endedCallIds, evCallId, _maxEndedCallIds);
+          unawaited(notificationService.cancelCallNotifications(callId: evCallId));
+          onCallEnded?.call(ev.roomId, evCallId);
           await _cleanup(CallPhase.idle, recordOutcome: CallOutcome.answered);
         } else {
           _setStatus('Call selected — negotiating ICE…');
@@ -2428,12 +2921,14 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
               ),
             );
             _log('handled m.call.negotiate offer -> sent answer');
+            unawaited(_applySavedAudioSelections());
           } else if (descType == 'answer') {
             if (pc.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
               await pc.setRemoteDescription(RTCSessionDescription(descSdp, 'answer'));
               _remoteDescSet = true;
               await _drainRemoteCandidates();
               _log('handled m.call.negotiate answer');
+              unawaited(_applySavedAudioSelections());
             }
           }
         } catch (e) {
@@ -2453,7 +2948,18 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         }
 
       case 'm.call.hangup':
+        final isOwnHangup = _isOwnSenderSignal(ev);
+        if (isOwnHangup && _partyId != null && ev.partyId == _partyId) {
+          _rememberLru(_endedCallIds, evCallId, _maxEndedCallIds);
+          unawaited(notificationService.cancelCallNotifications(callId: evCallId));
+          return;
+        }
+        final alreadyEndedHangup = _endedCallIds.contains(evCallId);
         _rememberLru(_endedCallIds, evCallId, _maxEndedCallIds);
+        unawaited(notificationService.cancelCallNotifications(callId: evCallId));
+        if (!alreadyEndedHangup && (isOwnHangup || evCallId == callId)) {
+          onCallEnded?.call(ev.roomId, evCallId);
+        }
         if (evCallId == callId) {
           final outcome = _callWasConnected
               ? CallOutcome.answered
@@ -2464,7 +2970,18 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         }
 
       case 'm.call.reject':
+        final isOwnReject = _isOwnSenderSignal(ev);
+        if (isOwnReject && _partyId != null && ev.partyId == _partyId) {
+          _rememberLru(_endedCallIds, evCallId, _maxEndedCallIds);
+          unawaited(notificationService.cancelCallNotifications(callId: evCallId));
+          return;
+        }
+        final alreadyEndedReject = _endedCallIds.contains(evCallId);
         _rememberLru(_endedCallIds, evCallId, _maxEndedCallIds);
+        unawaited(notificationService.cancelCallNotifications(callId: evCallId));
+        if (!alreadyEndedReject && (isOwnReject || evCallId == callId)) {
+          onCallEnded?.call(ev.roomId, evCallId);
+        }
         if (evCallId == callId) {
           await _cleanup(
             CallPhase.idle,
