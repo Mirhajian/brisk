@@ -582,6 +582,7 @@ jobs:
           TITLE="Brisk v${VERSION} (build ${BUILD_NUM} test draft)"
           NOTES="Test draft build for v${VERSION}+${BUILD_NUM} (commit ${GITHUB_SHA::7}). Not tagged or published."
           gh release create "$DRAFT_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
             --draft \
             --target "$GITHUB_SHA" \
             --title "$TITLE" \
