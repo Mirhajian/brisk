@@ -142,6 +142,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   bool isGroupCall = false;
   bool micMuted = false;
   bool remoteMuted = false;
+  bool remoteVideoMuted = false;
   bool cameraEnabled = false;
   bool screenSharing = false;
   bool remoteIsScreenSharing = false;
@@ -184,6 +185,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   String? _preferredVideoInputId;
   String? _preferredVideoInputLabel;
   Future<void>? _devicePrefsLoadFuture;
+  Future<void> _prefsWriteQueue = Future<void>.value();
   bool _reconcilingDevices = false;
 
   String? get preferredAudioInputId => _preferredAudioInputId;
@@ -197,6 +199,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   MediaStream? _screenStream;
   RTCRtpSender? _screenSender;
   final Map<String, MediaStream> _remoteVideoStreams = {};
+  String? _remoteVideoTrackId;
   String? _remoteScreenStreamId;
   String? _remoteScreenTrackId;
   bool _peerSupportsDualVideo = false;
@@ -209,6 +212,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _statsTimer;
   Timer? _candidateFlushTimer;
   Timer? _deviceChangeDebounceTimer;
+  Timer? _remoteVideoRebindTimer;
+  Timer? _postConnectDeviceReassertTimer;
   Function(dynamic event)? _deviceChangeHandler;
 
   final List<Map<String, dynamic>> _pendingOutgoingCandidates = [];
@@ -230,6 +235,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   int _lastBytesSent = 0;
   int _lastAudioBytesReceived = 0;
   int _lastAudioBytesSent = 0;
+  int _lastVideoBytesReceived = 0;
+  int _lastVideoBytesSent = 0;
   CallSignalEvent? _pendingInvite;
 
   CallDirection _callDirection = CallDirection.outgoing;
@@ -249,6 +256,9 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
 
   @visibleForTesting
   Future<void> attemptIceRestartForTest() => _attemptIceRestart();
+
+  @visibleForTesting
+  Future<void> pollStatsForTest() => _pollStats();
 
   bool get isInCall =>
       phase == CallPhase.outgoingRinging ||
@@ -684,12 +694,12 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _loadDevicePreferences() async {
     final prefs = await _getPrefs();
     if (prefs == null || _disposed) return;
-    _preferredAudioInputId = _nonEmptyOrNull(prefs.getString(_kPrefAudioInputId));
-    _preferredAudioInputLabel = _nonEmptyOrNull(prefs.getString(_kPrefAudioInputLabel));
-    _preferredAudioOutputId = _nonEmptyOrNull(prefs.getString(_kPrefAudioOutputId));
-    _preferredAudioOutputLabel = _nonEmptyOrNull(prefs.getString(_kPrefAudioOutputLabel));
-    _preferredVideoInputId = _nonEmptyOrNull(prefs.getString(_kPrefVideoInputId));
-    _preferredVideoInputLabel = _nonEmptyOrNull(prefs.getString(_kPrefVideoInputLabel));
+    _preferredAudioInputId ??= _nonEmptyOrNull(prefs.getString(_kPrefAudioInputId));
+    _preferredAudioInputLabel ??= _nonEmptyOrNull(prefs.getString(_kPrefAudioInputLabel));
+    _preferredAudioOutputId ??= _nonEmptyOrNull(prefs.getString(_kPrefAudioOutputId));
+    _preferredAudioOutputLabel ??= _nonEmptyOrNull(prefs.getString(_kPrefAudioOutputLabel));
+    _preferredVideoInputId ??= _nonEmptyOrNull(prefs.getString(_kPrefVideoInputId));
+    _preferredVideoInputLabel ??= _nonEmptyOrNull(prefs.getString(_kPrefVideoInputLabel));
 
     // Seed active selection if nothing was selected yet.
     selectedAudioInputId ??= _preferredAudioInputId;
@@ -709,21 +719,27 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     return (t == null || t.isEmpty) ? null : t;
   }
 
+  /// Serializes preference writes so concurrent input/output selections on
+  /// Windows never collide on `shared_preferences.json`.
   Future<void> _persistPreferredDevice({
     required String idKey,
     required String labelKey,
     required String deviceId,
     required String? label,
-  }) async {
-    final prefs = await _getPrefs();
-    if (prefs == null) return;
-    await prefs.setString(idKey, deviceId);
-    final cleanLabel = _nonEmptyOrNull(label);
-    if (cleanLabel != null) {
-      await prefs.setString(labelKey, cleanLabel);
-    } else {
-      await prefs.remove(labelKey);
-    }
+  }) {
+    final next = _prefsWriteQueue.catchError((_) {}).then((_) async {
+      final prefs = await _getPrefs();
+      if (prefs == null) return;
+      await prefs.setString(idKey, deviceId);
+      final cleanLabel = _nonEmptyOrNull(label);
+      if (cleanLabel != null) {
+        await prefs.setString(labelKey, cleanLabel);
+      } else {
+        await prefs.remove(labelKey);
+      }
+    });
+    _prefsWriteQueue = next;
+    return next;
   }
 
   String? _labelForDevice(List<MediaDeviceInfo> list, String deviceId) {
@@ -1107,18 +1123,17 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     String deviceId, {
     bool persistPreference = true,
   }) async {
+    Future<void>? persistFuture;
     if (persistPreference) {
       _preferredAudioInputId = deviceId;
       _preferredAudioInputLabel =
           _labelForDevice(audioInputDevices, deviceId) ??
               _preferredAudioInputLabel;
-      unawaited(
-        _persistPreferredDevice(
-          idKey: _kPrefAudioInputId,
-          labelKey: _kPrefAudioInputLabel,
-          deviceId: deviceId,
-          label: _preferredAudioInputLabel,
-        ),
+      persistFuture = _persistPreferredDevice(
+        idKey: _kPrefAudioInputId,
+        labelKey: _kPrefAudioInputLabel,
+        deviceId: deviceId,
+        label: _preferredAudioInputLabel,
       );
     }
 
@@ -1126,6 +1141,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     if (pc == null) {
       selectedAudioInputId = deviceId;
       notifyListeners();
+      if (persistFuture != null) await persistFuture;
       return;
     }
 
@@ -1140,6 +1156,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         selectedAudioInputId = deviceId;
         _log('selectAudioInput (native ADM) ok: deviceId=$deviceId');
         notifyListeners();
+        if (persistFuture != null) await persistFuture;
         return;
       } catch (e) {
         _log('selectAudioInput native ADM fallback ($e) -> re-acquiring track');
@@ -1147,24 +1164,24 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     await _reacquireAudioInput(deviceId, persistPreference: persistPreference);
+    if (persistFuture != null) await persistFuture;
   }
 
   Future<void> selectAudioOutput(
     String deviceId, {
     bool persistPreference = true,
   }) async {
+    Future<void>? persistFuture;
     if (persistPreference) {
       _preferredAudioOutputId = deviceId;
       _preferredAudioOutputLabel =
           _labelForDevice(audioOutputDevices, deviceId) ??
               _preferredAudioOutputLabel;
-      unawaited(
-        _persistPreferredDevice(
-          idKey: _kPrefAudioOutputId,
-          labelKey: _kPrefAudioOutputLabel,
-          deviceId: deviceId,
-          label: _preferredAudioOutputLabel,
-        ),
+      persistFuture = _persistPreferredDevice(
+        idKey: _kPrefAudioOutputId,
+        labelKey: _kPrefAudioOutputLabel,
+        deviceId: deviceId,
+        label: _preferredAudioOutputLabel,
       );
     }
     try {
@@ -1175,6 +1192,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     selectedAudioOutputId = deviceId;
     _syncSpeakerphoneStateFromOutput(deviceId);
     notifyListeners();
+    if (persistFuture != null) await persistFuture;
   }
 
   void _syncSpeakerphoneStateFromOutput(String deviceId) {
@@ -1281,6 +1299,13 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
 
       if (event.track.kind == 'video') {
         if (incomingStream != null) {
+          // Ensure Dart's MediaStream track list includes the video track even
+          // if the native snapshot arrived before the track was attached.
+          if (!incomingStream.getVideoTracks().any((t) => t.id == event.track.id)) {
+            try {
+              await incomingStream.addTrack(event.track, addToNative: false);
+            } catch (_) {}
+          }
           _remoteVideoStreams[incomingStream.id] = incomingStream;
         }
         final matchesExplicitScreen = incomingStream != null &&
@@ -1304,7 +1329,11 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
             await _remoteScreenStream!.addTrack(event.track);
           }
           _remoteScreenTrackId = event.track.id;
-          remoteScreenRenderer.srcObject = _remoteScreenStream;
+          await _bindVideoRenderer(
+            remoteScreenRenderer,
+            _remoteScreenStream!,
+            trackId: event.track.id,
+          );
           remoteHasSeparateScreenTrack = true;
           remoteIsScreenSharing = true;
           _log(
@@ -1313,34 +1342,43 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           );
         } else {
           if (incomingStream != null) {
-            remoteRenderer.srcObject = incomingStream;
             _remoteStream = incomingStream;
           } else {
             _remoteStream ??= await createLocalMediaStream('brisk_remote');
             await _remoteStream!.addTrack(event.track);
-            remoteRenderer.srcObject = _remoteStream;
           }
+          _remoteVideoTrackId = event.track.id;
+          await _bindVideoRenderer(
+            remoteRenderer,
+            _remoteStream!,
+            trackId: event.track.id,
+          );
           hasRemoteStream = true;
+          _scheduleRemoteVideoRebindIfNeeded();
           _updateMiniFrameTimer();
         }
       } else {
-        // Audio track: avoid overwriting an active primary webcam stream.
+        // Audio track: NEVER overwrite an active video stream or track binding
+        // on remoteRenderer (on Windows Unified Plan, an audio onTrack event
+        // carries a stream snapshot whose Dart video track list can be empty).
         final isScreenStreamAudio = incomingStream != null &&
             _remoteScreenStreamId != null &&
             incomingStream.id == _remoteScreenStreamId;
         if (!isScreenStreamAudio) {
-          if (incomingStream != null) {
-            final current = remoteRenderer.srcObject;
-            final currentHasVideo =
-                current != null && current.getVideoTracks().isNotEmpty;
-            if (!currentHasVideo || current.id == incomingStream.id) {
-              remoteRenderer.srcObject = incomingStream;
+          final current = remoteRenderer.srcObject;
+          final currentHasVideo = _remoteVideoTrackId != null ||
+              (current != null && current.getVideoTracks().isNotEmpty);
+          if (!currentHasVideo) {
+            if (incomingStream != null) {
               _remoteStream = incomingStream;
+              await _bindVideoRenderer(remoteRenderer, incomingStream);
+            } else {
+              _remoteStream ??= await createLocalMediaStream('brisk_remote');
+              await _remoteStream!.addTrack(event.track);
+              if (remoteRenderer.srcObject == null) {
+                await _bindVideoRenderer(remoteRenderer, _remoteStream!);
+              }
             }
-          } else {
-            _remoteStream ??= await createLocalMediaStream('brisk_remote');
-            await _remoteStream!.addTrack(event.track);
-            remoteRenderer.srcObject ??= _remoteStream;
           }
         }
       }
@@ -1377,17 +1415,50 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       if (matchesExplicitScreen || isDistinctSecondVideo) {
         _remoteScreenStream = stream;
         _remoteScreenStreamId ??= stream.id;
-        _remoteScreenTrackId = stream.getVideoTracks().firstOrNull?.id;
-        remoteScreenRenderer.srcObject = stream;
+        _remoteScreenTrackId =
+            stream.getVideoTracks().firstOrNull?.id ?? _remoteScreenTrackId;
+        unawaited(
+          _bindVideoRenderer(
+            remoteScreenRenderer,
+            stream,
+            trackId: _remoteScreenTrackId,
+          ),
+        );
         remoteHasSeparateScreenTrack = true;
         remoteIsScreenSharing = true;
-      } else {
+      } else if (hasVideo) {
         _remoteStream = stream;
-        remoteRenderer.srcObject = stream;
-        if (hasVideo) {
-          hasRemoteStream = true;
-          _updateMiniFrameTimer();
-        }
+        _remoteVideoTrackId =
+            stream.getVideoTracks().firstOrNull?.id ?? _remoteVideoTrackId;
+        unawaited(
+          _bindVideoRenderer(
+            remoteRenderer,
+            stream,
+            trackId: _remoteVideoTrackId,
+          ),
+        );
+        hasRemoteStream = true;
+        _scheduleRemoteVideoRebindIfNeeded();
+        _updateMiniFrameTimer();
+      } else if (_remoteVideoTrackId != null &&
+          _remoteStream != null &&
+          stream.id == _remoteStream!.id) {
+        // On Windows flutter_webrtc, OnTrack fires BEFORE OnAddStream registers
+        // the stream in C++ remote_streams_. Now that OnAddStream has populated
+        // remote_streams_[stream.id], re-bind remoteRenderer with our preserved
+        // _remoteStream (which retains the Dart video track) and _remoteVideoTrackId.
+        unawaited(
+          _bindVideoRenderer(
+            remoteRenderer,
+            _remoteStream!,
+            trackId: _remoteVideoTrackId,
+          ),
+        );
+        _scheduleRemoteVideoRebindIfNeeded();
+        _updateMiniFrameTimer();
+      } else if (!existingHasVideo && _remoteVideoTrackId == null) {
+        _remoteStream = stream;
+        unawaited(_bindVideoRenderer(remoteRenderer, stream));
       }
       notifyListeners();
     };
@@ -1409,6 +1480,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
               ? reconcileAndReassertDevices(reassertActive: true)
               : _applySavedAudioSelections(),
         );
+        _schedulePostConnectDeviceReassert();
+        _scheduleRemoteVideoRebindIfNeeded();
         _startTimers();
         _syncMini();
         _setStatus('Connected');
@@ -1443,6 +1516,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
               ? reconcileAndReassertDevices(reassertActive: true)
               : _applySavedAudioSelections(),
         );
+        _schedulePostConnectDeviceReassert();
+        _scheduleRemoteVideoRebindIfNeeded();
         _startTimers();
         _syncMini();
         _setStatus('Connected');
@@ -1588,22 +1663,62 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _bindVideoRenderer(
+    RTCVideoRenderer renderer,
+    MediaStream stream, {
+    String? trackId,
+  }) async {
+    if (!_renderersReady) return;
+    try {
+      if (trackId != null && trackId.isNotEmpty) {
+        await renderer.setSrcObject(stream: stream, trackId: trackId);
+      } else {
+        renderer.srcObject = stream;
+      }
+    } catch (_) {
+      try {
+        renderer.srcObject = stream;
+      } catch (_) {}
+    }
+  }
+
+  void _scheduleRemoteVideoRebindIfNeeded() {
+    if (!_renderersReady || _disposed || !isInCall) return;
+    _remoteVideoRebindTimer?.cancel();
+    _remoteVideoRebindTimer = Timer(const Duration(milliseconds: 400), () {
+      if (_disposed || !isInCall || !_renderersReady) return;
+      final stream = _remoteStream;
+      if (stream == null || !hasRemoteStream) return;
+      final val = remoteRenderer.value;
+      if (val.width <= 0 || val.height <= 0) {
+        _log('Re-binding remote video renderer (stream=${stream.id} track=$_remoteVideoTrackId)');
+        unawaited(
+          _bindVideoRenderer(
+            remoteRenderer,
+            stream,
+            trackId: _remoteVideoTrackId,
+          ),
+        );
+      }
+    });
+  }
+
+  void _schedulePostConnectDeviceReassert() {
+    if (_disposed || !isInCall || _platform != CallAudioPlatform.windows) return;
+    _postConnectDeviceReassertTimer?.cancel();
+    _postConnectDeviceReassertTimer = Timer(const Duration(milliseconds: 600), () {
+      if (_disposed || !isInCall) return;
+      unawaited(_applySavedAudioSelections());
+    });
+  }
+
   Future<void> _preferHardwareVideoCodec(RTCPeerConnection pc) async {
     try {
       final caps = await getRtpSenderCapabilities('video');
       final allCodecs = caps.codecs ?? const [];
       if (allCodecs.isEmpty) return;
-      final h264 = <RTCRtpCodecCapability>[];
-      final others = <RTCRtpCodecCapability>[];
-      for (final c in allCodecs) {
-        if (c.mimeType.toLowerCase() == 'video/h264') {
-          h264.add(c);
-        } else {
-          others.add(c);
-        }
-      }
-      if (h264.isEmpty) return;
-      final ordered = [...h264, ...others];
+      final ordered = CallAudioConfig.orderVideoCodecPreferences(allCodecs);
+      if (ordered.isEmpty) return;
       final transceivers = await pc.getTransceivers();
       for (final t in transceivers) {
         if (t.sender.track?.kind == 'video') {
@@ -1661,6 +1776,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     final primary = CallAudioConfig.buildMediaConstraints(
       video: video,
       audioDeviceId: selectedAudioInputId,
+      audioOutputDeviceId: selectedAudioOutputId,
       videoDeviceId: selectedVideoInputId,
       platform: _platform,
     );
@@ -1669,26 +1785,40 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       stream = await _getUserMedia(primary);
     } catch (e) {
       debugPrint(
-        '[BRISK_CALL] getUserMedia primary failed ($e), falling back to minimal audio/video constraints',
+        '[BRISK_CALL] getUserMedia primary failed ($e), retrying with preferred devices & relaxed sample format',
       );
       try {
         stream = await _getUserMedia({
           'audio': CallAudioConfig.buildAudioConstraints(
-            deviceId: null,
+            deviceId: selectedAudioInputId,
+            outputDeviceId: selectedAudioOutputId,
             platform: _platform,
             includeSampleFormat: false,
           ),
           'video': video,
         });
       } catch (_) {
-        stream = await _getUserMedia({
-          'audio': CallAudioConfig.buildAudioConstraints(
-            deviceId: null,
-            platform: _platform,
-            includeSampleFormat: false,
-          ),
-          'video': false,
-        });
+        try {
+          stream = await _getUserMedia({
+            'audio': CallAudioConfig.buildAudioConstraints(
+              deviceId: null,
+              outputDeviceId: selectedAudioOutputId,
+              platform: _platform,
+              includeSampleFormat: false,
+            ),
+            'video': video,
+          });
+        } catch (_) {
+          stream = await _getUserMedia({
+            'audio': CallAudioConfig.buildAudioConstraints(
+              deviceId: null,
+              outputDeviceId: selectedAudioOutputId,
+              platform: _platform,
+              includeSampleFormat: false,
+            ),
+            'video': false,
+          });
+        }
       }
     }
     for (final audioTrack in stream.getAudioTracks()) {
@@ -1698,6 +1828,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _applySavedAudioSelections() async {
+    await _ensureDevicePrefsLoaded();
+    _syncSelectedDevicesFromPreferences();
     final savedIn = selectedAudioInputId;
     if (savedIn != null &&
         audioInputDevices.any((d) => d.deviceId == savedIn)) {
@@ -1745,9 +1877,11 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       speakerphoneOn = video;
       micMuted = false;
       remoteMuted = false;
+      remoteVideoMuted = false;
       screenSharing = false;
       remoteIsScreenSharing = false;
       remoteHasSeparateScreenTrack = false;
+      _remoteVideoTrackId = null;
       _remoteScreenStreamId = null;
       _remoteScreenTrackId = null;
       _remoteScreenStream = null;
@@ -1852,8 +1986,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       speakerphoneOn = answerVideo;
       micMuted = false;
       remoteMuted = false;
+      remoteVideoMuted = false;
       remoteIsScreenSharing = false;
       remoteHasSeparateScreenTrack = false;
+      _remoteVideoTrackId = null;
       _remoteScreenStreamId = null;
       _remoteScreenTrackId = null;
       _remoteScreenStream = null;
@@ -2380,23 +2516,23 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     String deviceId, {
     bool persistPreference = true,
   }) async {
+    Future<void>? persistFuture;
     if (persistPreference) {
       _preferredVideoInputId = deviceId;
       _preferredVideoInputLabel =
           _labelForDevice(videoDevices, deviceId) ?? _preferredVideoInputLabel;
-      unawaited(
-        _persistPreferredDevice(
-          idKey: _kPrefVideoInputId,
-          labelKey: _kPrefVideoInputLabel,
-          deviceId: deviceId,
-          label: _preferredVideoInputLabel,
-        ),
+      persistFuture = _persistPreferredDevice(
+        idKey: _kPrefVideoInputId,
+        labelKey: _kPrefVideoInputLabel,
+        deviceId: deviceId,
+        label: _preferredVideoInputLabel,
       );
     }
     final pc = _pc;
     if (pc == null) {
       selectedVideoInputId = deviceId;
       notifyListeners();
+      if (persistFuture != null) await persistFuture;
       return;
     }
     try {
@@ -2440,8 +2576,10 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       }
       selectedVideoInputId = deviceId;
       notifyListeners();
+      if (persistFuture != null) await persistFuture;
     } catch (e) {
       _log('switchVideoDevice ERR: $e');
+      if (persistFuture != null) await persistFuture;
     }
   }
 
@@ -2461,6 +2599,7 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     bool? nextRemoteMuted;
+    bool? nextRemoteVideoMuted;
     final meta = content['sdp_stream_metadata'];
     if (meta is Map<String, dynamic>) {
       for (final entry in meta.entries) {
@@ -2470,8 +2609,13 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           if (purpose == 'm.screenshare') {
             sharing = true;
             detectedScreenStreamId ??= entry.key;
-          } else if (value['audio_muted'] is bool) {
-            nextRemoteMuted = value['audio_muted'] as bool;
+          } else {
+            if (value['audio_muted'] is bool) {
+              nextRemoteMuted = value['audio_muted'] as bool;
+            }
+            if (value['video_muted'] is bool) {
+              nextRemoteVideoMuted = value['video_muted'] as bool;
+            }
           }
         }
       }
@@ -2522,6 +2666,11 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     if (nextRemoteMuted != null && remoteMuted != nextRemoteMuted) {
       remoteMuted = nextRemoteMuted;
       _log('remoteMuted=$remoteMuted');
+      changed = true;
+    }
+    if (nextRemoteVideoMuted != null && remoteVideoMuted != nextRemoteVideoMuted) {
+      remoteVideoMuted = nextRemoteVideoMuted;
+      _log('remoteVideoMuted=$remoteVideoMuted');
       changed = true;
     }
     if (changed) notifyListeners();
@@ -3039,10 +3188,26 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       String? audioCodecId;
       String? audioCodecMime;
       int? audioSampleRate;
+      String? videoOutCodecId;
+      String? videoOutCodecMime;
+      String? videoOutCodecFmtp;
+      String? videoInCodecId;
+      String? videoInCodecMime;
+      String? videoInCodecFmtp;
 
       int outW = 0;
       int outH = 0;
       double outFps = 0;
+      int inW = 0;
+      int inH = 0;
+      double inFps = 0;
+      int videoBytesRx = 0;
+      int videoBytesTx = 0;
+      int? videoFramesReceived;
+      int? videoFramesDecoded;
+      int? videoKeyFramesDecoded;
+      int? videoPacketsReceived;
+      int? videoPacketsLost;
       String? qualityLimit;
       for (final r in reports) {
         final kind = r.values['kind'] ?? r.values['mediaType'];
@@ -3066,6 +3231,27 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
             final totalSamples = (r.values['totalSamplesReceived'] as num?)?.toInt();
             if (totalSamples != null) totalSamplesReceived = totalSamples;
             audioCodecId ??= r.values['codecId'] as String?;
+          } else if (kind == 'video') {
+            videoBytesRx += rx;
+            final fw = (r.values['frameWidth'] as num?)?.toInt() ?? 0;
+            final fh = (r.values['frameHeight'] as num?)?.toInt() ?? 0;
+            if (fw > 0 && fh > 0) {
+              inW = fw;
+              inH = fh;
+            }
+            final fps = (r.values['framesPerSecond'] as num?)?.toDouble();
+            if (fps != null && fps > 0) inFps = fps;
+            final fr = (r.values['framesReceived'] as num?)?.toInt();
+            if (fr != null) videoFramesReceived = (videoFramesReceived ?? 0) + fr;
+            final fd = (r.values['framesDecoded'] as num?)?.toInt();
+            if (fd != null) videoFramesDecoded = (videoFramesDecoded ?? 0) + fd;
+            final kf = (r.values['keyFramesDecoded'] as num?)?.toInt();
+            if (kf != null) videoKeyFramesDecoded = (videoKeyFramesDecoded ?? 0) + kf;
+            final pr = (r.values['packetsReceived'] as num?)?.toInt();
+            if (pr != null) videoPacketsReceived = (videoPacketsReceived ?? 0) + pr;
+            final pl = (r.values['packetsLost'] as num?)?.toInt();
+            if (pl != null) videoPacketsLost = (videoPacketsLost ?? 0) + pl;
+            videoInCodecId ??= r.values['codecId'] as String?;
           }
         } else if (r.type == 'outbound-rtp') {
           final tx = (r.values['bytesSent'] as num?)?.toInt() ?? 0;
@@ -3074,10 +3260,12 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
             audioBytesTx += tx;
             audioCodecId ??= r.values['codecId'] as String?;
           } else if (kind == 'video') {
+            videoBytesTx += tx;
             outW = (r.values['frameWidth'] as num?)?.toInt() ?? outW;
             outH = (r.values['frameHeight'] as num?)?.toInt() ?? outH;
             outFps = (r.values['framesPerSecond'] as num?)?.toDouble() ?? outFps;
             qualityLimit = r.values['qualityLimitationReason'] as String?;
+            videoOutCodecId ??= r.values['codecId'] as String?;
           }
         } else if (r.type == 'media-source' && kind == 'audio') {
           audioLevel ??= (r.values['audioLevel'] as num?)?.toDouble();
@@ -3091,9 +3279,18 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           localCandType = r.values['candidateType'] as String?;
         } else if (remoteCandId != null && r.id == remoteCandId) {
           remoteCandType = r.values['candidateType'] as String?;
-        } else if (audioCodecId != null && r.id == audioCodecId) {
+        }
+        if (audioCodecId != null && r.id == audioCodecId) {
           audioCodecMime = r.values['mimeType'] as String?;
           audioSampleRate = (r.values['clockRate'] as num?)?.toInt();
+        }
+        if (videoOutCodecId != null && r.id == videoOutCodecId) {
+          videoOutCodecMime = r.values['mimeType'] as String?;
+          videoOutCodecFmtp = r.values['sdpFmtpLine'] as String?;
+        }
+        if (videoInCodecId != null && r.id == videoInCodecId) {
+          videoInCodecMime = r.values['mimeType'] as String?;
+          videoInCodecFmtp = r.values['sdpFmtpLine'] as String?;
         }
       }
 
@@ -3103,10 +3300,19 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           ((audioBytesRx - _lastAudioBytesReceived).clamp(0, 1 << 30) * 8) / 3000.0;
       final audioTxKbps =
           ((audioBytesTx - _lastAudioBytesSent).clamp(0, 1 << 30) * 8) / 3000.0;
+      final videoRxKbps =
+          ((videoBytesRx - _lastVideoBytesReceived).clamp(0, 1 << 30) * 8) / 3000.0;
+      final videoTxKbps =
+          ((videoBytesTx - _lastVideoBytesSent).clamp(0, 1 << 30) * 8) / 3000.0;
       _lastBytesReceived = bytesRx;
       _lastBytesSent = bytesTx;
       _lastAudioBytesReceived = audioBytesRx;
       _lastAudioBytesSent = audioBytesTx;
+      _lastVideoBytesReceived = videoBytesRx;
+      _lastVideoBytesSent = videoBytesTx;
+
+      final remRendW = remoteRenderer.value.width.toInt();
+      final remRendH = remoteRenderer.value.height.toInt();
 
       audioDiagnostics = CallAudioDiagnostics(
         rxKbps: audioRxKbps,
@@ -3125,14 +3331,19 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
       final candLabel = localCandType ?? '?';
+      final outCodecShort = videoOutCodecMime?.replaceFirst(RegExp(r'^video/', caseSensitive: false), '');
+      final inCodecShort = videoInCodecMime?.replaceFirst(RegExp(r'^video/', caseSensitive: false), '');
       final resLabel = (outW > 0 && outH > 0)
-          ? ' · ${outW}x$outH@${outFps.toStringAsFixed(0)}${qualityLimit != null && qualityLimit != 'none' ? ' ($qualityLimit)' : ''}'
+          ? ' · TXV ${outW}x$outH@${outFps.toStringAsFixed(0)}${outCodecShort != null ? '($outCodecShort)' : ''}${qualityLimit != null && qualityLimit != 'none' ? ' [$qualityLimit]' : ''}'
           : '';
+      final inResLabel = (inW > 0 && inH > 0)
+          ? ' · RXV ${inW}x$inH@${inFps.toStringAsFixed(0)}${inCodecShort != null ? '($inCodecShort)' : ''}'
+          : (inCodecShort != null ? ' · RXV 0x0($inCodecShort dec=${videoFramesDecoded ?? 0})' : '');
       final audLabel = (audioBytesRx > 0 || audioBytesTx > 0 || audioJitterMs > 0)
           ? ' · AUD ${audioRxKbps.toStringAsFixed(0)}/${audioTxKbps.toStringAsFixed(0)}k jit:${audioJitterMs.toStringAsFixed(0)}ms loss:$audioPacketsLost'
           : '';
       mediaStats =
-          'RX ${rxKbps.toStringAsFixed(0)}k · TX ${txKbps.toStringAsFixed(0)}k$resLabel$audLabel · $candLabel · ${rttMs.toStringAsFixed(0)}ms';
+          'RX ${rxKbps.toStringAsFixed(0)}k · TX ${txKbps.toStringAsFixed(0)}k$resLabel$inResLabel$audLabel · $candLabel · ${rttMs.toStringAsFixed(0)}ms';
       diagnosticsRecorder.recordSample(
         CallDiagnosticsSample(
           timestampUtc: DateTime.now().toUtc().toIso8601String(),
@@ -3150,9 +3361,25 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
           remoteCandidateType: remoteCandType,
           audioCodec: audioCodecMime,
           audioSampleRate: audioSampleRate,
+          videoOutCodec: videoOutCodecMime,
+          videoOutCodecFmtp: videoOutCodecFmtp,
           videoOutWidth: outW > 0 ? outW : null,
           videoOutHeight: outH > 0 ? outH : null,
           videoOutFps: outFps > 0 ? outFps : null,
+          videoTxKbps: videoTxKbps > 0 ? videoTxKbps : null,
+          videoInCodec: videoInCodecMime,
+          videoInCodecFmtp: videoInCodecFmtp,
+          videoInWidth: inW > 0 ? inW : null,
+          videoInHeight: inH > 0 ? inH : null,
+          videoInFps: inFps > 0 ? inFps : null,
+          videoRxKbps: videoRxKbps > 0 ? videoRxKbps : null,
+          videoFramesReceived: videoFramesReceived,
+          videoFramesDecoded: videoFramesDecoded,
+          videoKeyFramesDecoded: videoKeyFramesDecoded,
+          videoPacketsReceived: videoPacketsReceived,
+          videoPacketsLost: videoPacketsLost,
+          remoteRendererWidth: isVideo ? remRendW : null,
+          remoteRendererHeight: isVideo ? remRendH : null,
           qualityLimitationReason: qualityLimit,
         ),
       );
@@ -3213,36 +3440,44 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     _statsTimer = null;
     _candidateFlushTimer?.cancel();
     _candidateFlushTimer = null;
+    _remoteVideoRebindTimer?.cancel();
+    _remoteVideoRebindTimer = null;
+    _postConnectDeviceReassertTimer?.cancel();
+    _postConnectDeviceReassertTimer = null;
     _miniWindowOpen = false;
     _stopMiniFrameTimer();
     unawaited(soundService.stopCallAudio());
     unawaited(notificationService.cancelCallNotifications(callId: finishedCallId));
 
-    await miniWindowService.hideMiniWindow();
-    await _stopAndroidScreenShareService();
-    if (enablePlatformAudioSession) {
-      await CallAudioConfig.clearAudioSession(platform: _platform);
+    // Snapshot native handles & immediately reset call UI state so the call
+    // screen ALWAYS dismisses cleanly even if any platform WebRTC teardown
+    // throws or rejects (e.g., Windows streamDispose on remote streams).
+    final pc = _pc;
+    _pc = null;
+    if (pc != null) {
+      pc.onIceCandidate = null;
+      pc.onIceGatheringState = null;
+      pc.onTrack = null;
+      pc.onRemoveTrack = null;
+      pc.onAddStream = null;
+      pc.onIceConnectionState = null;
+      pc.onConnectionState = null;
     }
 
-    for (final t in _screenStream?.getTracks() ?? const <MediaStreamTrack>[]) {
-      t.onEnded = null;
-      await t.stop();
-    }
-    await _screenStream?.dispose();
+    final screenStream = _screenStream;
     _screenStream = null;
     _screenSender = null;
     _screenShareReplacedTrack = false;
 
-    for (final t in _localStream?.getTracks() ?? const <MediaStreamTrack>[]) {
-      t.onEnded = null;
-      await t.stop();
-    }
-    await _localStream?.dispose();
+    final localStream = _localStream;
     _localStream = null;
-    await _remoteStream?.dispose();
+
+    final remoteStream = _remoteStream;
     _remoteStream = null;
+    final remoteScreenStream = _remoteScreenStream;
     _remoteScreenStream = null;
     _remoteVideoStreams.clear();
+    _remoteVideoTrackId = null;
     _remoteScreenStreamId = null;
     _remoteScreenTrackId = null;
     _peerSupportsDualVideo = false;
@@ -3250,16 +3485,6 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     _iceRestartInFlight = false;
     _iceRestartAttempts = 0;
     _lastIceRestartMs = 0;
-
-    await _pc?.close();
-    _pc = null;
-
-    if (_renderersReady) {
-      localRenderer.srcObject = null;
-      remoteRenderer.srcObject = null;
-      screenRenderer.srcObject = null;
-      remoteScreenRenderer.srcObject = null;
-    }
 
     _pendingOutgoingCandidates.clear();
     _pendingRemoteCandidates.clear();
@@ -3273,6 +3498,8 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     _lastBytesSent = 0;
     _lastAudioBytesReceived = 0;
     _lastAudioBytesSent = 0;
+    _lastVideoBytesReceived = 0;
+    _lastVideoBytesSent = 0;
     mediaStats = '';
     audioDiagnostics = const CallAudioDiagnostics();
 
@@ -3281,14 +3508,17 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
     _callStartTs = null;
     _peerUserId = null;
     networkQuality = NetworkQuality.unknown;
+    isVideo = false;
     screenSharing = false;
     remoteIsScreenSharing = false;
     remoteHasSeparateScreenTrack = false;
     cameraEnabled = false;
     micMuted = false;
     remoteMuted = false;
+    remoteVideoMuted = false;
     speakerphoneOn = false;
     isGroupCall = false;
+    stageExpanded = true;
     activeReactions.clear();
     statusDetail = '';
     errorMessage = error;
@@ -3298,7 +3528,102 @@ class CallController extends ChangeNotifier with WidgetsBindingObserver {
       callId = null;
       peerName = null;
     }
+
+    // Notify UI immediately before async platform cleanup so hanging up can
+    // never leave the call overlay frozen on screen.
     if (notify) notifyListeners();
+
+    try {
+      await miniWindowService.hideMiniWindow();
+    } catch (e) {
+      _log('_cleanup hideMiniWindow err: $e');
+    }
+    try {
+      await _stopAndroidScreenShareService();
+    } catch (e) {
+      _log('_cleanup stopAndroidScreenShare err: $e');
+    }
+    if (enablePlatformAudioSession) {
+      try {
+        await CallAudioConfig.clearAudioSession(platform: _platform);
+      } catch (e) {
+        _log('_cleanup clearAudioSession err: $e');
+      }
+    }
+
+    if (_renderersReady) {
+      for (final renderer in [
+        localRenderer,
+        remoteRenderer,
+        screenRenderer,
+        remoteScreenRenderer,
+      ]) {
+        try {
+          renderer.srcObject = null;
+        } catch (e) {
+          _log('_cleanup renderer clear err: $e');
+        }
+      }
+    }
+
+    for (final t in screenStream?.getTracks() ?? const <MediaStreamTrack>[]) {
+      t.onEnded = null;
+      try {
+        await t.stop();
+      } catch (e) {
+        _log('_cleanup screen track stop err: $e');
+      }
+    }
+    if (screenStream != null && screenStream.ownerTag == 'local') {
+      try {
+        await screenStream.dispose();
+      } catch (e) {
+        _log('_cleanup screenStream dispose err: $e');
+      }
+    }
+
+    for (final t in localStream?.getTracks() ?? const <MediaStreamTrack>[]) {
+      t.onEnded = null;
+      try {
+        await t.stop();
+      } catch (e) {
+        _log('_cleanup local track stop err: $e');
+      }
+    }
+    if (localStream != null && localStream.ownerTag == 'local') {
+      try {
+        await localStream.dispose();
+      } catch (e) {
+        _log('_cleanup localStream dispose err: $e');
+      }
+    }
+
+    // Never call dispose() on peer-owned remote streams (ownerTag != 'local'):
+    // on Windows flutter_webrtc, streamDispose only searches local_streams_ and
+    // throws PlatformException("MediaStreamDisposeFailed"). Only dispose
+    // locally created fallback wrapper streams.
+    if (remoteStream != null && remoteStream.ownerTag == 'local') {
+      try {
+        await remoteStream.dispose();
+      } catch (e) {
+        _log('_cleanup remoteStream dispose err: $e');
+      }
+    }
+    if (remoteScreenStream != null && remoteScreenStream.ownerTag == 'local') {
+      try {
+        await remoteScreenStream.dispose();
+      } catch (e) {
+        _log('_cleanup remoteScreenStream dispose err: $e');
+      }
+    }
+
+    if (pc != null) {
+      try {
+        await pc.close();
+      } catch (e) {
+        _log('_cleanup pc.close err: $e');
+      }
+    }
   }
 
   @override

@@ -361,12 +361,25 @@ class AudioDeviceUtils {
         .toList();
 
     // 1. Filter to target kind and deduplicate identical deviceIds.
+    // On Windows WASAPI, libwebrtc often emits "Default - <Device>" and
+    // "Communications - <Device>" BEFORE the physical "<Device>" using the
+    // exact same GUID. Always prefer the non-virtual hardware entry when two
+    // entries share a deviceId so the physical device isn't misclassified as
+    // a virtual alias and dropped.
     final byId = <String, MediaDeviceInfo>{};
     for (final d in rawDevices) {
       if (d.kind != kind) continue;
       final existing = byId[d.deviceId];
-      if (existing == null ||
-          (existing.label.trim().isEmpty && d.label.trim().isNotEmpty)) {
+      if (existing == null) {
+        byId[d.deviceId] = d;
+        continue;
+      }
+      final existingIsVirtual = _isVirtualLabel(existing.label);
+      final candidateIsVirtual = _isVirtualLabel(d.label);
+      final existingEmpty = existing.label.trim().isEmpty;
+      final candidateNonEmpty = d.label.trim().isNotEmpty;
+      if ((existingIsVirtual && !candidateIsVirtual && candidateNonEmpty) ||
+          (existingEmpty && candidateNonEmpty)) {
         byId[d.deviceId] = d;
       }
     }

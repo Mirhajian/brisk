@@ -57,7 +57,7 @@ void main() {
 
   group('version constants & semver comparison', () {
     test('constants match expected release identity', () {
-      expect(kBriskAppVersion, '1.5.0+8');
+      expect(kBriskAppVersion, '1.5.0+9');
       expect(kBriskAppVersionName, '1.5.0');
       expect(kBriskGithubRepo, 'Mirhajian/brisk');
     });

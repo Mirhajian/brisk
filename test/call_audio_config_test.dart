@@ -1,3 +1,4 @@
+import 'package:brisk/services/audio_device_utils.dart';
 import 'package:brisk/services/call_audio_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -174,6 +175,98 @@ void main() {
         appleVideo.appleAudioCategoryOptions!
             .contains(AppleAudioCategoryOption.defaultToSpeaker),
         isTrue,
+      );
+    });
+
+    test('Windows audio constraints pass both input sourceId and output deviceId', () {
+      final win = CallAudioConfig.buildAudioConstraints(
+        deviceId: '{0.0.1.00000000}.{mic-guid}',
+        outputDeviceId: '{0.0.0.00000000}.{spk-guid}',
+        platform: CallAudioPlatform.windows,
+      );
+      expect(win['optional'], [
+        {'sourceId': '{0.0.1.00000000}.{mic-guid}'},
+      ]);
+      expect(win['deviceId'], '{0.0.0.00000000}.{spk-guid}');
+
+      // Virtual output aliases are omitted.
+      final winVirtualOut = CallAudioConfig.buildAudioConstraints(
+        deviceId: '{0.0.1.00000000}.{mic-guid}',
+        outputDeviceId: 'default',
+        platform: CallAudioPlatform.windows,
+      );
+      expect(winVirtualOut.containsKey('deviceId'), isFalse);
+    });
+
+    test('orderVideoCodecPreferences puts Constrained Baseline H.264 and VP8 ahead of High Profile H.264', () {
+      final codecs = [
+        RTCRtpCodecCapability(
+          clockRate: 90000,
+          mimeType: 'video/H264',
+          sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c32',
+        ),
+        RTCRtpCodecCapability(
+          clockRate: 90000,
+          mimeType: 'video/H264',
+          sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+        ),
+        RTCRtpCodecCapability(clockRate: 90000, mimeType: 'video/VP8'),
+        RTCRtpCodecCapability(clockRate: 90000, mimeType: 'video/VP9'),
+        RTCRtpCodecCapability(clockRate: 90000, mimeType: 'video/rtx'),
+      ];
+      final ordered = CallAudioConfig.orderVideoCodecPreferences(codecs);
+      expect(ordered.map((c) => c.mimeType).toList(), [
+        'video/H264',
+        'video/VP8',
+        'video/VP9',
+        'video/H264',
+        'video/rtx',
+      ]);
+      expect(ordered.first.sdpFmtpLine, contains('42e01f'));
+      expect(ordered[3].sdpFmtpLine, contains('640c32'));
+    });
+
+    test('AudioDeviceUtils prefers concrete Windows hardware entry when Default alias shares same GUID', () {
+      final raw = [
+        MediaDeviceInfo(
+          deviceId: '{0.0.1.00000000}.{realtek-guid}',
+          kind: 'audioinput',
+          label: 'Default - Microphone Array (Realtek)',
+        ),
+        MediaDeviceInfo(
+          deviceId: '{0.0.1.00000000}.{realtek-guid}',
+          kind: 'audioinput',
+          label: 'Communications - Microphone Array (Realtek)',
+        ),
+        MediaDeviceInfo(
+          deviceId: '{0.0.1.00000000}.{realtek-guid}',
+          kind: 'audioinput',
+          label: 'Microphone Array (Realtek)',
+        ),
+        MediaDeviceInfo(
+          deviceId: '{0.0.1.00000000}.{airpods-guid}',
+          kind: 'audioinput',
+          label: 'Headset (AirPods)',
+        ),
+      ];
+      final normalized = AudioDeviceUtils.normalizeAudioDevices(
+        raw,
+        kind: 'audioinput',
+        platform: CallAudioPlatform.windows,
+      );
+      expect(normalized.length, 2);
+      expect(
+        normalized.map((d) => d.deviceId),
+        containsAll([
+          '{0.0.1.00000000}.{realtek-guid}',
+          '{0.0.1.00000000}.{airpods-guid}',
+        ]),
+      );
+      expect(
+        normalized
+            .firstWhere((d) => d.deviceId == '{0.0.1.00000000}.{realtek-guid}')
+            .label,
+        'Microphone Array (Realtek)',
       );
     });
   });

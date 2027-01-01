@@ -35,9 +35,25 @@ class CallDiagnosticsSample {
     this.remoteCandidateType,
     this.audioCodec,
     this.audioSampleRate,
+    this.videoOutCodec,
+    this.videoOutCodecFmtp,
     this.videoOutWidth,
     this.videoOutHeight,
     this.videoOutFps,
+    this.videoTxKbps,
+    this.videoInCodec,
+    this.videoInCodecFmtp,
+    this.videoInWidth,
+    this.videoInHeight,
+    this.videoInFps,
+    this.videoRxKbps,
+    this.videoFramesReceived,
+    this.videoFramesDecoded,
+    this.videoKeyFramesDecoded,
+    this.videoPacketsReceived,
+    this.videoPacketsLost,
+    this.remoteRendererWidth,
+    this.remoteRendererHeight,
     this.qualityLimitationReason,
   });
 
@@ -56,9 +72,25 @@ class CallDiagnosticsSample {
   final String? remoteCandidateType;
   final String? audioCodec;
   final int? audioSampleRate;
+  final String? videoOutCodec;
+  final String? videoOutCodecFmtp;
   final int? videoOutWidth;
   final int? videoOutHeight;
   final double? videoOutFps;
+  final double? videoTxKbps;
+  final String? videoInCodec;
+  final String? videoInCodecFmtp;
+  final int? videoInWidth;
+  final int? videoInHeight;
+  final double? videoInFps;
+  final double? videoRxKbps;
+  final int? videoFramesReceived;
+  final int? videoFramesDecoded;
+  final int? videoKeyFramesDecoded;
+  final int? videoPacketsReceived;
+  final int? videoPacketsLost;
+  final int? remoteRendererWidth;
+  final int? remoteRendererHeight;
   final String? qualityLimitationReason;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -83,12 +115,47 @@ class CallDiagnosticsSample {
           'audioCodec': CallDiagnosticsService.redactSensitiveText(audioCodec!),
         if (audioSampleRate != null && audioSampleRate! > 0)
           'audioSampleRate': audioSampleRate,
+        if (videoOutCodec != null && videoOutCodec!.isNotEmpty)
+          'videoOutCodec':
+              CallDiagnosticsService.redactSensitiveText(videoOutCodec!),
+        if (videoOutCodecFmtp != null && videoOutCodecFmtp!.isNotEmpty)
+          'videoOutCodecFmtp':
+              CallDiagnosticsService.redactSensitiveText(videoOutCodecFmtp!),
         if (videoOutWidth != null && videoOutWidth! > 0)
           'videoOutWidth': videoOutWidth,
         if (videoOutHeight != null && videoOutHeight! > 0)
           'videoOutHeight': videoOutHeight,
         if (videoOutFps != null && videoOutFps! > 0)
           'videoOutFps': double.parse(videoOutFps!.toStringAsFixed(1)),
+        if (videoTxKbps != null && videoTxKbps! > 0)
+          'videoTxKbps': double.parse(videoTxKbps!.toStringAsFixed(1)),
+        if (videoInCodec != null && videoInCodec!.isNotEmpty)
+          'videoInCodec':
+              CallDiagnosticsService.redactSensitiveText(videoInCodec!),
+        if (videoInCodecFmtp != null && videoInCodecFmtp!.isNotEmpty)
+          'videoInCodecFmtp':
+              CallDiagnosticsService.redactSensitiveText(videoInCodecFmtp!),
+        if (videoInWidth != null && videoInWidth! > 0)
+          'videoInWidth': videoInWidth,
+        if (videoInHeight != null && videoInHeight! > 0)
+          'videoInHeight': videoInHeight,
+        if (videoInFps != null && videoInFps! > 0)
+          'videoInFps': double.parse(videoInFps!.toStringAsFixed(1)),
+        if (videoRxKbps != null && videoRxKbps! > 0)
+          'videoRxKbps': double.parse(videoRxKbps!.toStringAsFixed(1)),
+        if (videoFramesReceived != null)
+          'videoFramesReceived': videoFramesReceived,
+        if (videoFramesDecoded != null)
+          'videoFramesDecoded': videoFramesDecoded,
+        if (videoKeyFramesDecoded != null)
+          'videoKeyFramesDecoded': videoKeyFramesDecoded,
+        if (videoPacketsReceived != null)
+          'videoPacketsReceived': videoPacketsReceived,
+        if (videoPacketsLost != null) 'videoPacketsLost': videoPacketsLost,
+        if (remoteRendererWidth != null)
+          'remoteRendererWidth': remoteRendererWidth,
+        if (remoteRendererHeight != null)
+          'remoteRendererHeight': remoteRendererHeight,
         if (qualityLimitationReason != null &&
             qualityLimitationReason!.isNotEmpty)
           'qualityLimitationReason': CallDiagnosticsService.redactSensitiveText(

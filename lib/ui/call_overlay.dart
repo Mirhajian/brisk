@@ -519,13 +519,26 @@ _CallParticipantIdentity _resolveCallIdentity({
   );
 }
 
-bool _hasLiveVideoFrame(RTCVideoRenderer renderer, RTCVideoValue val) {
+bool _hasLiveVideoFrame(
+  RTCVideoRenderer renderer,
+  RTCVideoValue val, {
+  bool remoteVideoMuted = false,
+}) {
+  if (remoteVideoMuted) return false;
   final stream = renderer.srcObject;
   if (stream != null) {
     final tracks = stream.getVideoTracks();
-    if (tracks.isEmpty) return false;
-    final anyEnabledUnmuted = tracks.any((t) => t.enabled && t.muted != true);
-    if (!anyEnabledUnmuted) return false;
+    // Only hide the video if concrete tracks exist and ALL of them are
+    // explicitly disabled or muted. On Windows Unified Plan, a remote
+    // MediaStreamNative wrapper can briefly report an empty Dart video track
+    // list even while C++ FlutterVideoRenderer is actively rendering frames
+    // (val.renderVideo && val.width > 0 && val.height > 0).
+    if (tracks.isNotEmpty) {
+      final anyEnabledUnmuted = tracks.any((t) => t.enabled && t.muted != true);
+      if (!anyEnabledUnmuted) return false;
+    } else if (!val.renderVideo || val.width <= 0 || val.height <= 0) {
+      return false;
+    }
   }
   return val.renderVideo && val.width > 0 && val.height > 0;
 }
@@ -854,8 +867,12 @@ class _FullCallStage extends StatelessWidget {
     final cs = _CallStrings.of(context);
     final isPipMode = size.height < 280 || size.width < 280;
     if (isPipMode) {
-      final hasRemoteFrame =
-          _hasRemoteVideo && _hasLiveVideoFrame(call.remoteRenderer, call.remoteRenderer.value);
+      final hasRemoteFrame = _hasRemoteVideo &&
+          _hasLiveVideoFrame(
+            call.remoteRenderer,
+            call.remoteRenderer.value,
+            remoteVideoMuted: call.remoteVideoMuted,
+          );
       final hasLocalFrame =
           _hasLocalCamera && _hasLiveVideoFrame(call.localRenderer, call.localRenderer.value);
       final Widget pipBody;
@@ -1414,8 +1431,12 @@ class _FullCallStage extends StatelessWidget {
     final localLabel = identity.localDisplayName;
     final remoteSpeaking = connected && !call.remoteMuted;
     final localSpeaking = connected && !call.micMuted;
-    final remoteLiveVideo =
-        _hasRemoteVideo && _hasLiveVideoFrame(call.remoteRenderer, remoteVal);
+    final remoteLiveVideo = _hasRemoteVideo &&
+        _hasLiveVideoFrame(
+          call.remoteRenderer,
+          remoteVal,
+          remoteVideoMuted: call.remoteVideoMuted,
+        );
     final localLiveVideo =
         _hasLocalCamera && _hasLiveVideoFrame(call.localRenderer, localVal);
 

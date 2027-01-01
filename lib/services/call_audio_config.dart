@@ -51,11 +51,13 @@ class CallAudioConfig {
   ///   keys and Chromium/libwebrtc `goog*` keys (critical on Windows where
   ///   `flutter_webrtc` 1.8.0 defaults `highpass_filter` to `false`).
   /// - Targets 48 kHz mono capture matching Opus voice encoding.
-  /// - Uses `optional: [{'sourceId': id}]` on Windows (per `flutter_webrtc`
-  ///   `GetUserAudio`) and flat String `deviceId` on macOS/iOS/Android. Never
-  ///   emits `{'exact': id}` on Windows or Darwin.
+  /// - Uses `optional: [{'sourceId': id}]` for audio input on Windows (per
+  ///   `flutter_webrtc` `GetUserAudio`), `deviceId` for Windows audio output
+  ///   (`SetPlayoutDevice`), and flat String `deviceId` on macOS/iOS/Android.
+  ///   Never emits `{'exact': id}` on Windows or Darwin.
   static Map<String, dynamic> buildAudioConstraints({
     String? deviceId,
+    String? outputDeviceId,
     CallAudioPlatform? platform,
     bool includeSampleFormat = true,
   }) {
@@ -83,6 +85,10 @@ class CallAudioConfig {
       } else {
         constraints['deviceId'] = id;
       }
+    }
+
+    if (target == CallAudioPlatform.windows && _isConcreteDeviceId(outputDeviceId)) {
+      constraints['deviceId'] = outputDeviceId!.trim();
     }
 
     return constraints;
@@ -147,6 +153,7 @@ class CallAudioConfig {
   static Map<String, dynamic> buildMediaConstraints({
     required bool video,
     String? audioDeviceId,
+    String? audioOutputDeviceId,
     String? videoDeviceId,
     CallAudioPlatform? platform,
     bool includeSampleFormat = true,
@@ -154,6 +161,7 @@ class CallAudioConfig {
       <String, dynamic>{
         'audio': buildAudioConstraints(
           deviceId: audioDeviceId,
+          outputDeviceId: audioOutputDeviceId,
           platform: platform,
           includeSampleFormat: includeSampleFormat,
         ),
@@ -164,6 +172,50 @@ class CallAudioConfig {
               )
             : false,
       };
+
+  /// Orders video sender codecs for cross-platform reliability (macOS ↔ Windows/Android).
+  ///
+  /// Prioritizes Constrained Baseline H.264 (`profile-level-id=42e0...` / `4200...`)
+  /// so macOS gets VideoToolbox hardware acceleration while Windows libwebrtc
+  /// (OpenH264) decodes reliably without B-frame/CABAC High-Profile stalls.
+  /// VP8/VP9/AV1 come immediately after Constrained Baseline, ahead of High/Main
+  /// H.264 profiles (`640c...`, `4d00...`).
+  static List<RTCRtpCodecCapability> orderVideoCodecPreferences(
+    List<RTCRtpCodecCapability> allCodecs,
+  ) {
+    if (allCodecs.isEmpty) return const [];
+    final constrainedBaselineH264 = <RTCRtpCodecCapability>[];
+    final vpAndAv1 = <RTCRtpCodecCapability>[];
+    final otherH264 = <RTCRtpCodecCapability>[];
+    final auxiliary = <RTCRtpCodecCapability>[];
+
+    for (final c in allCodecs) {
+      final mime = c.mimeType.toLowerCase();
+      if (mime == 'video/h264') {
+        final fmtp = (c.sdpFmtpLine ?? '').toLowerCase();
+        final isConstrainedBaseline = fmtp.contains('profile-level-id=42e0') ||
+            fmtp.contains('profile-level-id=4200');
+        if (isConstrainedBaseline) {
+          constrainedBaselineH264.add(c);
+        } else {
+          otherH264.add(c);
+        }
+      } else if (mime == 'video/vp8' ||
+          mime == 'video/vp9' ||
+          mime == 'video/av1') {
+        vpAndAv1.add(c);
+      } else {
+        auxiliary.add(c);
+      }
+    }
+
+    return <RTCRtpCodecCapability>[
+      ...constrainedBaselineH264,
+      ...vpAndAv1,
+      ...otherH264,
+      ...auxiliary,
+    ];
+  }
 
   /// Tunes an SDP offer or answer to prioritize Opus and set explicit voice
   /// quality parameters:

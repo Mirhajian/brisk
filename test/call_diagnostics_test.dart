@@ -128,9 +128,24 @@ a=ice-pwd:superSecretIcePassword123
               remoteCandidateType: 'relay',
               audioCodec: 'audio/opus',
               audioSampleRate: 48000,
+              videoOutCodec: 'video/H264',
+              videoOutCodecFmtp: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
               videoOutWidth: 1280,
               videoOutHeight: 720,
               videoOutFps: 30,
+              videoTxKbps: 1200,
+              videoInCodec: 'video/VP8',
+              videoInWidth: 1280,
+              videoInHeight: 720,
+              videoInFps: 29.8,
+              videoRxKbps: 1150,
+              videoFramesReceived: 900,
+              videoFramesDecoded: 898,
+              videoKeyFramesDecoded: 5,
+              videoPacketsReceived: 4500,
+              videoPacketsLost: 2,
+              remoteRendererWidth: 1280,
+              remoteRendererHeight: 720,
               qualityLimitationReason: 'none',
             ),
           );
@@ -203,6 +218,14 @@ a=ice-pwd:superSecretIcePassword123
         expect((parsed['statsHistory'] as List).length, 3);
         expect((parsed['latestStats'] as Map)['audioCodec'], 'audio/opus');
         expect((parsed['latestStats'] as Map)['audioSampleRate'], 48000);
+        expect((parsed['latestStats'] as Map)['videoOutCodec'], 'video/H264');
+        expect((parsed['latestStats'] as Map)['videoOutCodecFmtp'], contains('42e01f'));
+        expect((parsed['latestStats'] as Map)['videoInCodec'], 'video/VP8');
+        expect((parsed['latestStats'] as Map)['videoInWidth'], 1280);
+        expect((parsed['latestStats'] as Map)['videoInHeight'], 720);
+        expect((parsed['latestStats'] as Map)['videoFramesDecoded'], 898);
+        expect((parsed['latestStats'] as Map)['remoteRendererWidth'], 1280);
+        expect((parsed['latestStats'] as Map)['remoteRendererHeight'], 720);
         expect((parsed['latestStats'] as Map)['localCandidateType'], 'srflx');
         expect((parsed['latestStats'] as Map)['remoteCandidateType'], 'relay');
       },

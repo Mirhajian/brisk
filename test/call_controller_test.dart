@@ -7,6 +7,7 @@ import 'package:brisk/platform/notification_service.dart';
 import 'package:brisk/platform/sound_service.dart';
 import 'package:brisk/services/call_audio_config.dart';
 import 'package:brisk/services/call_controller.dart';
+import 'package:brisk/services/call_diagnostics_service.dart';
 import 'package:brisk/services/call_models.dart';
 import 'package:brisk/services/matrix_service.dart';
 import 'package:flutter/services.dart';
@@ -217,6 +218,8 @@ class _FakePeerConnection extends RTCPeerConnection {
   RTCSessionDescription? lastRemoteDescription;
   RTCSignalingState _sigState = RTCSignalingState.RTCSignalingStateStable;
   int restartIceCalls = 0;
+  bool closed = false;
+  List<StatsReport> statsToReturn = const [];
 
   static const _sampleOfferSdp = 'v=0\r\n'
       'o=- 1 2 IN IP4 127.0.0.1\r\n'
@@ -279,7 +282,13 @@ class _FakePeerConnection extends RTCPeerConnection {
   Future<void> addCandidate(RTCIceCandidate candidate) async {}
 
   @override
-  Future<void> close() async {}
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async =>
+      statsToReturn;
+
+  @override
+  Future<void> close() async {
+    closed = true;
+  }
 
   @override
   Future<void> dispose() async {}
@@ -1007,5 +1016,371 @@ void main() {
       ctrl2.dispose();
       await matrix2.dispose();
     });
+
+    test('Windows hangUp dismisses call UI immediately even if remote stream dispose would throw', () async {
+      SharedPreferences.setMockInitialValues({});
+      final matrix = _FakeMatrixService();
+      final pc = _FakePeerConnection();
+      var remoteDisposeAttempted = false;
+
+      final ctrl = CallController(
+        matrixService: matrix,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+        enumerateDevicesOverride: () async => const [],
+        getUserMediaOverride: (_) async => _FakeStream('local-s1', 'local', [
+          _FakeTrack('local-a1', 'audio'),
+          _FakeTrack('local-v1', 'video'),
+        ]),
+        createPeerConnectionOverride: (_) async => pc,
+      );
+
+      await ctrl.startCall(
+        targetRoomId: '!r:example.org',
+        targetPeerName: 'Alice',
+        video: true,
+      );
+
+      // Simulate Windows flutter_webrtc remote stream (ownerTag = pcId != 'local')
+      // whose dispose() throws PlatformException(MediaStreamDisposeFailed).
+      final remoteStream = _ThrowingDisposeRemoteStream(
+        'remote-s1',
+        'pc-uuid-windows',
+        [_FakeTrack('rem-v1', 'video'), _FakeTrack('rem-a1', 'audio')],
+        onDisposeCalled: () => remoteDisposeAttempted = true,
+      );
+      pc.onAddStream?.call(remoteStream);
+      pc.onConnectionState?.call(
+        RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+      );
+      expect(ctrl.phase, CallPhase.connected);
+      expect(ctrl.isInCall, isTrue);
+
+      var notifiedIdle = false;
+      ctrl.addListener(() {
+        if (ctrl.phase == CallPhase.idle) notifiedIdle = true;
+      });
+
+      // Hang up must NOT throw, must NOT call dispose() on peer-owned remote
+      // stream, must send m.call.hangup, and must immediately reset UI to idle.
+      await ctrl.hangUp();
+      expect(remoteDisposeAttempted, isFalse);
+      expect(ctrl.phase, CallPhase.idle);
+      expect(ctrl.isInCall, isFalse);
+      expect(ctrl.roomId, isNull);
+      expect(ctrl.callId, isNull);
+      expect(notifiedIdle, isTrue);
+      expect(pc.closed, isTrue);
+      expect(
+        matrix.sentEvents.any((e) => e.eventType == 'm.call.hangup'),
+        isTrue,
+      );
+
+      ctrl.dispose();
+      await matrix.dispose();
+    });
+
+    test('Windows Unified-Plan video track is not clobbered by audio onTrack or empty onAddStream, and tracks remoteVideoMuted', () async {
+      SharedPreferences.setMockInitialValues({});
+      final matrix = _FakeMatrixService();
+      final pc = _FakePeerConnection();
+
+      final ctrl = CallController(
+        matrixService: matrix,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+        enumerateDevicesOverride: () async => const [],
+        getUserMediaOverride: (_) async => _FakeStream('local-s2', 'local', [
+          _FakeTrack('local-a2', 'audio'),
+          _FakeTrack('local-v2', 'video'),
+        ]),
+        createPeerConnectionOverride: (_) async => pc,
+      );
+
+      await ctrl.startCall(
+        targetRoomId: '!r:example.org',
+        targetPeerName: 'Alice',
+        video: true,
+      );
+      final activeCallId = ctrl.callId!;
+
+      // 1. Video onTrack arrives first (with stream snapshot initially missing
+      //    the video track on Dart side).
+      final videoTrack = _FakeTrack('mac-v1', 'video');
+      final videoStream = _FakeStream('mac-stream-1', 'pc-win', []);
+      pc.onTrack?.call(
+        RTCTrackEvent(
+          track: videoTrack,
+          streams: [videoStream],
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(ctrl.hasRemoteStream, isTrue);
+      expect(videoStream.getVideoTracks().map((t) => t.id), contains('mac-v1'));
+
+      // 2. Audio onTrack arrives next for the SAME stream ID with an empty video
+      //    track list — must NOT overwrite remote video state.
+      final audioTrack = _FakeTrack('mac-a1', 'audio');
+      final audioOnlySnapshot = _FakeStream('mac-stream-1', 'pc-win', [audioTrack]);
+      pc.onTrack?.call(
+        RTCTrackEvent(
+          track: audioTrack,
+          streams: [audioOnlySnapshot],
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(ctrl.hasRemoteStream, isTrue);
+
+      // 3. Delayed onAddStream fires with empty videoTracks — must NOT drop video.
+      pc.onAddStream?.call(_FakeStream('mac-stream-1', 'pc-win', [audioTrack]));
+      await Future<void>.delayed(Duration.zero);
+      expect(ctrl.hasRemoteStream, isTrue);
+
+      // 4. Remote peer toggles camera off & back on via sdp_stream_metadata_changed.
+      matrix.callSignals.add(
+        CallSignalEvent(
+          roomId: '!r:example.org',
+          senderId: '@alice:example.org',
+          eventType: 'm.call.sdp_stream_metadata_changed',
+          content: {
+            'call_id': activeCallId,
+            'party_id': 'remote-party',
+            'version': '1',
+            'sdp_stream_metadata': {
+              'mac-stream-1': {
+                'purpose': 'm.usermedia',
+                'audio_muted': false,
+                'video_muted': true,
+              },
+            },
+          },
+        ),
+      );
+      await flushSignals(ctrl);
+      expect(ctrl.remoteVideoMuted, isTrue);
+
+      matrix.callSignals.add(
+        CallSignalEvent(
+          roomId: '!r:example.org',
+          senderId: '@alice:example.org',
+          eventType: 'm.call.sdp_stream_metadata_changed',
+          content: {
+            'call_id': activeCallId,
+            'party_id': 'remote-party',
+            'version': '1',
+            'sdp_stream_metadata': {
+              'mac-stream-1': {
+                'purpose': 'm.usermedia',
+                'audio_muted': false,
+                'video_muted': false,
+              },
+            },
+          },
+        ),
+      );
+      await flushSignals(ctrl);
+      expect(ctrl.remoteVideoMuted, isFalse);
+
+      ctrl.dispose();
+      await matrix.dispose();
+    });
+
+    test('Windows concurrent input+output selection persists both and passes output deviceId into getUserMedia', () async {
+      SharedPreferences.setMockInitialValues({});
+      final liveDevices = <MediaDeviceInfo>[
+        MediaDeviceInfo(deviceId: 'guid-mic-realtek', kind: 'audioinput', label: 'Default - Microphone (Realtek)'),
+        MediaDeviceInfo(deviceId: 'guid-mic-realtek', kind: 'audioinput', label: 'Microphone (Realtek)'),
+        MediaDeviceInfo(deviceId: 'guid-mic-usb', kind: 'audioinput', label: 'USB Condenser Mic'),
+        MediaDeviceInfo(deviceId: 'guid-spk-airpods', kind: 'audiooutput', label: 'AirPods Stereo'),
+        MediaDeviceInfo(deviceId: 'guid-spk-realtek', kind: 'audiooutput', label: 'Speakers (Realtek)'),
+      ];
+
+      final matrix1 = _FakeMatrixService();
+      final ctrl1 = CallController(
+        matrixService: matrix1,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+        enumerateDevicesOverride: () async => liveDevices,
+        selectAudioInputNativeOverride: (_) async {},
+        selectAudioOutputNativeOverride: (_) async {},
+        createPeerConnectionOverride: (_) async => _FakePeerConnection(),
+      );
+      await ctrl1.refreshDevices();
+
+      // Fire input and output selections concurrently (mimicking rapid clicks in popover).
+      await Future.wait([
+        ctrl1.selectAudioInput('guid-mic-usb'),
+        ctrl1.selectAudioOutput('guid-spk-realtek'),
+      ]);
+      ctrl1.dispose();
+      await matrix1.dispose();
+
+      // Restart with a fresh CallController and simulate primary getUserMedia failing
+      // once (e.g. strict sampleRate) — retry MUST keep preferred input & output!
+      final capturedConstraints = <Map<String, dynamic>>[];
+      var getUserMediaCalls = 0;
+      final matrix2 = _FakeMatrixService();
+      final ctrl2 = CallController(
+        matrixService: matrix2,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+        enumerateDevicesOverride: () async => liveDevices,
+        getUserMediaOverride: (c) async {
+          capturedConstraints.add(c);
+          getUserMediaCalls++;
+          if (getUserMediaCalls == 1) {
+            throw Exception('strict sampleRate rejected');
+          }
+          return _FakeStream('win-local', 'local', [_FakeTrack('a1', 'audio')]);
+        },
+        selectAudioInputNativeOverride: (_) async {},
+        selectAudioOutputNativeOverride: (_) async {},
+        createPeerConnectionOverride: (_) async => _FakePeerConnection(),
+      );
+
+      await ctrl2.startCall(
+        targetRoomId: '!r:example.org',
+        targetPeerName: 'Bob',
+        video: false,
+      );
+
+      expect(ctrl2.selectedAudioInputId, 'guid-mic-usb');
+      expect(ctrl2.selectedAudioOutputId, 'guid-spk-realtek');
+      expect(capturedConstraints.length, 2);
+      final firstAudio = capturedConstraints[0]['audio'] as Map<String, dynamic>;
+      final retryAudio = capturedConstraints[1]['audio'] as Map<String, dynamic>;
+      expect(firstAudio['optional'], [{'sourceId': 'guid-mic-usb'}]);
+      expect(firstAudio['deviceId'], 'guid-spk-realtek');
+      // Retry keeps BOTH preferred input and output while dropping sampleRate.
+      expect(retryAudio['optional'], [{'sourceId': 'guid-mic-usb'}]);
+      expect(retryAudio['deviceId'], 'guid-spk-realtek');
+      expect(retryAudio.containsKey('sampleRate'), isFalse);
+
+      ctrl2.dispose();
+      await matrix2.dispose();
+    });
+
+    test('pollStats records negotiated inbound/outbound video codecs and received frame sizes', () async {
+      SharedPreferences.setMockInitialValues({});
+      final matrix = _FakeMatrixService();
+      final pc = _FakePeerConnection();
+      final recorder = CallDiagnosticsRecorder();
+
+      pc.statsToReturn = [
+        StatsReport('codec-v-in', 'codec', 0, {
+          'mimeType': 'video/H264',
+          'clockRate': 90000,
+          'sdpFmtpLine': 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+        }),
+        StatsReport('codec-v-out', 'codec', 0, {
+          'mimeType': 'video/VP8',
+          'clockRate': 90000,
+        }),
+        StatsReport('in-v', 'inbound-rtp', 0, {
+          'kind': 'video',
+          'bytesReceived': 450000,
+          'frameWidth': 1280,
+          'frameHeight': 720,
+          'framesPerSecond': 29.5,
+          'framesReceived': 300,
+          'framesDecoded': 299,
+          'keyFramesDecoded': 2,
+          'packetsReceived': 1200,
+          'packetsLost': 1,
+          'codecId': 'codec-v-in',
+        }),
+        StatsReport('out-v', 'outbound-rtp', 0, {
+          'kind': 'video',
+          'bytesSent': 420000,
+          'frameWidth': 1280,
+          'frameHeight': 720,
+          'framesPerSecond': 30.0,
+          'qualityLimitationReason': 'none',
+          'codecId': 'codec-v-out',
+        }),
+      ];
+
+      final ctrl = CallController(
+        matrixService: matrix,
+        miniWindowService: NoopMiniWindowService(),
+        soundService: _FakeSoundService(),
+        notificationService: _FakeNotificationService(),
+        diagnosticsRecorder: recorder,
+        nowMsProvider: () => baseTs,
+        platformOverride: CallAudioPlatform.windows,
+        bindMediaDeviceChanges: false,
+        enablePlatformAudioSession: false,
+        enumerateDevicesOverride: () async => const [],
+        getUserMediaOverride: (_) async => _FakeStream('local-s3', 'local', [
+          _FakeTrack('local-a3', 'audio'),
+          _FakeTrack('local-v3', 'video'),
+        ]),
+        createPeerConnectionOverride: (_) async => pc,
+      );
+
+      await ctrl.startCall(
+        targetRoomId: '!r:example.org',
+        targetPeerName: 'Alice',
+        video: true,
+      );
+      await ctrl.pollStatsForTest();
+
+      expect(recorder.samples, isNotEmpty);
+      final sample = recorder.samples.last;
+      expect(sample.videoInCodec, 'video/H264');
+      expect(sample.videoInCodecFmtp, contains('42e01f'));
+      expect(sample.videoOutCodec, 'video/VP8');
+      expect(sample.videoInWidth, 1280);
+      expect(sample.videoInHeight, 720);
+      expect(sample.videoInFps, 29.5);
+      expect(sample.videoFramesDecoded, 299);
+      expect(sample.videoKeyFramesDecoded, 2);
+      expect(sample.remoteRendererWidth, 0);
+      expect(ctrl.mediaStats, contains('RXV 1280x720@30(H264)'));
+      expect(ctrl.mediaStats, contains('TXV 1280x720@30(VP8)'));
+
+      ctrl.dispose();
+      await matrix.dispose();
+    });
   });
+}
+
+class _ThrowingDisposeRemoteStream extends _FakeStream {
+  _ThrowingDisposeRemoteStream(
+    super.id,
+    super.ownerTag,
+    super.initialTracks, {
+    required this.onDisposeCalled,
+  });
+
+  final VoidCallback onDisposeCalled;
+
+  @override
+  Future<void> dispose() async {
+    onDisposeCalled();
+    throw PlatformException(
+      code: 'MediaStreamDisposeFailed',
+      message: 'stream [$id] not found!',
+    );
+  }
 }
