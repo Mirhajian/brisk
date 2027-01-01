@@ -48,6 +48,11 @@ class FlutterWindow : public Win32Window {
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   bool EnsureTrayIcon();
   void RemoveTrayIcon() noexcept;
+  void UpdateTrayTooltip() noexcept;
+  void ShowTrayContextMenu() noexcept;
+  void RestoreFromTray() noexcept;
+  bool SetLaunchAtLogin(bool enabled) noexcept;
+  bool GetLaunchAtLogin() const noexcept;
   bool ShowBalloonNotification(const std::wstring& title,
                                const std::wstring& body,
                                const std::string& room_id,
@@ -94,6 +99,9 @@ class FlutterWindow : public Win32Window {
   // System tray notification icon state.
   NOTIFYICONDATAW tray_icon_{};
   bool tray_icon_added_ = false;
+  bool close_to_tray_enabled_ = true;
+  bool is_quitting_ = false;
+  int tray_unread_count_ = 0;
   std::string last_notification_room_id_;
   std::string last_notification_account_id_;
 

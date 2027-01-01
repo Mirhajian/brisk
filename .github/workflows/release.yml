@@ -605,7 +605,13 @@ jobs:
           prerelease: false
           generate_release_notes: true
           body: |
-            > **Android upgrade note (important):** Starting with v1.5.0, Brisk Android APKs are signed with a persistent release signing key so future updates can install in place. If you are updating from v1.4.0 or earlier, you must **uninstall the old version once** before installing v1.5.0. **Make sure you have your Matrix recovery key saved first** so you can restore your encrypted message history after signing back in.
+            ### Highlights
+            - **Closed-app notifications (Phase 1, no external push services):** Opt-in Android 14/15 `remoteMessaging` background connection with reboot & network-change handling; macOS menu bar & Windows system tray with close-to-tray, real Quit, and optional launch at login; cross-source notification deduplication and lock-screen privacy.
+            - **My QR & Scan for private chats:** Share your public `matrix.to` QR code (never keys or tokens), scan via live camera or image file, confirm before creating a chat, plus optional shake-to-open on phones.
+            - **Report & Account Deactivation:** Report messages (server-aware for Conduit / Tuwunel / Synapse) and permanently deactivate an account in Settings with password confirmation and clear erasure warnings.
+            - **Windows & macOS Call Fixes + Video Diagnostics:** Fixes Windows hang-up UI cleanup, macOS → Windows video codec/rendering, persistent Windows audio device selection, and adds negotiated video codec & frame-size diagnostics.
+
+            > **Android upgrade note:** Users on **v1.5.0** can update to **v1.6.0** in place and keep all local data. If you are upgrading from **v1.4.0 or earlier**, you must uninstall the old version once before installing v1.6.0 — **save your Matrix recovery key first** so you can restore encrypted history.
           files: |
             release-assets/Brisk-macOS-arm64-v*.dmg
             release-assets/Brisk-macOS-arm64-v*.dmg.sha256

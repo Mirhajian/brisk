@@ -14,7 +14,9 @@ import '../new_chat_dialog.dart';
 import '../settings_view.dart';
 import '../widgets/brisk_icons.dart';
 import '../widgets/motion.dart';
+import '../widgets/moderation_and_account_dialogs.dart';
 import '../widgets/peer_profile_view.dart';
+import '../widgets/qr_contact_dialog.dart';
 import '../widgets/saved_messages_panel.dart';
 import '../widgets/update_banner.dart';
 import '../widgets/user_not_found_dialog.dart';
@@ -69,6 +71,7 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
   late final Listenable _timelineShiftListenable;
 
   bool _baseTickersEnabled = true;
+  bool _qrSheetOpen = false;
 
   @override
   void initState() {
@@ -88,11 +91,37 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
     _lastObservedRoomId = widget.controller.selectedRoomId;
     widget.controller.setTimelineVisible(_showTimeline);
     widget.controller.addListener(_onControllerChanged);
+    widget.controller.deviceShakeNotifier.addListener(_onDeviceShake);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         widget.controller.markChatListVisible();
       }
     });
+  }
+
+  Future<void> _openQrContactSheet() async {
+    if (!mounted || _qrSheetOpen) return;
+    _qrSheetOpen = true;
+    try {
+      await showQrContactDialog(
+        context,
+        widget.controller,
+        onChatOpened: _openRoomById,
+      );
+    } finally {
+      _qrSheetOpen = false;
+    }
+  }
+
+  void _onDeviceShake() {
+    if (!mounted) return;
+    final c = widget.controller;
+    if (!c.shakeToOpenQrEnabled) return;
+    if (_activeTab != MobileTab.chats || _hasPushedRoute) return;
+    if (c.appLockService.isLocked) return;
+    if (widget.callController?.isCallActive == true) return;
+    MobileHaptics.impact();
+    unawaited(_openQrContactSheet());
   }
 
   void _onRouteAnimStatus(AnimationStatus _) {
@@ -105,6 +134,7 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
 
   @override
   void dispose() {
+    widget.controller.deviceShakeNotifier.removeListener(_onDeviceShake);
     widget.controller.removeListener(_onControllerChanged);
     _timelineAnim
       ..removeStatusListener(_onRouteAnimStatus)
@@ -635,6 +665,7 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                           child: MobileChatListView(
                             controller: c,
                             onOpenNewChat: () => showNewChatDialog(context, c),
+                            onOpenQr: _openQrContactSheet,
                             onSelectRoom: _openRoomById,
                             onOpenSavedMessages: _openSavedMessages,
                             onOpenAccountSwitcher: _showAccountSwitcherSheet,
@@ -896,6 +927,32 @@ class _MobileShellState extends State<MobileShell> with TickerProviderStateMixin
                                     onInviteUser: (uid) =>
                                         c.inviteUserToRoom(room.id, uid),
                                     onSearchUsers: c.searchUsersForInvite,
+                                    onReportUser: c.serverCapabilities
+                                            .supportsReportUser
+                                        ? (uid, name) async {
+                                            final ok =
+                                                await showReportUserDialog(
+                                              context,
+                                              controller: c,
+                                              userId: uid,
+                                              displayName: name,
+                                            );
+                                            if (ok && context.mounted) {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                SnackBar(
+                                                  behavior:
+                                                      SnackBarBehavior.floating,
+                                                  content: Text(
+                                                    c.strings.isRtl
+                                                        ? 'گزارش کاربر ارسال شد'
+                                                        : 'User report sent to server administrators',
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                          }
+                                        : null,
                                     onKickMember: (uid, {reason}) =>
                                         c.kickUserFromRoom(
                                       room.id,

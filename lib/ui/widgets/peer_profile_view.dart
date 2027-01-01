@@ -78,6 +78,7 @@ class PeerProfileView extends StatefulWidget {
     this.isPeerBlocked = false,
     this.onBlockUser,
     this.onUnblockUser,
+    this.onReportUser,
     this.onVerifyWithEmojis,
     this.onStartSasVerification,
     this.onPollSasVerification,
@@ -131,6 +132,7 @@ class PeerProfileView extends StatefulWidget {
   final bool isPeerBlocked;
   final Future<bool> Function(String userId)? onBlockUser;
   final Future<bool> Function(String userId)? onUnblockUser;
+  final Future<void> Function(String userId, String displayName)? onReportUser;
   final VoidCallback? onVerifyWithEmojis;
   final Future<SasVerificationState> Function(String userId)?
       onStartSasVerification;
@@ -952,6 +954,23 @@ class _PeerProfileViewState extends State<PeerProfileView> {
                 label: isRtl ? 'تأیید با ایموجی' : 'Verify with emojis',
                 isPersian: isRtl,
                 onTap: _handleVerifyWithEmojis,
+              ),
+            if (room.isDirect &&
+                !widget.isSavedMessages &&
+                !widget.isOwnProfile &&
+                _resolvedPeerUserId != null &&
+                widget.onReportUser != null)
+              _ActionPill(
+                key: const ValueKey<String>('peer-profile-report-user-btn'),
+                icon: LucideIcons.flag,
+                label: isRtl ? 'گزارش کاربر' : 'Report user',
+                isPersian: isRtl,
+                destructive: true,
+                onTap: () {
+                  final uid = _resolvedPeerUserId;
+                  if (uid == null) return;
+                  widget.onReportUser?.call(uid, room.displayName);
+                },
               ),
             if (room.isDirect &&
                 !widget.isSavedMessages &&

@@ -45,6 +45,7 @@ class _ChatCallsSettingsSectionState extends State<ChatCallsSettingsSection> {
 
   bool get _isDesktop =>
       !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
+  bool get _isMobile => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   bool get _isMacOS => !kIsWeb && Platform.isMacOS;
 
   Future<void> _checkTurn() async {
@@ -200,6 +201,23 @@ class _ChatCallsSettingsSectionState extends State<ChatCallsSettingsSection> {
               isPersian: s.isRtl,
               onChanged: c.setSendOnEnter,
             ),
+            if (_isMobile) ...[
+              const SettingsDivider(indent: 58),
+              SettingsSwitchRow(
+                icon: LucideIcons.qrCode,
+                title: s.isRtl
+                    ? 'تکان دادن گوشی برای باز کردن کد QR'
+                    : 'Shake phone to open QR',
+                subtitle: s.isRtl
+                    ? 'در صفحه اصلی گفتگوها با تکان دادن گوشی، صفحه «کد QR من» و «اسکن» باز می‌شود.'
+                    : 'Shake on the main Chats screen to open "My QR" and "Scan" quickly.',
+                value: c.shakeToOpenQrEnabled,
+                isPersian: s.isRtl,
+                onChanged: (v) {
+                  c.setShakeToOpenQrEnabled(v);
+                },
+              ),
+            ],
           ],
         ),
         if (_isDesktop) ...[

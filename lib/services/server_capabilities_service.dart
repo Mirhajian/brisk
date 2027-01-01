@@ -83,6 +83,26 @@ class ServerCapabilities {
 
   bool get canUseMatrixRtc => supportsMatrixRtc == true;
 
+  /// Matrix v1.13+ introduces `POST /_matrix/client/v3/users/{userId}/report`
+  /// (MSC4155). Conduit 0.10.12 advertises up to `v1.11` and does not implement
+  /// user-level reporting (only message-level `/rooms/{roomId}/report/{eventId}`).
+  bool get supportsReportUser {
+    for (final raw in matrixVersions) {
+      final m = RegExp(r'^v(\d+)\.(\d+)').firstMatch(raw.trim());
+      if (m == null) continue;
+      final major = int.tryParse(m.group(1) ?? '') ?? 0;
+      final minor = int.tryParse(m.group(2) ?? '') ?? 0;
+      if (major > 1 || (major == 1 && minor >= 13)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Standard Matrix v1.0+ `POST /_matrix/client/v3/rooms/{roomId}/report/{eventId}`
+  /// is supported by Conduit 0.10.12, Tuwunel 2.1.1, and Synapse.
+  bool get supportsReportMessage => true;
+
   bool get hasProbed => probedAt != null;
 
   ServerCapabilities copyWith({

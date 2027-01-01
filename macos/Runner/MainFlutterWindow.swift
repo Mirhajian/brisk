@@ -7,6 +7,7 @@ import FlutterMacOS
 import IOKit.pwr_mgt
 import Intents
 import LocalAuthentication
+import ServiceManagement
 import UniformTypeIdentifiers
 import UserNotifications
 import WebRTC
@@ -346,9 +347,13 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
   private var lastReportedFocus: Bool?
   private var displaySleepAssertionID: IOPMAssertionID = 0
   private var hasDisplaySleepAssertion = false
+  private var statusItem: NSStatusItem?
+  private var statusUnreadMenuItem: NSMenuItem?
+  private var trayUnreadCount: Int = 0
 
   deinit {
     releaseDisplaySleepAssertion()
+    removeStatusBarItem()
     for observer in focusObservers {
       NotificationCenter.default.removeObserver(observer)
     }
@@ -516,13 +521,36 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
       case "setAppIcon":
         let style = args?["style"] as? String ?? "midnight"
         result(self.applyAppIcon(style: style))
+      case "setCloseToTray":
+        let enabled = args?["enabled"] as? Bool ?? true
+        AppDelegate.closeToMenuBarEnabled = enabled
+        self.updateStatusBarItemVisibility(visible: enabled)
+        result(true)
+      case "setTrayUnreadCount":
+        let count = args?["count"] as? Int ?? 0
+        self.updateTrayUnreadCount(count)
+        result(true)
+      case "setLaunchAtLogin":
+        let enabled = args?["enabled"] as? Bool ?? false
+        result(self.setLaunchAtLogin(enabled: enabled))
+      case "getLaunchAtLogin":
+        result(self.getLaunchAtLogin())
+      case "quitApp":
+        AppDelegate.isExplicitlyQuitting = true
+        self.removeStatusBarItem()
+        DispatchQueue.main.async {
+          NSApp.terminate(nil)
+        }
+        result(true)
       default:
         result(FlutterMethodNotImplemented)
       }
     }
 
+    self.delegate = self
     self.registerForDraggedTypes([.fileURL])
     installFocusObservers()
+    updateStatusBarItemVisibility(visible: AppDelegate.closeToMenuBarEnabled)
     RegisterGeneratedPlugins(registry: flutterViewController)
     super.awakeFromNib()
   }
@@ -581,10 +609,176 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination, NSSo
     }
   }
 
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if sender === self && AppDelegate.closeToMenuBarEnabled && !AppDelegate.isExplicitlyQuitting {
+      updateStatusBarItemVisibility(visible: true)
+      self.orderOut(nil)
+      reportWindowFocus()
+      return false
+    }
+    return true
+  }
+
   func windowWillClose(_ notification: Notification) {
     if (notification.object as? NSWindow) === self {
       releaseDisplaySleepAssertion()
+      if AppDelegate.isExplicitlyQuitting {
+        removeStatusBarItem()
+      }
     }
+  }
+
+  // MARK: - Menu Bar Tray & Launch at Login
+
+  private func updateStatusBarItemVisibility(visible: Bool) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      if !visible {
+        self.removeStatusBarItem()
+        return
+      }
+      if self.statusItem != nil {
+        self.refreshStatusBarAppearance()
+        return
+      }
+      let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+      self.statusItem = item
+      let menu = NSMenu()
+
+      let openItem = NSMenuItem(
+        title: "Open Brisk",
+        action: #selector(self.handleStatusOpenBrisk),
+        keyEquivalent: ""
+      )
+      openItem.target = self
+      menu.addItem(openItem)
+
+      let unreadItem = NSMenuItem(title: "No unread messages", action: nil, keyEquivalent: "")
+      unreadItem.isEnabled = false
+      self.statusUnreadMenuItem = unreadItem
+      menu.addItem(unreadItem)
+
+      menu.addItem(NSMenuItem.separator())
+
+      let quitItem = NSMenuItem(
+        title: "Quit Brisk",
+        action: #selector(self.handleStatusQuitBrisk),
+        keyEquivalent: "q"
+      )
+      quitItem.target = self
+      menu.addItem(quitItem)
+
+      item.menu = menu
+      self.refreshStatusBarAppearance()
+    }
+  }
+
+  private func removeStatusBarItem() {
+    if let item = statusItem {
+      NSStatusBar.system.removeStatusItem(item)
+      statusItem = nil
+      statusUnreadMenuItem = nil
+    }
+  }
+
+  private func updateTrayUnreadCount(_ count: Int) {
+    trayUnreadCount = max(0, count)
+    DispatchQueue.main.async { [weak self] in
+      self?.refreshStatusBarAppearance()
+    }
+  }
+
+  private func refreshStatusBarAppearance() {
+    guard let item = statusItem, let button = item.button else { return }
+    button.image = buildStatusBarTemplateIcon()
+    button.imagePosition = trayUnreadCount > 0 ? .imageLeading : .imageOnly
+    if trayUnreadCount > 0 {
+      let badge = trayUnreadCount > 99 ? "99+" : "\(trayUnreadCount)"
+      button.title = " \(badge)"
+      button.toolTip = "Brisk (\(trayUnreadCount) unread)"
+      statusUnreadMenuItem?.title =
+        trayUnreadCount == 1 ? "1 unread message" : "\(trayUnreadCount) unread messages"
+    } else {
+      button.title = ""
+      button.toolTip = "Brisk"
+      statusUnreadMenuItem?.title = "No unread messages"
+    }
+  }
+
+  private func buildStatusBarTemplateIcon() -> NSImage {
+    let size = NSSize(width: 18, height: 18)
+    let image = NSImage(size: size, flipped: false) { rect in
+      NSColor.black.setFill()
+      let style = NSMutableParagraphStyle()
+      style.alignment = .center
+      let attrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 13.5, weight: .bold),
+        .foregroundColor: NSColor.black,
+        .paragraphStyle: style,
+      ]
+      let glyph = NSAttributedString(string: "B", attributes: attrs)
+      let glyphRect = NSRect(x: rect.minX, y: rect.minY + 0.5, width: rect.width, height: rect.height - 1)
+      glyph.draw(in: glyphRect)
+
+      let ring = NSBezierPath(roundedRect: rect.insetBy(dx: 1.25, dy: 1.25), xRadius: 4.5, yRadius: 4.5)
+      ring.lineWidth = 1.4
+      NSColor.black.setStroke()
+      ring.stroke()
+      return true
+    }
+    image.isTemplate = true
+    return image
+  }
+
+  @objc private func handleStatusOpenBrisk() {
+    self.makeKeyAndOrderFront(nil)
+    if self.isMiniaturized {
+      self.deminiaturize(nil)
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    reportWindowFocus()
+  }
+
+  @objc private func handleStatusQuitBrisk() {
+    AppDelegate.isExplicitlyQuitting = true
+    removeStatusBarItem()
+    NSApp.terminate(nil)
+  }
+
+  private func getLaunchAtLogin() -> [String: Any] {
+    if #available(macOS 13.0, *) {
+      switch SMAppService.mainApp.status {
+      case .enabled:
+        return ["enabled": true, "status": "enabled"]
+      case .requiresApproval:
+        return ["enabled": true, "status": "requiresApproval"]
+      case .notRegistered:
+        return ["enabled": false, "status": "notRegistered"]
+      case .notFound:
+        return ["enabled": false, "status": "notFound"]
+      @unknown default:
+        return ["enabled": false, "status": "unknown"]
+      }
+    }
+    return ["enabled": false, "status": "unsupported"]
+  }
+
+  private func setLaunchAtLogin(enabled: Bool) -> [String: Any] {
+    if #available(macOS 13.0, *) {
+      do {
+        if enabled {
+          try SMAppService.mainApp.register()
+        } else {
+          try SMAppService.mainApp.unregister()
+        }
+        return getLaunchAtLogin()
+      } catch {
+        var result = getLaunchAtLogin()
+        result["error"] = error.localizedDescription
+        return result
+      }
+    }
+    return ["enabled": false, "status": "unsupported"]
   }
 
   // MARK: - Display Wakelock (IOKit)

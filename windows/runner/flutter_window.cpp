@@ -36,6 +36,11 @@ namespace {
 constexpr const char kNativeChannelName[] = "io.github.mirhajian.brisk/native";
 constexpr const char kMiniPanelChannelName[] = "io.github.mirhajian.brisk/mini_panel";
 constexpr UINT kTrayIconId = 1;
+constexpr UINT kTrayMenuOpenId = 40001;
+constexpr UINT kTrayMenuQuitId = 40002;
+constexpr const wchar_t kRunRegistryKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr const wchar_t kRunRegistryValue[] = L"Brisk";
 constexpr const wchar_t kScreenCaptureSettingsUri[] =
     L"ms-settings:privacy-graphicscaptureprogrammatic";
 constexpr const wchar_t kMiniWindowClassName[] = L"BRISK_FLOATING_MINI_CALL_HUD";
@@ -852,6 +857,9 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterMethodChannels();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  if (close_to_tray_enabled_) {
+    EnsureTrayIcon();
+  }
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -1004,6 +1012,70 @@ void FlutterWindow::HandleNativeMethodCall(
   }
 
   if (method == "setAppIcon" || method == "setBadgeCount") {
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "setCloseToTray") {
+    close_to_tray_enabled_ = GetBoolArg(args, "enabled").value_or(true);
+    if (close_to_tray_enabled_) {
+      EnsureTrayIcon();
+      UpdateTrayTooltip();
+    } else {
+      RemoveTrayIcon();
+    }
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "setTrayUnreadCount") {
+    const auto* count_val = args ? [&]() -> const flutter::EncodableValue* {
+      auto it = args->find(flutter::EncodableValue("count"));
+      return it != args->end() ? &it->second : nullptr;
+    }() : nullptr;
+    int count = 0;
+    if (count_val != nullptr) {
+      if (const auto* i32 = std::get_if<int32_t>(count_val)) {
+        count = *i32;
+      } else if (const auto* i64 = std::get_if<int64_t>(count_val)) {
+        count = static_cast<int>(*i64);
+      }
+    }
+    tray_unread_count_ = count > 0 ? count : 0;
+    UpdateTrayTooltip();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "setLaunchAtLogin") {
+    const bool enabled = GetBoolArg(args, "enabled").value_or(false);
+    const bool ok = SetLaunchAtLogin(enabled);
+    flutter::EncodableMap map;
+    map[flutter::EncodableValue("enabled")] =
+        flutter::EncodableValue(GetLaunchAtLogin());
+    map[flutter::EncodableValue("status")] =
+        flutter::EncodableValue(ok ? (enabled ? "enabled" : "notRegistered")
+                                   : "error");
+    result->Success(flutter::EncodableValue(std::move(map)));
+    return;
+  }
+
+  if (method == "getLaunchAtLogin") {
+    const bool enabled = GetLaunchAtLogin();
+    flutter::EncodableMap map;
+    map[flutter::EncodableValue("enabled")] = flutter::EncodableValue(enabled);
+    map[flutter::EncodableValue("status")] =
+        flutter::EncodableValue(enabled ? "enabled" : "notRegistered");
+    result->Success(flutter::EncodableValue(std::move(map)));
+    return;
+  }
+
+  if (method == "quitApp") {
+    is_quitting_ = true;
+    RemoveTrayIcon();
+    if (HWND hwnd = GetHandle(); hwnd != nullptr) {
+      ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
     result->Success(flutter::EncodableValue(true));
     return;
   }
@@ -1946,6 +2018,109 @@ void FlutterWindow::RemoveTrayIcon() noexcept {
   tray_icon_ = {};
 }
 
+void FlutterWindow::UpdateTrayTooltip() noexcept {
+  if (!tray_icon_added_) {
+    return;
+  }
+  std::wstring tip = L"Brisk";
+  if (tray_unread_count_ > 0) {
+    tip += L" (" + std::to_wstring(tray_unread_count_) + L" unread)";
+  }
+  tray_icon_.uFlags = NIF_TIP;
+  ::wcsncpy_s(tray_icon_.szTip, tip.c_str(), _TRUNCATE);
+  ::Shell_NotifyIconW(NIM_MODIFY, &tray_icon_);
+}
+
+void FlutterWindow::RestoreFromTray() noexcept {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  if (::IsIconic(hwnd) != FALSE) {
+    ::ShowWindow(hwnd, SW_RESTORE);
+  } else {
+    ::ShowWindow(hwnd, SW_SHOW);
+  }
+  ::SetForegroundWindow(hwnd);
+  ReportWindowFocus(true);
+}
+
+void FlutterWindow::ShowTrayContextMenu() noexcept {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  HMENU menu = ::CreatePopupMenu();
+  if (menu == nullptr) {
+    return;
+  }
+  ::AppendMenuW(menu, MF_STRING, kTrayMenuOpenId, L"Open Brisk");
+  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  ::AppendMenuW(menu, MF_STRING, kTrayMenuQuitId, L"Quit Brisk");
+
+  POINT pt{};
+  ::GetCursorPos(&pt);
+  ::SetForegroundWindow(hwnd);
+  const UINT cmd = ::TrackPopupMenu(
+      menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd,
+      nullptr);
+  ::PostMessageW(hwnd, WM_NULL, 0, 0);
+  ::DestroyMenu(menu);
+
+  if (cmd == kTrayMenuOpenId) {
+    RestoreFromTray();
+  } else if (cmd == kTrayMenuQuitId) {
+    is_quitting_ = true;
+    RemoveTrayIcon();
+    ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  }
+}
+
+bool FlutterWindow::SetLaunchAtLogin(bool enabled) noexcept {
+  HKEY key = nullptr;
+  if (::RegCreateKeyExW(HKEY_CURRENT_USER, kRunRegistryKey, 0, nullptr, 0,
+                        KEY_SET_VALUE, nullptr, &key,
+                        nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  bool ok = false;
+  if (enabled) {
+    wchar_t exe_path[MAX_PATH] = {};
+    const DWORD len = ::GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+      std::wstring value = L"\"";
+      value.append(exe_path, len);
+      value.append(L"\"");
+      const DWORD byte_len =
+          static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+      ok = ::RegSetValueExW(
+               key, kRunRegistryValue, 0, REG_SZ,
+               reinterpret_cast<const BYTE*>(value.c_str()), byte_len) ==
+           ERROR_SUCCESS;
+    }
+  } else {
+    const LONG rc = ::RegDeleteValueW(key, kRunRegistryValue);
+    ok = (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND);
+  }
+  ::RegCloseKey(key);
+  return ok;
+}
+
+bool FlutterWindow::GetLaunchAtLogin() const noexcept {
+  HKEY key = nullptr;
+  if (::RegOpenKeyExW(HKEY_CURRENT_USER, kRunRegistryKey, 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS) {
+    return false;
+  }
+  DWORD type = 0;
+  DWORD size = 0;
+  const LONG rc = ::RegQueryValueExW(key, kRunRegistryValue, nullptr, &type,
+                                     nullptr, &size);
+  ::RegCloseKey(key);
+  return rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) &&
+         size > sizeof(wchar_t);
+}
+
 bool FlutterWindow::ShowBalloonNotification(
     const std::wstring& title, const std::wstring& body,
     const std::string& room_id, const std::string& account_user_id) {
@@ -1965,20 +2140,16 @@ bool FlutterWindow::ShowBalloonNotification(
 }
 
 void FlutterWindow::OnTrayNotification(LPARAM event_code) noexcept {
+  if (event_code == WM_RBUTTONUP || event_code == WM_CONTEXTMENU) {
+    ShowTrayContextMenu();
+    return;
+  }
   if (event_code != NIN_BALLOONUSERCLICK && event_code != WM_LBUTTONUP &&
       event_code != WM_LBUTTONDBLCLK) {
     return;
   }
 
-  HWND hwnd = GetHandle();
-  if (hwnd != nullptr) {
-    if (::IsIconic(hwnd) != FALSE) {
-      ::ShowWindow(hwnd, SW_RESTORE);
-    } else {
-      ::ShowWindow(hwnd, SW_SHOW);
-    }
-    ::SetForegroundWindow(hwnd);
-  }
+  RestoreFromTray();
 
   if (event_code == NIN_BALLOONUSERCLICK && native_channel_ != nullptr &&
       (!last_notification_room_id_.empty() ||
@@ -2038,6 +2209,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_CLOSE:
+      if (close_to_tray_enabled_ && !is_quitting_) {
+        EnsureTrayIcon();
+        UpdateTrayTooltip();
+        ::ShowWindow(hwnd, SW_HIDE);
+        ReportWindowFocus(false);
+        return 0;
+      }
+      break;
     case WM_FONTCHANGE:
       if (flutter_controller_ && flutter_controller_->engine()) {
         flutter_controller_->engine()->ReloadSystemFonts();

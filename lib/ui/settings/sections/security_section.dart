@@ -13,6 +13,7 @@ import '../../../services/presence_store.dart';
 import '../../../state/app_controller.dart';
 import '../../design/design_system.dart';
 import '../../widgets/link_preview_card.dart';
+import '../../widgets/moderation_and_account_dialogs.dart';
 import '../../widgets/sas_verification_dialog.dart';
 import '../settings_dialogs.dart';
 import '../settings_primitives.dart';
@@ -2277,6 +2278,23 @@ class _SecuritySettingsSectionState extends State<SecuritySettingsSection> {
                 controller: c,
                 onOpenKeyBackup: caps.canUseKeyBackup ? _onEnableBackup : null,
                 popParentOnConfirm: widget.popParentOnSignOut,
+              ),
+            ),
+            const SettingsDivider(indent: 58),
+            SettingsActionRow(
+              icon: LucideIcons.userX,
+              title: s.isRtl
+                  ? 'حذف دائمی حساب (غیرفعال‌سازی)'
+                  : 'Delete (deactivate) account',
+              subtitle: s.isRtl
+                  ? 'غیرفعال‌سازی دائمی حساب با تأیید رمز عبور و نمایش هشدار درباره داده‌هایی که پاک می‌شوند یا باقی می‌مانند.'
+                  : 'Permanently deactivate this Matrix account with password confirmation and a clear summary of what is and is not erased.',
+              destructive: true,
+              isPersian: s.isRtl,
+              onTap: () => showDeactivateAccountDialog(
+                context,
+                controller: c,
+                popParentOnSuccess: widget.popParentOnSignOut,
               ),
             ),
           ],

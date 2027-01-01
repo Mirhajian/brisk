@@ -19,6 +19,7 @@ import 'widgets/brisk_confirm_dialog.dart';
 import 'widgets/custom_folder_dialog.dart';
 import 'widgets/motion.dart';
 import 'widgets/mute_options_sheet.dart';
+import 'widgets/qr_contact_dialog.dart';
 
 class ChatListPane extends StatefulWidget {
   const ChatListPane({
@@ -658,6 +659,19 @@ class _ChatListPaneState extends State<ChatListPane> {
                                   );
                                 },
                               ),
+                              _SquareHeaderButton(
+                                tooltip: isPersian
+                                    ? 'کد QR و اسکن'
+                                    : 'My QR & Scan',
+                                icon: LucideIcons.qrCode,
+                                onPressed: () => showQrContactDialog(
+                                  context,
+                                  c,
+                                  onChatOpened: (_) =>
+                                      widget.onRoomTapped?.call(),
+                                ),
+                              ),
+                              const SizedBox(width: BriskSpacing.sp8),
                               _SquareHeaderButton(
                                 tooltip: newChatTooltip,
                                 icon: LucideIcons.plus,

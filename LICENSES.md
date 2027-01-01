@@ -78,6 +78,9 @@
 | `html` | `0.15.8` | `MIT` | `pub.dev` (Dart team; pure Dart) |
 | `flutter_map` | `8.4.0` | `BSD-3-Clause` | `pub.dev` (pure Flutter/Dart OSM map widget; zero native GPL) |
 | `latlong2` | `0.10.1` | `Apache-2.0` | `pub.dev` (pure Dart coordinates math) |
+| `qr` | `4.0.1` | `BSD-3-Clause` | local `.pub-cache` (pure Dart QR encoder; zero native GPL) |
+| `zxing2` | `0.2.4` | `BSD-3-Clause` | local `.pub-cache` (pure Dart QR image decoder for Windows/macOS/Android) |
+| `mobile_scanner` | `7.5.1` | `BSD-3-Clause` | local `.pub-cache` (Android CameraX/bundled ML Kit, macOS/iOS AVFoundation/Vision) |
 | `flutter_lints` *(dev)* | `6.0.0` | `BSD-3-Clause` | `pub.dev` |
 | `flutter_test` *(dev)* | SDK | `BSD-3-Clause` | Flutter SDK |
 

@@ -70,6 +70,7 @@ class MessageBubble extends StatefulWidget {
     this.onReply,
     this.onEdit,
     this.onDelete,
+    this.onReport,
     this.onReact,
     this.onInspectReaction,
     this.roomMembers = const [],
@@ -132,6 +133,7 @@ class MessageBubble extends StatefulWidget {
   final VoidCallback? onReply;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
+  final VoidCallback? onReport;
   final ValueChanged<String>? onReact;
   final void Function(ReactionCount reaction)? onInspectReaction;
   final List<RoomMember> roomMembers;
@@ -1296,12 +1298,26 @@ class _MessageBubbleState extends State<MessageBubble> {
                                                     .pop('seen_by'),
                                               ),
                                           ],
-                                          if (widget.onDelete != null) ...[
+                                          if (widget.onReport != null ||
+                                              widget.onDelete != null)
                                             Divider(
                                               height: 10,
                                               thickness: 1,
                                               color: c.borderSubtle,
                                             ),
+                                          if (widget.onReport != null)
+                                            _ContextMenuRow(
+                                              icon: LucideIcons.flag,
+                                              label: s.isRtl
+                                                  ? 'گزارش پیام'
+                                                  : 'Report message',
+                                              textColor: c.statusDangerText,
+                                              mutedColor: c.statusDangerText,
+                                              isPersian: s.isRtl,
+                                              onTap: () => Navigator.of(ctx)
+                                                  .pop('report'),
+                                            ),
+                                          if (widget.onDelete != null)
                                             _ContextMenuRow(
                                               icon:
                                                   Icons.delete_outline_rounded,
@@ -1312,7 +1328,6 @@ class _MessageBubbleState extends State<MessageBubble> {
                                               onTap: () => Navigator.of(ctx)
                                                   .pop('delete'),
                                             ),
-                                          ],
                                         ],
                                       ),
                                     ),
@@ -1350,6 +1365,7 @@ class _MessageBubbleState extends State<MessageBubble> {
       if (choice == 'select') widget.onSelectStart?.call();
       if (choice == 'pin') widget.onTogglePin?.call();
       if (choice == 'edit') widget.onEdit?.call();
+      if (choice == 'report') widget.onReport?.call();
       if (choice == 'delete') widget.onDelete?.call();
       if (choice == 'copy') {
         Clipboard.setData(ClipboardData(text: msg.body));

@@ -26,6 +26,7 @@ import 'widgets/expression_panel.dart';
 import 'widgets/folder_rail.dart';
 import 'widgets/media_send_dialog.dart';
 import 'widgets/motion.dart';
+import 'widgets/moderation_and_account_dialogs.dart';
 import 'widgets/peer_profile_view.dart';
 import 'widgets/saved_messages_panel.dart';
 import 'widgets/update_banner.dart';
@@ -827,6 +828,38 @@ class _ShellScreenState extends State<ShellScreen> {
                                                     ),
                                                     onSearchUsers:
                                                         c.searchUsersForInvite,
+                                                    onReportUser: c
+                                                            .serverCapabilities
+                                                            .supportsReportUser
+                                                        ? (uid, name) async {
+                                                            final ok =
+                                                                await showReportUserDialog(
+                                                              context,
+                                                              controller: c,
+                                                              userId: uid,
+                                                              displayName: name,
+                                                            );
+                                                            if (ok &&
+                                                                context
+                                                                    .mounted) {
+                                                              ScaffoldMessenger.of(
+                                                                context,
+                                                              ).showSnackBar(
+                                                                SnackBar(
+                                                                  behavior:
+                                                                      SnackBarBehavior
+                                                                          .floating,
+                                                                  content: Text(
+                                                                    c.strings
+                                                                            .isRtl
+                                                                        ? 'گزارش کاربر ارسال شد'
+                                                                        : 'User report sent to server administrators',
+                                                                  ),
+                                                                ),
+                                                              );
+                                                            }
+                                                          }
+                                                        : null,
                                                     onKickMember: (
                                                       uid, {
                                                       reason,

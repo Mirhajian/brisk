@@ -23,6 +23,7 @@ import '../services/account_prefs_store.dart';
 import '../services/app_lock_service.dart';
 import '../services/app_update_service.dart';
 import '../services/background_account_watcher.dart';
+import '../services/background_notifications_service.dart';
 import '../services/call_history_store.dart';
 import '../services/chat_notification_rules.dart';
 import '../services/custom_folders_store.dart';
@@ -30,6 +31,7 @@ import '../services/legacy_saved_messages_cleanup.dart';
 import '../services/link_preview_service.dart';
 import '../services/matrix_service.dart';
 import '../services/models.dart';
+import '../services/moderation_account_service.dart';
 import '../services/per_chat_wallpaper_store.dart';
 import '../services/presence_store.dart';
 import '../services/rust_matrix_service.dart';
@@ -125,6 +127,7 @@ class AppController extends ChangeNotifier {
     required this.secureStorage,
     SoundService? soundService,
     NotificationService? notificationService,
+    BackgroundNotificationsService? backgroundNotificationsService,
     AppLockService? appLockService,
     CallHistoryStore? callHistoryStore,
     PresenceStore? presenceStore,
@@ -136,6 +139,7 @@ class AppController extends ChangeNotifier {
     SecureMediaTempRegistry? secureMediaTempRegistry,
     ServerCapabilitiesService? serverCapabilitiesService,
     ServerCapabilities? initialServerCapabilities,
+    ModerationAccountService? moderationAccountService,
     AppUpdateService? updateService,
     this.defaultHomeserverUrl = '',
     Future<String> Function()? storePathResolver,
@@ -145,6 +149,8 @@ class AppController extends ChangeNotifier {
     this.activeCallRoomIdProvider,
   })  : soundService = soundService ?? SoundService(),
         notificationService = notificationService ?? NotificationService(),
+        backgroundNotificationsService =
+            backgroundNotificationsService ?? BackgroundNotificationsService(),
         appLockService = appLockService ?? AppLockService(),
         callHistoryStore = callHistoryStore ?? CallHistoryStore(),
         presenceStore = presenceStore ?? PresenceStore(),
@@ -161,6 +167,8 @@ class AppController extends ChangeNotifier {
             serverCapabilitiesService ?? ServerCapabilitiesService(),
         serverCapabilities =
             initialServerCapabilities ?? ServerCapabilities.unknown,
+        moderationAccountService =
+            moderationAccountService ?? ModerationAccountService(),
         updateService = updateService ?? AppUpdateService(),
         _storePathResolver = storePathResolver,
         _clock = now ?? DateTime.now,
@@ -168,6 +176,13 @@ class AppController extends ChangeNotifier {
             enableFirstLoginPreferencesOverride {
     _backgroundWatcher = BackgroundAccountWatcher(onAlert: _handleBackgroundAlert);
     this.presenceStore.addListener(_onPresenceStoreChanged);
+    this.appLockService.addListener(_onAppLockChangedForBgSync);
+  }
+
+  void _onAppLockChangedForBgSync() {
+    if (backgroundNotificationsEnabled) {
+      unawaited(syncAndroidBackgroundNotifications());
+    }
   }
 
   void _onPresenceStoreChanged() {
@@ -180,6 +195,7 @@ class AppController extends ChangeNotifier {
   final SecureStorage secureStorage;
   final SoundService soundService;
   final NotificationService notificationService;
+  final BackgroundNotificationsService backgroundNotificationsService;
   final AppLockService appLockService;
   final CallHistoryStore callHistoryStore;
   final PresenceStore presenceStore;
@@ -191,6 +207,7 @@ class AppController extends ChangeNotifier {
   final SecureMediaTempRegistry _secureMediaTempRegistry;
   final ServerCapabilitiesService serverCapabilitiesService;
   ServerCapabilities serverCapabilities;
+  final ModerationAccountService moderationAccountService;
   final AppUpdateService updateService;
   final String defaultHomeserverUrl;
   final Future<String> Function()? _storePathResolver;
@@ -548,6 +565,26 @@ class AppController extends ChangeNotifier {
   bool notificationsEnabled = true;
   bool soundEnabled = true;
 
+  /// Android closed-app notifications opt-in (default OFF until user opts in).
+  bool backgroundNotificationsEnabled = false;
+
+  /// Desktop (macOS/Windows) hide-to-menu-bar / system-tray on window close.
+  bool closeToTrayEnabled = true;
+
+  /// Desktop (macOS/Windows) launch at login state.
+  bool launchAtLoginEnabled = false;
+  LaunchAtLoginStatus launchAtLoginStatus =
+      const LaunchAtLoginStatus(enabled: false, status: 'notRegistered');
+  BackgroundSyncStats backgroundSyncStats = BackgroundSyncStats.empty;
+  int _lastSentTrayUnread = -1;
+
+  /// Mobile-only opt-out toggle for shaking the phone on the main Chats screen
+  /// to open the "My QR / Scan" contact sheet.
+  bool shakeToOpenQrEnabled = true;
+
+  /// Increments whenever the native mobile accelerometer reports a shake.
+  final ValueNotifier<int> deviceShakeNotifier = ValueNotifier<int>(0);
+
   static const double minSidebarWidth = 240.0;
   static const double maxSidebarWidth = 420.0;
   static const double defaultSidebarWidth = 304.0;
@@ -711,6 +748,14 @@ class AppController extends ChangeNotifier {
       ];
     }
     _invalidateRoomDerivedCaches();
+    _syncDesktopTrayUnreadCount();
+  }
+
+  void _syncDesktopTrayUnreadCount() {
+    final unread = totalUnreadCount;
+    if (unread == _lastSentTrayUnread) return;
+    _lastSentTrayUnread = unread;
+    unawaited(backgroundNotificationsService.setTrayUnreadCount(unread));
   }
 
   void _onMessagesMutated() {
@@ -2388,6 +2433,13 @@ class AppController extends ChangeNotifier {
       sendOnEnter = prefs.getBool('send_on_enter') ?? sendOnEnter;
       notificationsEnabled = prefs.getBool('notifications_enabled') ?? notificationsEnabled;
       soundEnabled = prefs.getBool('sound_enabled') ?? soundEnabled;
+      backgroundNotificationsEnabled =
+          prefs.getBool('background_notifications_enabled') ?? false;
+      closeToTrayEnabled = prefs.getBool('close_to_tray_enabled') ?? true;
+      shakeToOpenQrEnabled = prefs.getBool('shake_to_open_qr_enabled') ?? true;
+      unawaited(backgroundNotificationsService.setCloseToTray(closeToTrayEnabled));
+      unawaited(_refreshLaunchAtLoginStatus());
+      unawaited(_syncNativeShakeEnabled());
       final cmName = prefs.getString('chat_color_mode');
       if (cmName != null) {
         for (final m in ChatColorMode.values) {
@@ -2490,6 +2542,7 @@ class AppController extends ChangeNotifier {
       activeFolder = ChatFolder.all;
     }
     _invalidateRoomDerivedCaches();
+    _syncDesktopTrayUnreadCount();
   }
 
   void _resetAccountPrefs() {
@@ -5589,6 +5642,7 @@ class AppController extends ChangeNotifier {
       return;
     }
     await _secureMediaTempRegistry.scrubAll(removeSessionDir: true);
+    await backgroundNotificationsService.stopAndroidBackgroundSync();
     activeCustomFolderId = null;
     _ignoredUsers.clear();
     _inFlightMarkedUnreadOps.clear();
@@ -5602,6 +5656,153 @@ class AppController extends ChangeNotifier {
       linkPreviewService.loadForAccount(''),
     ]);
     authPhase = AuthPhase.loggedOut;
+    notifyListeners();
+  }
+
+  /// Reports a message in [roomId] to homeserver administrators via
+  /// `POST /_matrix/client/v3/rooms/{roomId}/report/{eventId}`.
+  Future<void> reportMessage({
+    required String roomId,
+    required String eventId,
+    String? reason,
+  }) async {
+    final active = session;
+    if (active == null) {
+      throw const ModerationAccountException(
+        message: 'You must be signed in to report a message.',
+      );
+    }
+    await moderationAccountService.reportMessage(
+      session: active,
+      roomId: roomId,
+      eventId: eventId,
+      reason: reason,
+    );
+  }
+
+  /// Reports a Matrix user via Matrix v1.13 `POST /_matrix/client/v3/users/{userId}/report`.
+  Future<void> reportUser({
+    required String userId,
+    String? reason,
+  }) async {
+    final active = session;
+    if (active == null) {
+      throw const ModerationAccountException(
+        message: 'You must be signed in to report a user.',
+      );
+    }
+    await moderationAccountService.reportUser(
+      session: active,
+      userId: userId,
+      reason: reason,
+    );
+  }
+
+  /// Permanently deactivates the currently signed-in account on the homeserver
+  /// (after password UIAA verification) and wipes all local device data for
+  /// this account. Throws [ModerationAccountException] without modifying local
+  /// state if the server rejects the password or request.
+  Future<void> deactivateCurrentAccount({
+    required String password,
+    bool erase = false,
+  }) async {
+    final active = session;
+    if (active == null) {
+      throw const ModerationAccountException(
+        message: 'No active account to deactivate.',
+      );
+    }
+
+    await moderationAccountService.deactivateAccount(
+      session: active,
+      password: password,
+      erase: erase,
+    );
+
+    final deactivatedUserId = active.userId;
+    _stopTyping();
+    await (onAccountChangedOrLogout?.call() ?? Future<void>.value())
+        .catchError((_) {});
+    _syncErrorFirstSeenAt = null;
+    _syncErrorGraceTimer?.cancel();
+    _syncErrorGraceTimer = null;
+    _backgroundWatcher.stop();
+    await _msgSub?.cancel();
+    _msgSub = null;
+
+    try {
+      await _secureMediaTempRegistry.scrubAccount(deactivatedUserId);
+    } catch (_) {}
+    await secureStorage
+        .writeAccountDrafts(deactivatedUserId, null)
+        .catchError((_) {});
+    await matrixService.stopSync().catchError((_) {});
+    try {
+      await matrixService.closeAccountClient(deactivatedUserId);
+    } catch (_) {}
+
+    await secureStorage.removeAccount(deactivatedUserId).catchError((_) {});
+    _accountCaches.remove(deactivatedUserId);
+    _mutedRoomIdsByAccount.remove(deactivatedUserId);
+    _chatNotifRulesByAccount.remove(deactivatedUserId);
+    await accountPrefsStore.removeAccount(deactivatedUserId).catchError((_) {});
+    await chatNotificationStore
+        .clearAccount(deactivatedUserId)
+        .catchError((_) {});
+    await customFoldersStore.removeAccount(deactivatedUserId).catchError((_) {});
+    await perChatWallpaperStore
+        .removeAccount(deactivatedUserId)
+        .catchError((_) {});
+    await linkPreviewService.removeAccount(deactivatedUserId).catchError((_) {});
+    if (_storePathResolver == null) {
+      try {
+        final path = await _resolveStorePath(userHint: deactivatedUserId);
+        await deleteAccountStoreDirectory(deactivatedUserId, path);
+      } catch (_) {}
+    }
+    await _purgeNativeNotificationAttachments().catchError((_) {});
+
+    accounts = await secureStorage.readAccounts().catchError((_) => <SessionInfo>[]);
+    cacheUsage = CacheUsage.empty;
+    _clearRoomState();
+    _lastSeenBotTsByRoom.clear();
+    _presenceEndpointUnsupported = false;
+    _lastPresenceFetchAt.clear();
+    session = null;
+    _invalidateRoomDerivedCaches();
+    encryptionStatus = null;
+    serverCapabilities = ServerCapabilities.unknown;
+    syncState = SyncConnectionState.disconnected;
+
+    if (accounts.isNotEmpty) {
+      await switchAccount(accounts.first.userId);
+      return;
+    }
+
+    authPhase = AuthPhase.loggedOut;
+    activeCustomFolderId = null;
+    _ignoredUsers.clear();
+    _inFlightMarkedUnreadOps.clear();
+    _inFlightArchivedOps.clear();
+    _resetAccountPrefs();
+    notifyListeners();
+
+    await secureStorage.clearSession().catchError((_) {});
+    try {
+      await _secureMediaTempRegistry.scrubAll(removeSessionDir: true);
+    } catch (_) {}
+    await backgroundNotificationsService
+        .stopAndroidBackgroundSync()
+        .catchError((_) {});
+    try {
+      await Future.wait<Object?>([
+        callHistoryStore.switchAccount(null),
+        presenceStore.switchAccount(null),
+        customFoldersStore.loadForAccount(''),
+        perChatWallpaperStore.loadForAccount(''),
+        linkPreviewService.loadForAccount(''),
+      ]);
+    } catch (_) {}
     notifyListeners();
   }
 
@@ -6364,6 +6565,144 @@ class AppController extends ChangeNotifier {
     notificationsEnabled = value;
     notifyListeners();
     unawaited(_savePref((p) => p.setBool('notifications_enabled', value)));
+    unawaited(syncAndroidBackgroundNotifications());
+  }
+
+  Future<void> setBackgroundNotificationsEnabled(bool value) async {
+    if (backgroundNotificationsEnabled == value) return;
+    backgroundNotificationsEnabled = value;
+    notifyListeners();
+    await _savePref(
+      (p) => p.setBool('background_notifications_enabled', value),
+    );
+    if (value) {
+      await syncAndroidBackgroundNotifications();
+      await refreshBackgroundSyncStats();
+    } else {
+      await backgroundNotificationsService.stopAndroidBackgroundSync();
+      backgroundSyncStats = BackgroundSyncStats.empty;
+      notifyListeners();
+    }
+  }
+
+  Future<void> setCloseToTrayEnabled(bool value) async {
+    if (closeToTrayEnabled == value) return;
+    closeToTrayEnabled = value;
+    notifyListeners();
+    await _savePref((p) => p.setBool('close_to_tray_enabled', value));
+    await backgroundNotificationsService.setCloseToTray(value);
+  }
+
+  Future<LaunchAtLoginStatus> setLaunchAtLoginEnabled(bool value) async {
+    final status = await backgroundNotificationsService.setLaunchAtLogin(value);
+    launchAtLoginStatus = status;
+    launchAtLoginEnabled = status.enabled;
+    notifyListeners();
+    return status;
+  }
+
+  Future<void> _refreshLaunchAtLoginStatus() async {
+    final status = await backgroundNotificationsService.getLaunchAtLogin();
+    if (_disposed) return;
+    launchAtLoginStatus = status;
+    launchAtLoginEnabled = status.enabled;
+    notifyListeners();
+  }
+
+  Future<void> refreshBackgroundSyncStats() async {
+    final stats =
+        await backgroundNotificationsService.getAndroidBackgroundSyncStats();
+    if (_disposed) return;
+    backgroundSyncStats = stats;
+    notifyListeners();
+  }
+
+  Future<void> quitDesktopApp() async {
+    await backgroundNotificationsService.quitDesktopApp();
+  }
+
+  Future<void> setShakeToOpenQrEnabled(bool value) async {
+    if (shakeToOpenQrEnabled == value) return;
+    shakeToOpenQrEnabled = value;
+    notifyListeners();
+    await _savePref((p) => p.setBool('shake_to_open_qr_enabled', value));
+    await _syncNativeShakeEnabled();
+  }
+
+  Future<void> _syncNativeShakeEnabled() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _nativeAppChannel.invokeMethod<void>(
+        'setShakeToOpenEnabled',
+        {'enabled': shakeToOpenQrEnabled},
+      );
+    } on MissingPluginException {
+      // Safe fallback in tests.
+    } catch (_) {}
+  }
+
+  void emitDeviceShake() {
+    if (_disposed || !shakeToOpenQrEnabled) return;
+    deviceShakeNotifier.value = deviceShakeNotifier.value + 1;
+  }
+
+  Future<void> syncAndroidBackgroundNotifications() async {
+    if (!backgroundNotificationsEnabled || session == null) {
+      await backgroundNotificationsService.stopAndroidBackgroundSync();
+      return;
+    }
+    final payloads = <BackgroundSyncAccountPayload>[];
+    final allAccounts = accounts.isNotEmpty
+        ? accounts
+        : <SessionInfo>[if (session != null) session!];
+    final now = _clock();
+    for (final acc in allAccounts) {
+      if (acc.userId.isEmpty ||
+          acc.homeserverUrl.isEmpty ||
+          acc.accessToken.isEmpty) {
+        continue;
+      }
+      final muted = <String>{};
+      if (acc.userId == session?.userId) {
+        for (final r in _allRooms) {
+          if (isMuted(r.id)) muted.add(r.id);
+        }
+      } else {
+        final storedMuted = _mutedRoomIdsByAccount[acc.userId];
+        if (storedMuted != null) muted.addAll(storedMuted);
+        final rules = _chatNotifRulesByAccount[acc.userId];
+        if (rules != null) {
+          for (final entry in rules.entries) {
+            if (!shouldNotify(
+              rule: entry.value,
+              now: now,
+              isMention: false,
+              isDirect: true,
+              isEncrypted: false,
+            )) {
+              muted.add(entry.key);
+            }
+          }
+        }
+      }
+      payloads.add(
+        BackgroundSyncAccountPayload(
+          userId: acc.userId,
+          homeserverUrl: acc.homeserverUrl,
+          accessToken: acc.accessToken,
+          displayName: profileForAccount(acc.userId)?.displayName ?? '',
+          mutedRoomIds: muted,
+          muteAll: !notificationsEnabled,
+        ),
+      );
+    }
+    await backgroundNotificationsService.configureAndroidBackgroundSync(
+      enabled: backgroundNotificationsEnabled && payloads.isNotEmpty,
+      notificationsEnabled: notificationsEnabled,
+      hideOnLockScreen: appLockService.hideNotificationsWhenLocked,
+      isAppLocked: appLockService.isLocked,
+      accounts: payloads,
+    );
   }
 
   void setSoundEnabled(bool value) {
@@ -7376,6 +7715,7 @@ class AppController extends ChangeNotifier {
   void _syncBackgroundWatcher() {
     if (session == null) {
       _backgroundWatcher.stop();
+      unawaited(backgroundNotificationsService.stopAndroidBackgroundSync());
       return;
     }
     final displayNames = <String, String?>{
@@ -7386,6 +7726,7 @@ class AppController extends ChangeNotifier {
       activeUserId: session?.userId,
       displayNames: displayNames,
     );
+    unawaited(syncAndroidBackgroundNotifications());
   }
 
   String _accountDisplayLabel(SessionInfo account) {
@@ -7557,6 +7898,9 @@ class AppController extends ChangeNotifier {
         : (isGroup && cleanSender != null && cleanSender.isNotEmpty
             ? '$cleanSender: $preview'
             : preview);
+    notificationService.setHideOnLockScreen(
+      appLockService.hideNotificationsWhenLocked,
+    );
     await notificationService.showMessageNotification(
       id: notifId,
       title: maskNotification ? 'Brisk' : room.displayName,
@@ -7735,6 +8079,9 @@ class AppController extends ChangeNotifier {
         ? (strings.isRtl ? 'پیام جدید' : 'New message')
         : (alert.isGroup ? '${alert.senderName}: $localizedBody' : localizedBody);
 
+    notificationService.setHideOnLockScreen(
+      appLockService.hideNotificationsWhenLocked,
+    );
     unawaited(
       notificationService.showMessageNotification(
         id: 'bg-${alert.accountUserId}-${alert.eventId}',

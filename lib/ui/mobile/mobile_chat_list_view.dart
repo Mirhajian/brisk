@@ -18,6 +18,7 @@ import '../widgets/brisk_icons.dart' show BriskDeliveryTick, BriskTypingDots;
 import '../widgets/custom_folder_dialog.dart';
 import '../widgets/motion.dart';
 import '../widgets/mute_options_sheet.dart';
+import '../widgets/qr_contact_dialog.dart';
 import 'mobile_motion.dart';
 
 /// Mobile-first chat list view built strictly on the Brisk Phase 2C design
@@ -33,6 +34,7 @@ class MobileChatListView extends StatefulWidget {
     required this.onSelectRoom,
     required this.onOpenSavedMessages,
     required this.onOpenAccountSwitcher,
+    this.onOpenQr,
   });
 
   final AppController controller;
@@ -40,6 +42,7 @@ class MobileChatListView extends StatefulWidget {
   final ValueChanged<String> onSelectRoom;
   final VoidCallback onOpenSavedMessages;
   final VoidCallback onOpenAccountSwitcher;
+  final VoidCallback? onOpenQr;
 
   @override
   State<MobileChatListView> createState() => _MobileChatListViewState();
@@ -936,6 +939,12 @@ class _MobileChatListViewState extends State<MobileChatListView> {
                           searchActive: searchExpanded,
                           controller: c,
                           onTapSearch: _toggleInlineSearch,
+                          onTapQr: widget.onOpenQr ??
+                              () => showQrContactDialog(
+                                    context,
+                                    c,
+                                    onChatOpened: widget.onSelectRoom,
+                                  ),
                           onTapCompose: widget.onOpenNewChat,
                         );
                       },
@@ -981,6 +990,7 @@ class _MobileTopBar extends StatelessWidget {
     required this.searchActive,
     required this.controller,
     required this.onTapSearch,
+    required this.onTapQr,
     required this.onTapCompose,
   });
 
@@ -991,6 +1001,7 @@ class _MobileTopBar extends StatelessWidget {
   final bool searchActive;
   final AppController controller;
   final VoidCallback onTapSearch;
+  final VoidCallback onTapQr;
   final VoidCallback onTapCompose;
 
   @override
@@ -1074,6 +1085,16 @@ class _MobileTopBar extends StatelessWidget {
                 );
               },
             ),
+            _MobileSquareHeaderButton(
+              tooltip: isPersian ? 'کد QR و اسکن' : 'My QR & Scan',
+              icon: LucideIcons.qrCode,
+              filled: false,
+              onPressed: () {
+                MobileHaptics.tap();
+                onTapQr();
+              },
+            ),
+            const SizedBox(width: BriskSpacing.sp8),
             _MobileSquareHeaderButton(
               tooltip: isPersian ? 'جستجو' : 'Search',
               icon: searchActive ? LucideIcons.x : LucideIcons.search,

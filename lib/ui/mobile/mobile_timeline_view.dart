@@ -43,6 +43,7 @@ import '../widgets/location_contact_widgets.dart';
 import '../widgets/media_lightbox.dart';
 import '../widgets/mention_autocomplete.dart';
 import '../widgets/mobile_media_send_sheet.dart';
+import '../widgets/moderation_and_account_dialogs.dart';
 import '../widgets/motion.dart';
 import '../widgets/poll_widgets.dart';
 import '../widgets/rich_text_message.dart';
@@ -3072,6 +3073,32 @@ class _MobileTimelineViewState extends State<MobileTimelineView> {
             _setComposerText(msg.body);
             _composerFocus.requestFocus();
           },
+        ),
+      if (!msg.isOwn && !isLocalUnsent && !c.isSavedMessagesRoom(room.id))
+        MobileContextAction(
+          label: s.isRtl ? 'گزارش پیام' : 'Report message',
+          icon: LucideIcons.flag,
+          destructive: true,
+          onTap: () => unawaited(() async {
+            final reported = await showReportMessageDialog(
+              context,
+              controller: c,
+              roomId: room.id,
+              message: msg,
+            );
+            if (reported && mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  behavior: SnackBarBehavior.floating,
+                  content: Text(
+                    s.isRtl
+                        ? 'گزارش برای مدیران سرور ارسال شد'
+                        : 'Report sent to server administrators',
+                  ),
+                ),
+              );
+            }
+          }()),
         ),
       if (c.canDeleteMessage(msg))
         MobileContextAction(

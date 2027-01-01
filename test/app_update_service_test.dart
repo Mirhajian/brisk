@@ -11,14 +11,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 String _sha256Hex(List<int> bytes) => sha256.convert(bytes).toString();
 
 AppUpdateInfo _sampleUpdate({
-  String version = '1.6.0',
-  String assetName = 'Brisk-macOS-arm64-v1.6.0.dmg',
+  String version = '1.7.0',
+  String assetName = 'Brisk-macOS-arm64-v1.7.0.dmg',
   String downloadUrl =
-      'https://github.com/Mirhajian/brisk/releases/download/v1.6.0/Brisk-macOS-arm64-v1.6.0.dmg',
+      'https://github.com/Mirhajian/brisk/releases/download/v1.7.0/Brisk-macOS-arm64-v1.7.0.dmg',
   int sizeBytes = 1024,
   bool includeChecksum = true,
   String checksumUrl =
-      'https://github.com/Mirhajian/brisk/releases/download/v1.6.0/Brisk-macOS-arm64-v1.6.0.dmg.sha256',
+      'https://github.com/Mirhajian/brisk/releases/download/v1.7.0/Brisk-macOS-arm64-v1.7.0.dmg.sha256',
 }) {
   return AppUpdateInfo(
     version: version,
@@ -57,8 +57,8 @@ void main() {
 
   group('version constants & semver comparison', () {
     test('constants match expected release identity', () {
-      expect(kBriskAppVersion, '1.5.0+9');
-      expect(kBriskAppVersionName, '1.5.0');
+      expect(kBriskAppVersion, '1.6.0+10');
+      expect(kBriskAppVersionName, '1.6.0');
       expect(kBriskGithubRepo, 'Mirhajian/brisk');
     });
 
@@ -603,7 +603,7 @@ void main() {
   group('banner, skip version, auto-download, offline error', () {
     test('skipAvailableVersion hides banner and suppresses background checks',
         () async {
-      final update = _sampleUpdate(version: '1.6.0');
+      final update = _sampleUpdate(version: '1.7.0');
       final service = AppUpdateService(
         platformOverride: UpdatePlatform.macos,
         releaseFetcher: () async => update,
@@ -614,7 +614,7 @@ void main() {
       expect(service.showBanner, isTrue);
 
       await service.skipAvailableVersion();
-      expect(service.skippedVersion, '1.6.0');
+      expect(service.skippedVersion, '1.7.0');
       expect(service.showBanner, isFalse);
 
       // Simulate restart with persisted SharedPreferences.
@@ -623,7 +623,7 @@ void main() {
         releaseFetcher: () async => update,
       );
       await service2.initialize();
-      expect(service2.skippedVersion, '1.6.0');
+      expect(service2.skippedVersion, '1.7.0');
 
       await service2.checkForUpdates(manual: false);
       expect(service2.status, UpdateStatus.upToDate);
@@ -746,7 +746,7 @@ void main() {
       final payload = utf8.encode('android-apk');
       final hash = _sha256Hex(payload);
       final update = _sampleUpdate(
-        assetName: 'Brisk-Android-arm64-v1.6.0.apk',
+        assetName: 'Brisk-Android-arm64-v1.7.0.apk',
         sizeBytes: payload.length,
       );
       var launched = false;

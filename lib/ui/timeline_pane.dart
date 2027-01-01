@@ -43,6 +43,7 @@ import 'widgets/inline_video_player.dart';
 import 'widgets/invite_card.dart';
 import 'widgets/location_contact_widgets.dart';
 import 'widgets/media_album_bubble.dart';
+import 'widgets/moderation_and_account_dialogs.dart';
 import 'widgets/media_lightbox.dart';
 import 'widgets/media_send_dialog.dart';
 import 'widgets/mention_autocomplete.dart';
@@ -4052,6 +4053,36 @@ class _TimelinePaneState extends State<TimelinePane> {
                                                       : null,
                                                   onDelete: c.canDeleteMessage(msg)
                                                       ? () => _animateDelete(msg)
+                                                      : null,
+                                                  onReport: !msg.isOwn &&
+                                                          !msg.isPendingLocal &&
+                                                          !isSaved
+                                                      ? () async {
+                                                          final reported =
+                                                              await showReportMessageDialog(
+                                                            context,
+                                                            controller: c,
+                                                            roomId: room.id,
+                                                            message: msg,
+                                                          );
+                                                          if (reported &&
+                                                              context.mounted) {
+                                                            ScaffoldMessenger.of(
+                                                              context,
+                                                            ).showSnackBar(
+                                                              SnackBar(
+                                                                behavior:
+                                                                    SnackBarBehavior
+                                                                        .floating,
+                                                                content: Text(
+                                                                  s.isRtl
+                                                                      ? 'گزارش برای مدیران سرور ارسال شد'
+                                                                      : 'Report sent to server administrators',
+                                                                ),
+                                                              ),
+                                                            );
+                                                          }
+                                                        }
                                                       : null,
                                                   onReact: (emoji) =>
                                                       c.reactToMessage(msg, emoji),

@@ -37,7 +37,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Brisk needs camera access for video calls.</string>
+	<string>Brisk needs camera access for video calls and scanning contact QR codes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Brisk needs microphone access for voice and video calls.</string>
 	<key>NSScreenCaptureUsageDescription</key>

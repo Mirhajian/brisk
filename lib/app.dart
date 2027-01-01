@@ -160,6 +160,8 @@ class _BriskAppState extends State<BriskApp> with WidgetsBindingObserver {
             roomId: roomId,
           ),
         );
+      case 'onDeviceShake':
+        widget.controller.emitDeviceShake();
       case 'dragEntered':
       case 'dragUpdated':
         final args = call.arguments as Map?;

@@ -21,6 +21,10 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.projection.MediaProjectionManager
@@ -51,6 +55,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import kotlin.math.min
+import kotlin.math.sqrt
 
 class MainActivity : FlutterFragmentActivity() {
 
@@ -68,8 +73,31 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingMediaProjectionResult: MethodChannel.Result? = null
     private var requestedNotifPermissionAutomatically = false
 
+    private var shakeToOpenEnabled = false
+    private var sensorManager: SensorManager? = null
+    private var lastShakeTimestampMs = 0L
+    private val shakeListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (!shakeToOpenEnabled || !isActivityResumed || event == null) return
+            val x = event.values[0] / SensorManager.GRAVITY_EARTH
+            val y = event.values[1] / SensorManager.GRAVITY_EARTH
+            val z = event.values[2] / SensorManager.GRAVITY_EARTH
+            val gForce = sqrt((x * x + y * y + z * z).toDouble())
+            if (gForce >= 2.65) {
+                val now = System.currentTimeMillis()
+                if (now - lastShakeTimestampMs >= 1800L) {
+                    lastShakeTimestampMs = now
+                    nativeChannel?.invokeMethod("onDeviceShake", null)
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BriskSyncService.setFlutterUiActive(this, true)
         // Crossfade between orientations instead of stretching the previous frame buffer.
         window.attributes = window.attributes.apply {
             rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE
@@ -100,16 +128,20 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        updateShakeRegistration()
         nativeChannel?.invokeMethod("windowFocusChanged", mapOf("focused" to true))
     }
 
     override fun onPause() {
         isActivityResumed = false
+        unregisterShakeListener()
         nativeChannel?.invokeMethod("windowFocusChanged", mapOf("focused" to false))
         super.onPause()
     }
 
     override fun onDestroy() {
+        unregisterShakeListener()
+        BriskSyncService.setFlutterUiActive(this, false)
         pendingMediaProjectionResult = null
         pendingNotifPermissionResult = null
         setKeepScreenAwake(false)
@@ -247,6 +279,34 @@ class MainActivity : FlutterFragmentActivity() {
             "installUpdateApk" -> {
                 val path = call.argument<String>("path")
                 installUpdateApk(path, result)
+            }
+
+            "configureBackgroundSync" -> {
+                configureBackgroundSync(call, result)
+            }
+
+            "stopBackgroundSync" -> {
+                BriskBgCredentialsStore.clear(this)
+                BriskSyncService.stop(this)
+                result.success(true)
+            }
+
+            "getBackgroundSyncStats" -> {
+                result.success(BriskSyncService.getStats())
+            }
+
+            "recordNotifiedEvent" -> {
+                val key = call.argument<String>("key") ?: ""
+                if (key.isNotBlank()) {
+                    BriskNotifDedupe.record(this, key)
+                }
+                result.success(true)
+            }
+
+            "setShakeToOpenEnabled" -> {
+                shakeToOpenEnabled = call.argument<Boolean>("enabled") ?: false
+                updateShakeRegistration()
+                result.success(true)
             }
 
             else -> result.notImplemented()
@@ -519,12 +579,20 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         val id = call.argument<String>("id")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val dedupeKey = call.argument<String>("dedupeKey")?.takeIf { it.isNotBlank() }
+        val isCall = call.argument<Boolean>("isCall") ?: false
+        if (!isCall) {
+            val effectiveKey = dedupeKey ?: id
+            if (!BriskNotifDedupe.markIfNew(this, effectiveKey)) {
+                return
+            }
+        }
         val title = call.argument<String>("title")?.takeIf { it.isNotBlank() } ?: "Brisk"
         val subtitle = call.argument<String>("subtitle") ?: ""
         val body = call.argument<String>("body") ?: ""
-        val isCall = call.argument<Boolean>("isCall") ?: false
         val avatarBytes = call.argument<ByteArray>("avatarBytes")
         val isLocked = call.argument<Boolean>("isLocked") ?: false
+        val hideOnLockScreen = call.argument<Boolean>("hideOnLockScreen") ?: false
         val isGroup = call.argument<Boolean>("isGroup") ?: false
         val senderName = call.argument<String>("senderName")
         val roomId = call.argument<String>("roomId")
@@ -557,6 +625,13 @@ class MainActivity : FlutterFragmentActivity() {
             body
         }
 
+        val publicFallback = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Brisk")
+            .setContentText(if (isCall) "Incoming call" else "New message")
+            .setCategory(if (isCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
+            .build()
+
         val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setLargeIcon(largeIcon)
@@ -567,10 +642,11 @@ class MainActivity : FlutterFragmentActivity() {
             .setAutoCancel(!isCall)
             .setContentIntent(pendingIntent)
             .setVisibility(
-                if (isLocked) NotificationCompat.VISIBILITY_PRIVATE
+                if (isLocked || hideOnLockScreen) NotificationCompat.VISIBILITY_PRIVATE
                 else if (isCall) NotificationCompat.VISIBILITY_PUBLIC
                 else NotificationCompat.VISIBILITY_PRIVATE,
             )
+            .setPublicVersion(publicFallback)
 
         if (subtitle.isNotBlank()) {
             builder.setSubText(subtitle)
@@ -928,14 +1004,96 @@ class MainActivity : FlutterFragmentActivity() {
 
     // endregion
 
+    // region Background Sync & Shake Detection
+
+    private fun configureBackgroundSync(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val enabled = call.argument<Boolean>("enabled") ?: false
+            val notificationsEnabled = call.argument<Boolean>("notificationsEnabled") ?: true
+            val hideOnLockScreen = call.argument<Boolean>("hideOnLockScreen") ?: false
+            val isAppLocked = call.argument<Boolean>("isAppLocked") ?: false
+            val rawAccounts = call.argument<List<Map<String, Any?>>>("accounts") ?: emptyList()
+
+            if (!enabled || rawAccounts.isEmpty()) {
+                BriskBgCredentialsStore.clear(this)
+                BriskSyncService.stop(this)
+                result.success(true)
+                return
+            }
+
+            val accounts = rawAccounts.mapNotNull { item ->
+                val userId = (item["userId"] as? String)?.trim() ?: ""
+                val homeserverUrl = (item["homeserverUrl"] as? String)?.trim() ?: ""
+                val accessToken = (item["accessToken"] as? String)?.trim() ?: ""
+                if (userId.isEmpty() || homeserverUrl.isEmpty() || accessToken.isEmpty()) {
+                    null
+                } else {
+                    val displayName = (item["displayName"] as? String) ?: ""
+                    val mutedRaw = item["mutedRoomIds"] as? List<*>
+                    val mutedSet = mutedRaw?.mapNotNull { it as? String }?.toSet() ?: emptySet()
+                    val muteAll = (item["muteAll"] as? Boolean) ?: false
+                    BriskBgCredentialsStore.AccountConfig(
+                        userId = userId,
+                        homeserverUrl = homeserverUrl,
+                        accessToken = accessToken,
+                        displayName = displayName,
+                        mutedRoomIds = mutedSet,
+                        muteAll = muteAll,
+                    )
+                }
+            }
+
+            if (accounts.isEmpty()) {
+                BriskBgCredentialsStore.clear(this)
+                BriskSyncService.stop(this)
+                result.success(true)
+                return
+            }
+
+            BriskBgCredentialsStore.saveConfig(
+                this,
+                BriskBgCredentialsStore.SyncConfig(
+                    enabled = true,
+                    notificationsEnabled = notificationsEnabled,
+                    hideOnLockScreen = hideOnLockScreen,
+                    isAppLocked = isAppLocked,
+                    accounts = accounts,
+                ),
+            )
+            BriskSyncService.refresh(this)
+            result.success(true)
+        } catch (e: Exception) {
+            result.error("BG_SYNC_CONFIG_FAILED", e.message, null)
+        }
+    }
+
+    private fun updateShakeRegistration() {
+        if (!shakeToOpenEnabled || !isActivityResumed) {
+            unregisterShakeListener()
+            return
+        }
+        val sm = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
+            sensorManager = it
+        } ?: return
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        sm.unregisterListener(shakeListener)
+        sm.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_UI)
+    }
+
+    private fun unregisterShakeListener() {
+        sensorManager?.unregisterListener(shakeListener)
+    }
+
+    // endregion
+
     companion object {
         private const val NATIVE_CHANNEL = "io.github.mirhajian.brisk/native"
         private const val MINI_PANEL_CHANNEL = "io.github.mirhajian.brisk/mini_panel"
-        private const val MESSAGE_CHANNEL_ID = "brisk_messages"
+        internal const val MESSAGE_CHANNEL_ID = "brisk_messages"
 
-        private const val EXTRA_FROM_NOTIFICATION = "io.github.mirhajian.brisk.extra.FROM_NOTIFICATION"
-        private const val EXTRA_ROOM_ID = "io.github.mirhajian.brisk.extra.ROOM_ID"
-        private const val EXTRA_ACCOUNT_USER_ID = "io.github.mirhajian.brisk.extra.ACCOUNT_USER_ID"
+        internal const val EXTRA_FROM_NOTIFICATION = "io.github.mirhajian.brisk.extra.FROM_NOTIFICATION"
+        internal const val EXTRA_ROOM_ID = "io.github.mirhajian.brisk.extra.ROOM_ID"
+        internal const val EXTRA_ACCOUNT_USER_ID = "io.github.mirhajian.brisk.extra.ACCOUNT_USER_ID"
 
         private const val REQ_POST_NOTIFICATIONS = 4202
         private const val REQ_MEDIA_PROJECTION = 4203
